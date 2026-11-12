@@ -19,7 +19,7 @@ const VIEWER_INTERNAL_HOST = "127.0.0.1";
  * lane, same-origin, acting for the operator. Without the same-origin markers
  * admission reads the launch as agent-initiated and refuses it.
  */
-function internalSpawnHeaders(capability: string, capabilityHeader: string): Headers {
+export function internalSpawnHeaders(capability: string, capabilityHeader: string): Headers {
   return new Headers({
     host: VIEWER_INTERNAL_HOST,
     origin: `http://${VIEWER_INTERNAL_HOST}`,

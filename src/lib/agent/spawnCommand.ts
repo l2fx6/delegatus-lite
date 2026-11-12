@@ -23,6 +23,8 @@ import { claudeProviderForHome, claudeSettingsPath, isManagedClaudeHome, Unknown
 import { accountProbeIdentity, accountProbeSnapshot, AccountAdmissionChangedError, AccountMutationBusyError, isAccountAdmissionRetryable, withAccountMutationLockAsync } from "@/lib/accounts/accountMutation";
 import { accountManager, ProjectAccountRefusedError, resolveHealthySpawnAccount, type HealthySpawnAccountResolution } from "@/lib/accounts/manager";
 import { emptyLaunchProfile, validExplicitProject } from "@/lib/accounts/migration/contracts";
+import { agentIdFromHomePath } from "@/lib/agents/key";
+import { isAgentProjectKey } from "@/lib/projects/identity";
 import { copilotBinaryGap, freshSpecFor, type AgentEngine } from "@/lib/agent/cli";
 import { NoCopilotAccountError, UnknownCopilotAccountError } from "@/lib/accounts/copilot";
 import { agentRegistry, prepareAgentRegistry, identityMaterializationFence, SpawnChildLimitError, type SpawnLauncher, type SpawnRequest } from "@/lib/agent/registry";
@@ -164,6 +166,15 @@ export interface SpawnCommandDependencies {
    * through the origin classifier.
    */
   internalGrant?(): { sessionClass: McpSessionClass; mcpServers: readonly string[] } | null;
+  /**
+   * A run of a user-created Agent (docs/design/agents-entity.md §3.1). Only
+   * the agents' own in-process launcher supplies it — `/api/spawn` passes no
+   * dependencies, so no request body, header or query can make a launch an
+   * agent run. It adds the durable `agent` membership that every later engine
+   * start reads to compose the agent block, and the agent's launch sandbox.
+   * The launch must name the agent's own key as its explicit project.
+   */
+  agentLaunch?(): { agentId: string; mode: "chat"; sandbox: "restricted" | "full" } | null;
 
   /** Whether an engine's command resolves and it has a signed-in account
       (#1876). A role-shaped launch onto an engine that is not ready is refused
@@ -567,6 +578,21 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
     supersedesConversationId = predecessor.id;
   }
 
+  const agentLaunch = dependencies.agentLaunch?.() ?? null;
+  if (agentLaunch && (explicitProject !== agentLaunch.agentId || !isAgentProjectKey(agentLaunch.agentId) || role.value || authenticatedCaller?.kind === "agent")) {
+    return NextResponse.json({ error: "an agent run names its agent as the project and carries no role" }, { status: 400 });
+  }
+  /* An agent's block (its instructions and shelf) is composed only on the
+     structured-host start paths; a tmux start would run the chat without it. */
+  if (agentLaunch && transport !== "structured") {
+    return NextResponse.json({ error: "an agent's chat needs the structured transport (a runtime host): the tmux transport would start it without the agent's instructions", code: "agent_needs_structured_transport" }, { status: 409 });
+  }
+  if (!agentLaunch && explicitProject && isAgentProjectKey(explicitProject)) {
+    /* An agent's key is never borrowed by an ordinary launch: only the agent's
+       own launcher starts conversations under it. */
+    return NextResponse.json({ error: "an agent's key is not a project for this launch; start the agent's chat instead" }, { status: 400 });
+  }
+
   const rawCwd = typeof body.cwd === "string" ? body.cwd.trim() : "";
   if (!rawCwd) return NextResponse.json({ error: "working directory is required" }, { status: 400 });
   const cwd = path.resolve(rawCwd === "~" || rawCwd.startsWith("~/") ? path.join(os.homedir(), rawCwd.slice(1)) : rawCwd);
@@ -578,6 +604,12 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
   }
   if (!stat.isDirectory()) {
     return NextResponse.json({ error: `not a directory: ${cwd}` }, { status: 400 });
+  }
+  /* An agent's home groups by path under that agent, so only the agent's own
+     launcher may start a conversation there, and it starts only there. */
+  const homeAgent = agentIdFromHomePath(cwd);
+  if (agentLaunch ? homeAgent !== agentLaunch.agentId : homeAgent !== null) {
+    return NextResponse.json({ error: agentLaunch ? "an agent run starts in its agent's home" : "this folder is an agent's home; start the agent's chat instead" }, { status: 400 });
   }
   let relatedAuthority: (string | null)[] = [];
   let workspacePrincipal: WorkspacePrincipal | null = null;
@@ -856,7 +888,17 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
       /* Durable launch DISPLAY payload (issue #614/#615): the RAW operator
          draft and canonical delivered echo persist through scan lag. */
       launchDisplay,
-      memberships: [],
+      memberships: agentLaunch ? [{
+        kind: "agent",
+        containerId: agentLaunch.agentId,
+        role: agentLaunch.mode,
+        slot: `${agentLaunch.mode}:${requestDigest.slice(0, 24)}`,
+        stageId: null,
+        stageOrder: null,
+        round: null,
+        parentConversationId: null,
+        runtime: engine === "copilot" ? null : { engine, model: launchProfile.model, effort: launchProfile.effort },
+      }] : [],
     });
     const preflightLaunchProfile = emptyLaunchProfile({
       cwd,
@@ -1034,6 +1076,7 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
           title: title ?? requestProfileTitle,
           ...(role.value ? { agentMemoryRoleParams: role.value.params } : {}),
           ...(explicitProject ? { project: explicitProject } : {}),
+          ...(agentLaunch ? { sandbox: agentLaunch.sandbox } : {}),
         }),
       };
     };

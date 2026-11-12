@@ -9,9 +9,12 @@ import { readWorktreeRecoveries } from "@/lib/projects/worktreeRecoveryStore";
 import { stateDir } from "@/lib/configDir";
 import { canonicalProject, projectAliasSnapshot } from "@/lib/projects/aliases";
 import { readStateCollectionsRows } from "@/lib/state/sqliteStateStore";
+import { agentIdFromEncodedCwd, agentIdFromHomePath } from "@/lib/agents/key";
+import { agentDisplayName } from "@/lib/agents/store";
 import {
   directoryProjectId,
   displayNameFromProjectIdentity,
+  isAgentProjectKey,
   isCanonicalProjectId,
   projectIdentityFromDirectory,
   projectIdentityFromRepositoryRoot,
@@ -194,7 +197,9 @@ function readSearchHead(pathname: string, size: number): { text: string; read: n
 const skipTitlePrefixes = ["<", "#", "Caveat:", "{", "[", "This session is being continued"];
 
 export function projectFromSlug(slug: string): string {
-  return canonicalProject(slug);
+  /* An agent home's encoded cwd names its agent even when nothing else does
+     (a deleted home's engine-memory folder, a transcript with no cwd yet). */
+  return agentIdFromEncodedCwd(slug) ?? canonicalProject(slug);
 }
 
 /** Memory resolves lossy directory encodings asynchronously, outside synchronous recall. */
@@ -493,6 +498,7 @@ function aliasedProjectInfo(
   repo?: string,
 ): ProjectInfo {
   const canonical = canonicalProject(project);
+  if (isAgentProjectKey(canonical)) return agentProjectInfo(canonical);
   if (canonical === project && canonical !== UNRESOLVED_PROJECT && !isCanonicalProjectId(canonical)) {
     return unresolvedProjectInfo(worktree);
   }
@@ -856,6 +862,31 @@ function projectInfoFromHandoffDigest(cwd: string): ProjectInfo | null {
   return null;
 }
 
+/** A run of a user-created Agent groups under the agent's key, named by the
+    agent (or "Deleted agent"). The key is the agent id, never a path digest. */
+function agentProjectInfo(id: string): ProjectInfo {
+  return { project: id, displayName: agentDisplayName(id) };
+}
+
+/**
+ * An agent's home, `<state>/agents/agent-<id>/home` and anything below it,
+ * recognized by path alone (docs/design/agents-entity.md §3.3). Without it the
+ * home's conversations would become a `dir-` project of their own, and a
+ * phantom project once the folder is deleted. The key is the agent id in the
+ * path, so live and deleted homes resolve to the same key wherever the state
+ * directory lives; the path matcher reads nothing from disk.
+ */
+function projectInfoFromAgentHome(cwd: string): ProjectInfo | null {
+  const id = agentIdFromHomePath(cwd);
+  return id ? agentProjectInfo(id) : null;
+}
+
+/** The same recognizer over a Claude encoded-cwd folder name. */
+function projectInfoFromAgentSlug(slug: string): ProjectInfo | null {
+  const id = agentIdFromEncodedCwd(slug);
+  return id ? agentProjectInfo(id) : null;
+}
+
 /** Project identity for a real cwd, shared by every engine: resolve a
     worktree checkout to its main repository, then derive the stable key and
     human label from that repository's canonical remote. */
@@ -870,7 +901,7 @@ export function projectInfoFromCwd(cwd: string, requestedState?: string): Projec
   if (cached && cached[0] > Date.now() && cached[1] === resolutionState
     && (!liveRepositoryRoot || cached[2]?.repo === liveRepositoryRoot)
     && (cached[2]?.worktree || !liveWorktree)) return cached[2];
-  const scratchpad = projectInfoFromClaudeTaskCwd(cwd) ?? projectInfoFromHandoffDigest(cwd);
+  const scratchpad = projectInfoFromClaudeTaskCwd(cwd) ?? projectInfoFromHandoffDigest(cwd) ?? projectInfoFromAgentHome(cwd);
   if (scratchpad) {
     projectInfoCwdCache.set(cwd, [Date.now() + PROJECT_INFO_CWD_TTL_MS, resolutionState, scratchpad]);
     return scratchpad;
@@ -952,6 +983,9 @@ export function projectRootForCwd(cwd: string): string | undefined {
      directory exists and vanish with it, reintroducing across `projectRoot`
      the very before/after split the recognizer removes from `project`. */
   if (projectInfoFromOpenclawWorkspace(cwd)) return undefined;
+  /* An agent's home is no project's checkout, whatever surrounds the state
+     directory on disk. */
+  if (agentIdFromHomePath(cwd)) return undefined;
   const liveRepositoryRoot = repositoryRootForPath(cwd);
   const worktree =
     worktreeFromPath(cwd) ??
@@ -1011,6 +1045,8 @@ function projectInfoFromClaudeTaskCwd(cwd: string): ProjectInfo | null {
   const slug = container >= 0 ? parts[container + 1] : undefined;
   const session = container >= 0 ? parts[container + 2] : undefined;
   if (!slug || !session || parts[container + 3] !== "scratchpad") return null;
+  const agentHome = projectInfoFromAgentSlug(slug);
+  if (agentHome) return agentHome;
   const worktree = worktreeFromSlug(slug);
   if (worktree?.repo) {
     const identity = projectIdentityFromRepositoryRoot(worktree.repo);
@@ -1449,7 +1485,9 @@ function resolveProjectOverlay(
   if (cwdAuthoritative && cached && cached.stateKey === stateKey && cached.cwd === cwd) {
     return {
       project: cached.project,
-      projectName: cached.projectName,
+      /* An agent's label is its live name, not the one the overlay was cached
+         with: a rename or a delete moves no resolution-state signature. */
+      projectName: isAgentProjectKey(cached.project) ? agentDisplayName(cached.project) : cached.projectName,
       projectUnresolved: cached.projectUnresolved,
       worktree: cached.worktree,
       projectRoot: cached.projectRoot,
@@ -1464,6 +1502,7 @@ function resolveProjectOverlay(
     const worktreeInfo = worktreeFromSlug(slug);
     info = (cwd ? projectInfoFromCwd(cwd, stateKey) : null)
       ?? projectInfoFromTranscript(pathname, stateKey)
+      ?? projectInfoFromAgentSlug(slug)
       ?? (worktreeInfo
         ? aliasedProjectInfo(worktreeInfo.project, worktreeInfo.worktree, worktreeInfo.repo)
         : aliasedProjectInfo(projectFromSlug(slug)));

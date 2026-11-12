@@ -43,9 +43,10 @@ export function projectDisplayName(project: string, displayName?: string): strin
 }
 
 /** A canonical key that is an identity hash rather than anything a person
-    can read: `repo-<hex>` and `dir-<hex>` (`src/lib/projects/identity.ts`).
-    Such a key is never rendered as a title (#2071). */
-const OPAQUE_PROJECT_KEY = /^(?:repo|dir)-[0-9a-f]{16,}$/;
+    can read: `repo-<hex>`, `dir-<hex>` and an agent's `agent-<hex>`
+    (`src/lib/projects/identity.ts`). Such a key is never rendered as a
+    title (#2071). */
+const OPAQUE_PROJECT_KEY = /^(?:(?:repo|dir)-[0-9a-f]{16,}|agent-[0-9a-f]{32})$/;
 
 export function isOpaqueProjectKey(project: string): boolean {
   return OPAQUE_PROJECT_KEY.test(project);

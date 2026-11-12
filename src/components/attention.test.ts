@@ -533,6 +533,15 @@ describe("a launch that failed before it ran (#2170)", () => {
     expect(attentionReason(child, NOW)).toBeNull();
   });
 
+  test("a failed agent chat launch needs the operator, which only a container's membership delegates", () => {
+    const membership = (kind: "agent" | "pipeline" | "flow" | "orchestrator") => ({ kind, containerId: "container-1", role: "chat", slot: "s", stageId: null, stageOrder: null, round: null, parentConversationId: null });
+    const withMemberships = (...kinds: ("agent" | "pipeline" | "flow" | "orchestrator")[]) => failedLaunch({ durableLineage: { kind: "spawn", role: null, depth: 0, parentConversationId: null, reviewsConversationId: null, memberships: kinds.map(membership) } });
+    expect(attentionId(withMemberships("agent"), NOW)).toBe("spawn:launch-1:launch-failed");
+    expect(buildAttentionQueue([withMemberships("agent")], NOW).map((item) => item.id)).toEqual(["spawn:launch-1:launch-failed"]);
+    for (const kind of ["pipeline", "flow", "orchestrator"] as const) expect(attentionId(withMemberships(kind), NOW)).toBeNull();
+    expect(attentionId(withMemberships("agent", "pipeline"), NOW)).toBeNull();
+  });
+
   test("a dismissal made after the failure clears it", () => {
     const dismissed = failedLaunch({ attentionDismissal: { at: new Date(NOW * 1000).toISOString(), by: { kind: "operator" } } });
     expect(attentionId(dismissed, NOW)).toBeNull();

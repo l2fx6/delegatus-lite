@@ -37,11 +37,12 @@ import { conversationCatalogSnapshot } from "@/lib/scanner/conversationCatalog";
 import { pidAlive, readPpid } from "@/lib/scanner/process";
 import { repositoryForProjectRoot } from "@/lib/projects/git";
 import { reviewOutcomeFor } from "@/lib/review/reviewOutcome";
+import { agentDisplayName, agentLabels } from "@/lib/agents/store";
 import { overlayPromptDisplayTitles, projectDisplayName } from "@/lib/displayNames";
 import { presentationName, projectPresentationSnapshot } from "@/lib/projects/presentation";
 import { projectAliasSnapshot } from "@/lib/projects/aliases";
 import { projectCurationSnapshot } from "@/lib/projects/curation";
-import { isCanonicalProjectId, isRepositoryProjectId, projectIdentityFromRepositoryRoot, UNRESOLVED_PROJECT, UNRESOLVED_PROJECT_NAME } from "@/lib/projects/identity";
+import { isAgentProjectKey, isCanonicalProjectId, isRepositoryProjectId, projectIdentityFromRepositoryRoot, UNRESOLVED_PROJECT, UNRESOLVED_PROJECT_NAME } from "@/lib/projects/identity";
 import type { Pipeline } from "@/lib/pipelines/types";
 import { pathForPanePid, reconcileTasks } from "@/lib/tasks/reconcile";
 import { projectSupersededTaskHandoffs } from "@/lib/tasks/supersedence";
@@ -114,6 +115,7 @@ function resolveCatalogAlias(
   project: string,
   aliases: Readonly<Record<string, string>>,
 ): string {
+  if (isAgentProjectKey(project)) return project;
   let current = project;
   if (!aliases[current] && !current.startsWith("-") && aliases[`-${current}`]) {
     current = `-${current}`;
@@ -138,8 +140,10 @@ export function consolidateProjectCatalogByRepository(
   const repositoryProjects = new Map<string, string>();
   const repositoryProjectsByDisplayName = new Map<string, Set<string>>();
   for (const entry of entries) {
-    const identity = entry.projectRoot ? projectIdentityFromRepositoryRoot(entry.projectRoot) : null;
     const aliasedProject = resolveCatalogAlias(entry.project, aliases);
+    /* An agent's runs are no repository's evidence (docs/adr/0003). */
+    if (isAgentProjectKey(aliasedProject)) continue;
+    const identity = entry.projectRoot ? projectIdentityFromRepositoryRoot(entry.projectRoot) : null;
     /* Only repository-shaped identities participate in binding/display-name
        convergence — a directory group must never absorb (or be absorbed by)
        a repository project through a shared binding. */
@@ -187,7 +191,9 @@ export function consolidateProjectCatalogByRepository(
        home-directory history once vanished into the repo it was administering
        this way. Directory groups therefore always keep their own key; only
        repository-shaped identities converge through bindings. */
-    const key = aliasedProject.startsWith("dir-")
+    /* An agent group, like a directory group, always keeps its own key: an
+       agent named like a repository must never be folded into it. */
+    const key = aliasedProject.startsWith("dir-") || isAgentProjectKey(aliasedProject)
       ? `project:${aliasedProject}`
       : repositoryProject || displayNameProject
         ? `project:${repositoryProject ?? displayNameProject}`
@@ -207,7 +213,7 @@ export function consolidateProjectCatalogByRepository(
        letting that root's identity name the group re-absorbs the folder
        into the repository project past the grouping-key guard above. */
     const directoryProject = group
-      .find(({ aliasedProject }) => aliasedProject.startsWith("dir-") && isCanonicalProjectId(aliasedProject))
+      .find(({ aliasedProject }) => (aliasedProject.startsWith("dir-") && isCanonicalProjectId(aliasedProject)) || isAgentProjectKey(aliasedProject))
       ?.aliasedProject;
     const repositoryIdentity = directoryProject ? null : group
       .map(({ entry }) => entry.projectRoot ? projectIdentityFromRepositoryRoot(entry.projectRoot) : null)
@@ -1020,6 +1026,19 @@ export async function buildFilesResponse(request: Request, dependencies: FilesRo
   }
   for (const file of projected.files) {
     if (presentation[file.project]?.name) file.projectName = projectDisplayNames[file.project] ?? file.projectName;
+  }
+  /* An agent's label is read when the catalog is projected: the catalog and
+     transcript caches hold the name an agent had when they were built, and a
+     rename or a delete changes no signature they are keyed by. */
+  const agentNames = agentLabels();
+  for (const entry of effectiveProjectCatalog) {
+    if (isAgentProjectKey(entry.project)) entry.displayName = agentDisplayName(entry.project, agentNames);
+  }
+  for (const file of projected.files) {
+    if (isAgentProjectKey(file.project)) file.projectName = agentDisplayName(file.project, agentNames);
+  }
+  for (const project of Object.keys(projectDisplayNames)) {
+    if (isAgentProjectKey(project)) projectDisplayNames[project] = agentDisplayName(project, agentNames);
   }
   const archivedProjects = Object.keys(presentation).filter(project => presentation[project]?.archived?.value);
   const crownedProjects = [...new Set(

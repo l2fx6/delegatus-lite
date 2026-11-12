@@ -20,6 +20,17 @@ work identically for live and deleted checkouts:
    first container wins, so a worktree-of-a-worktree groups under the outermost repo.
 4. `worktreeFromCodexPath` — Codex worktrees at `~/.codex/worktrees/<hash>/<Repo>`
 
+   Not a worktree, but a path recognizer of the same kind, wired into
+   `projectInfoFromCwd` beside #1–#4:
+
+   `projectInfoFromAgentHome` — a user-created Agent's home at
+   `<state>/agents/agent-<32 hex>/home` and anything below it, via
+   `agentIdFromHomePath` in `src/lib/agents/key.ts` (its encoded-folder twin
+   `agentIdFromEncodedCwd` serves Claude transcript folders). The key is the
+   agent id found in the path, so live and deleted homes group under the same
+   `agent-<id>` project wherever the state directory lives; nothing is read
+   from disk, and an agent's home is never mistaken for a project checkout.
+
 Only then the **disk-dependent** resolvers, as fallbacks:
 
 5. `worktreeFromGitFile` — any linked git worktree, resolved from its `.git`

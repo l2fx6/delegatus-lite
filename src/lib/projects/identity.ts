@@ -23,6 +23,22 @@ export function isCanonicalProjectId(project: string): boolean {
   return /^(?:repo|dir)-[0-9a-f]{32}$/.test(project);
 }
 
+/** An agent's key, `agent-<32 hex>` (docs/adr/0003): the agent id itself,
+    carried wherever a project key goes. It is minted once at creation, never
+    derived from a path, so it never moves, takes no alias and has no
+    succession. Not a canonical project id: an agent is not a project, and
+    every consumer that tells the two apart asks this function. */
+export function isAgentProjectKey(project: string): boolean {
+  return /^agent-[0-9a-f]{32}$/.test(project);
+}
+
+/** Every key that is durable as written: the two path-minted project shapes
+    and the agent key. A caller that only needs "is this key final, or an
+    alias slug still to resolve?" asks this one. */
+export function isDurableProjectKey(project: string): boolean {
+  return isCanonicalProjectId(project) || isAgentProjectKey(project);
+}
+
 /** Repository identities only — the shape eligible for repository-binding
     convergence. Directory identities never converge through bindings: a
     folder group and a repository must stay distinct projects no matter which

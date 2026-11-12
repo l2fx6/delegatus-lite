@@ -231,6 +231,9 @@ export interface CodexAppServerHostOptions {
   /** Effective native-memory decision shared with the delivery ledger. */
   nativeMemoryEnabled?: boolean;
   developerInstructions?: string;
+  /** A user-created Agent's definition (src/lib/agents/block.ts). Not memory:
+      a clean-memory launch keeps it, and it follows the learned rules. */
+  agentBlock?: string;
   mcpServers?: string[];
   validateTelegramGrant?: () => void;
   /** Codex plugins granted to this session (issue #687). Empty or absent
@@ -1668,7 +1671,7 @@ export class CodexAppServerHost implements EngineHost, TierCapableHost {
          the model only what changed, so there the line goes into its history
          below, where the next turn reads it. An engine too old to take a
          history item still gets the instructions. */
-      const learnedInstructions = options.cleanMemory ? undefined : options.developerInstructions;
+      const learnedInstructions = [options.cleanMemory ? "" : options.developerInstructions ?? "", options.agentBlock ?? ""].filter(Boolean).join("\n\n") || undefined;
       const noticeIntoHistory = !options.socketOwner && telegram.unavailable && Boolean(threadId) && provisional.supportsNativeHistory() && !learnedInstructions;
       /* The thread parameter replaces the account's own developer
          instructions; keep those before this run's learned rules and notice. */

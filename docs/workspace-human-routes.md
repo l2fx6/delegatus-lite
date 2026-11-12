@@ -100,6 +100,12 @@ served API route has no declared decision or a project handler loses its gate.
 | `/api/activity/tokens` | GET | collection |
 | `/api/agent` | GET | owner |
 | `/api/agent/snapshot` | POST | owner |
+| `/api/agents` | GET, POST | owner |
+| `/api/agents/[id]` | DELETE, GET, PATCH | owner |
+| `/api/agents/[id]/archive` | POST | owner |
+| `/api/agents/[id]/chat` | POST | owner |
+| `/api/agents/[id]/duplicate` | POST | owner |
+| `/api/agents/[id]/restore` | POST | owner |
 | `/api/answer` | POST | project |
 | `/api/artifact` | GET | project |
 | `/api/artifact/frame/[...rest]` | GET | capability |

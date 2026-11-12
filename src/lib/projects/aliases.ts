@@ -6,6 +6,7 @@ import { readWorktreeRecoveries } from "./worktreeRecoveryStore";
 import { statePath } from "@/lib/configDir";
 import { readStateCollectionRows } from "@/lib/state/sqliteStateStore";
 import {
+  isAgentProjectKey,
   isRepositoryProjectId,
   localRepositoryProjectId,
   projectIdentityFromRepositoryRoot,
@@ -44,7 +45,19 @@ function readLegacySnapshot(_requireComplete = false): ProjectAliasSnapshot {
 }
 
 function readSnapshot(requireComplete = false): ProjectAliasSnapshot {
-  return withRecoveredAliases(readLegacySnapshot(requireComplete));
+  return withoutAgentKeys(withRecoveredAliases(readLegacySnapshot(requireComplete)));
+}
+
+/** The snapshot every reader gets, including the resolvers outside this module
+    that walk `projectAliasSnapshot().aliases` themselves: an entry naming an
+    agent key on either side is dropped, so none of them can move one. */
+function withoutAgentKeys(snapshot: ProjectAliasSnapshot): ProjectAliasSnapshot {
+  const entries = Object.entries(snapshot.aliases);
+  if (!entries.some(([source, target]) => isAgentProjectKey(source) || isAgentProjectKey(target))) return snapshot;
+  return {
+    aliases: Object.fromEntries(entries.filter(([source, target]) => !isAgentProjectKey(source) && !isAgentProjectKey(target))),
+    displayNames: snapshot.displayNames,
+  };
 }
 
 function withRecoveredAliases(legacy: ProjectAliasSnapshot): ProjectAliasSnapshot {
@@ -62,10 +75,15 @@ function withRecoveredAliases(legacy: ProjectAliasSnapshot): ProjectAliasSnapsho
   return { aliases, displayNames };
 }
 
+/* An agent's key (docs/adr/0003) is minted once and never moves, so it takes
+   part in no alias: it always resolves to itself, and no project key resolves
+   into it, whatever the map holds. Every reader below goes through here. */
 function resolveAlias(project: string, aliases: Readonly<Record<string, string>>): string {
+  if (isAgentProjectKey(project)) return project;
   let current = project;
   const seen = new Set<string>();
   while (Object.hasOwn(aliases, current) && aliases[current] && !seen.has(current)) {
+    if (isAgentProjectKey(aliases[current]!)) break;
     seen.add(current);
     current = aliases[current]!;
   }
@@ -278,6 +296,8 @@ function mergeRegistrations(
     const target = resolveAlias(registration.target.trim(), aliases);
     const displayName = registration.displayName.trim();
     if (!source || !target || !displayName) return null;
+    /* Never recorded, in either direction; the rest of the batch still lands. */
+    if (isAgentProjectKey(source) || isAgentProjectKey(target)) continue;
     const held = aliases[source] ? resolveAlias(aliases[source]!, aliases) : null;
     if (held && held !== target) return null;
     if (source !== target) aliases[source] = target;

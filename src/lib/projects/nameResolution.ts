@@ -1,4 +1,4 @@
-import { isCanonicalProjectId } from "./identity";
+import { isAgentProjectKey, isCanonicalProjectId } from "./identity";
 import { shortId, matchesShortId } from "@/lib/shortIds";
 import path from "node:path";
 import { projectDisplayName } from "@/lib/displayNames";
@@ -128,6 +128,13 @@ export function namedProjectDirectory(sources: Sources = {}, extraKeys: readonly
     projects.add(canonical(key)); identities.set(folded, projects);
   };
   const add = (key: string, name?: string) => {
+    /* An agent is not a project (docs/adr/0003): its name never resolves as a
+       project name, so an agent named like a project cannot make that name
+       ambiguous. Its exact key still names itself where a caller passes it. */
+    if (isAgentProjectKey(canonical(key))) {
+      if (!sources.canonicalOnly) identify(canonical(key), canonical(key));
+      return;
+    }
     if (sources.canonicalOnly && !isCanonicalProjectId(canonical(key))) return;
     const signature = JSON.stringify([key, name ?? null]);
     if (added.has(signature)) return;
@@ -153,6 +160,7 @@ export function namedProjectDirectory(sources: Sources = {}, extraKeys: readonly
   for (const key of extraKeys) add(key);
   for (const row of last?.projectCatalog ?? []) if (row.projectRoot) {
     if (sources.canonicalOnly && !isCanonicalProjectId(canonical(row.project))) continue;
+    if (isAgentProjectKey(canonical(row.project))) continue;
     index(row.projectRoot, row.project);
     index(path.basename(row.projectRoot), row.project);
     const encoded = normalizeProjectName(path.resolve(row.projectRoot));

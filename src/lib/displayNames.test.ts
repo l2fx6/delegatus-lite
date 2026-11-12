@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { overlayPromptDisplayTitles, projectDisplayName, projectMatchesQuery, rolePromptDisplayTitle } from "./displayNames";
+import { isOpaqueProjectKey, overlayPromptDisplayTitles, projectDisplayName, projectMatchesQuery, projectTitle, rolePromptDisplayTitle } from "./displayNames";
 import type { FileEntry } from "./types";
 
 /* Presentation names (issue #345): every case here mirrors an identity the
@@ -176,4 +176,14 @@ describe("overlayPromptDisplayTitles", () => {
     overlayPromptDisplayTitles(files);
     expect(files[0]!.title).toBe("#345 mobile naming — builder");
   });
+});
+
+test("an agent's key is opaque: its name titles it, the raw key never does", () => {
+  const agent = `agent-${"e".repeat(32)}`;
+  expect(isOpaqueProjectKey(agent)).toBeTrue();
+  expect(projectTitle(agent)).toBeNull();
+  expect(projectTitle(agent, "Game Designer")).toBe("Game Designer");
+  /* A readable slug that merely starts with "agent-" is not an agent key. */
+  expect(isOpaqueProjectKey("agent-notes")).toBeFalse();
+  expect(projectTitle("agent-notes")).toBe("agent-notes");
 });

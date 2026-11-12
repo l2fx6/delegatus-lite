@@ -150,7 +150,9 @@ export function openBridgeAskList(file: FileEntry, now: number): BridgeAsk[] {
 export function failedOperatorLaunch(file: FileEntry): number | null {
   if (!file.path.startsWith("spawn:") || file.spawn?.state !== "failed") return null;
   const lineage = file.durableLineage;
-  if (lineage && ((lineage.depth ?? 0) > 0 || lineage.memberships.length > 0)) return null;
+  /* Only a container (pipeline, flow, orchestrator) answers for its launches.
+     An agent's chat carries an `agent` membership and is the operator's own. */
+  if (lineage && ((lineage.depth ?? 0) > 0 || lineage.memberships.some((row) => row.kind !== "agent"))) return null;
   const admitted = file.spawn.admittedAt;
   return typeof admitted === "number" && Number.isFinite(admitted) ? admitted / 1000 : file.mtime;
 }

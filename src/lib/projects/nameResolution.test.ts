@@ -29,3 +29,29 @@ test("bulk project resolution retains exact, normalized, prefix and ambiguous na
   expect(resolve("First project")).toBe(FIRST);
   expect(outcome(() => resolve("repo-12345678"))).toMatchObject({ code: "ambiguous_project", candidates: [FIRST, SECOND] });
 });
+
+test("an agent's name never resolves as a project name, and cannot make a project's name ambiguous", () => {
+  /* docs/adr/0003: an agent key rides in the project position, but an agent is
+     not a project. Named like one, it must not steal or split that name. */
+  const AGENT = `agent-${"c".repeat(32)}`;
+  const directory = namedProjectDirectory({ includeActiveSeats: false, lastCompletedCatalog: () => ({
+    files: [
+      { project: FIRST, projectName: "First project" },
+      { project: AGENT, projectName: "First project" },
+      { project: AGENT, projectName: "Game Designer" },
+    ],
+    projectCatalog: [{ project: AGENT, projectName: "Game Designer", projectRoot: "/state/agents/home" }],
+  }) });
+  const resolve = indexedProjectResolver(directory);
+  expect(resolve("First project")).toBe(FIRST);
+  expect(resolveNamedProject("First project", directory)).toBe(FIRST);
+  expect(() => resolveNamedProject("Game Designer", directory)).toThrow(ProjectNameRefusal);
+  expect([...directory.labels.keys()]).not.toContain(AGENT);
+  /* The exact key still names itself where a caller passes it. */
+  expect(resolveNamedProject(AGENT, directory)).toBe(AGENT);
+  /* Seat admission reads scanner-minted identities only: the agent is not one. */
+  const seats = namedProjectDirectory({ canonicalOnly: true, includeActiveSeats: false, lastCompletedCatalog: () => ({
+    files: [{ project: AGENT, projectName: "Game Designer" }], projectCatalog: [],
+  }) });
+  expect(() => resolveNamedProject(AGENT, seats)).toThrow(ProjectNameRefusal);
+});

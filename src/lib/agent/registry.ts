@@ -1,4 +1,5 @@
 import { recordedAgentScope, recordedScopeProcess, normalizeAgentScope, sameAgentScope, type AgentScopeIdentity } from "@/lib/runtime/agentScope";
+import { isAgentProjectKey } from "@/lib/projects/identity";
 import { registryWriterDetail } from "./registryWriter";
 import { agentSignalDomainAlive, normalizeAgentSignalDomain, normalizeSignalBoundaryOff, type AgentSignalDomain, type SignalBoundaryOff } from "@/lib/runtime/agentSignalSandbox";
 import { liveRootSession } from "@/lib/root/adopt";
@@ -489,7 +490,9 @@ export function normalizeSpawnLauncher(value: unknown): SpawnLauncher | null {
 
 export interface DurableConversationMembership {
   conversationId: ViewerConversationId;
-  kind: "flow" | "pipeline" | "orchestrator";
+  /** `agent`: a run of a user-created Agent; containerId is the agent id
+      (docs/design/agents-entity.md §2.2). */
+  kind: "flow" | "pipeline" | "orchestrator" | "agent";
   containerId: string;
   role: string;
   slot: string;
@@ -2354,7 +2357,7 @@ function normalizeMemberships(value: unknown): RegistryFile["memberships"] {
     const valid = rows.flatMap((candidate): DurableConversationMembership[] => {
       if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) return [];
       const row = candidate as Partial<DurableConversationMembership>;
-      if ((row.kind !== "flow" && row.kind !== "pipeline" && row.kind !== "orchestrator")
+      if ((row.kind !== "flow" && row.kind !== "pipeline" && row.kind !== "orchestrator" && row.kind !== "agent")
         || typeof row.containerId !== "string" || !row.containerId
         || typeof row.role !== "string" || !row.role
         || typeof row.slot !== "string" || !row.slot) return [];
@@ -3741,7 +3744,10 @@ function recordMembership(
   input: DurableMembershipInput,
   createdAt: string,
 ): DurableConversationMembership {
-  if ((input.kind !== "flow" && input.kind !== "pipeline" && input.kind !== "orchestrator") || !input.containerId.trim() || !input.role.trim() || !input.slot.trim()) {
+  if ((input.kind !== "flow" && input.kind !== "pipeline" && input.kind !== "orchestrator" && input.kind !== "agent") || !input.containerId.trim() || !input.role.trim() || !input.slot.trim()) {
+    throw new Error("durable membership is invalid");
+  }
+  if (input.kind === "agent" && !isAgentProjectKey(input.containerId)) {
     throw new Error("durable membership is invalid");
   }
   const canonicalConversationId = resolveConversationAlias(file, conversationId);

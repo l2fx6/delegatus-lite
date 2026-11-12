@@ -10,6 +10,7 @@ import { waitForStateLock } from "@/lib/state/lockWait";
 import { withViewerOperation } from "@/lib/viewerLoopMonitor";
 import { operatorDecisionFormsRequired } from "@/lib/orchestrator/operatorDecisionForms";
 import { learnedRulesForLaunchProfile, memoryStartIdentity, roleMemoryProfileForIdentity } from "@/lib/memory/roleLaunch";
+import { agentBlockForConversation } from "@/lib/agents/block";
 import { storedOperatorRoot } from "@/lib/memory/operatorMemory";
 import { codexNativeMemoryEnabled } from "@/lib/agent/codexSpawnPolicy";
 import fs from "node:fs";
@@ -2779,6 +2780,7 @@ async function adoptStructuredHostsPass(
           cleanMemory: launchProfile?.cleanMemory === true,
           nativeMemoryEnabled,
           developerInstructions: await learnedRulesForLaunchProfile(launchProfile, { engine: "codex", ...memoryStartIdentity(registry, conversation.id), cwd: entry.cwd, home: owner?.home, env: access.env, nativeMemoryEnabled }),
+          agentBlock: await agentBlockForConversation(registry, conversation.id),
           mcpServers: launchProfile?.mcpServers ?? ["viewer"],
           validateTelegramGrant: startupTelegramGrantCheck(registry, entry),
           /* Re-adoption replays the durable grant (issue #687) — a session never
@@ -2838,6 +2840,7 @@ async function adoptStructuredHostsPass(
             memoryStartIdentity(registry, conversation.id),
             () => tempOwnerForConversation(registry, conversation.id, sessionKeyId(entry.key)),
           ),
+          agentBlock: await agentBlockForConversation(registry, conversation.id),
           validateTelegramGrant: startupTelegramGrantCheck(registry, entry),
         };
         /* A transcript no live account answers for — a retired account's rows,

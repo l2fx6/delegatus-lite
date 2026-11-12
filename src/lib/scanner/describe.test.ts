@@ -1117,6 +1117,98 @@ test("every handoff digest groups under one project, live or deleted, never a lo
   expect(projectInfoFromCwd(plain, "handoff-digest")?.project).not.toBe(infos[0]!.project);
 });
 
+test("deleted agent home still groups under its agent, never under a project or a lookalike folder", async () => {
+  /* An agent's chat runs in `<state>/agents/agent-<id>/home` (agents-entity.md
+     §3.3). The directory rule would make that folder a `dir-` project of its
+     own, and a phantom project once it is deleted; inside a repository the
+     repository would claim it. The path names the agent, so it groups by path. */
+  const state = useStateDirectory("agent-home-state");
+  const { createAgent, archiveAgent, deleteAgent, ensureAgentHome } = await import("@/lib/agents/store");
+  const id = `agent-${"0a".repeat(16)}`;
+  createAgent({ fields: { name: "Game Designer" }, now: "2026-11-12T10:00:00.000Z", mintId: () => id });
+  const home = ensureAgentHome(id);
+  expect(home).toBe(path.join(state, "agents", id, "home"));
+  const scratch = path.join(home, "runs", "run-1");
+  fs.mkdirSync(scratch, { recursive: true });
+
+  const live = projectInfoFromCwd(home, "agent-home-live");
+  expect(live).toEqual({ project: id, displayName: "Game Designer" });
+  expect(projectInfoFromCwd(scratch, "agent-home-live")).toEqual(live);
+  expect(projectRootForCwd(home)).toBeUndefined();
+
+  /* A transcript in Claude's projects root groups the same, with or without a cwd record yet. */
+  const root = path.join(SANDBOX, "agent-claude-projects");
+  const slug = home.replace(/[^A-Za-z0-9]/g, "-");
+  const withCwd = path.join(root, slug, "with-cwd.jsonl");
+  const withoutCwd = path.join(root, slug, "without-cwd.jsonl");
+  fs.mkdirSync(path.dirname(withCwd), { recursive: true });
+  fs.writeFileSync(withCwd, JSON.stringify({ type: "user", cwd: home, message: { content: "Plan the next puzzle" } }) + "\n");
+  fs.writeFileSync(withoutCwd, JSON.stringify({ type: "user", message: { content: "Plan the next puzzle" } }) + "\n");
+  expect(describe("claude-projects", root, withCwd, fs.statSync(withCwd))).toMatchObject({ project: id, projectName: "Game Designer" });
+  expect(describe("claude-projects", root, withoutCwd, fs.statSync(withoutCwd))).toMatchObject({ project: id });
+  /* A Claude scratchpad under that encoded cwd too. */
+  expect(projectInfoFromCwd(path.join(path.sep, "tmp", CLAUDE_TASK_CONTAINER, slug, "session-1", "scratchpad"), "agent-home-live")?.project).toBe(id);
+
+  /* The home and the agent are deleted: the same key, labelled as deleted. */
+  archiveAgent(id, 1, "2026-11-12T11:00:00.000Z");
+  deleteAgent(id, 2, "Game Designer", "2026-11-12T12:00:00.000Z");
+  expect(fs.existsSync(home)).toBeFalse();
+  const deleted = projectInfoFromCwd(home, "agent-home-deleted");
+  expect(deleted).toEqual({ project: id, displayName: "Deleted agent" });
+  expect(projectInfoFromCwd(scratch, "agent-home-deleted")?.project).toBe(id);
+  expect(projectForCwd(home)).toBe(id);
+  expect(describe("claude-projects", root, withCwd, fs.statSync(withCwd)).project).toBe(id);
+  /* The engine-memory fallback reads only the folder name. */
+  expect(projectFromSlug(slug)).toBe(id);
+
+  /* A state directory inside a repository: the repository never claims the home. */
+  const repository = path.join(SANDBOX, "agent-home-repository");
+  createRepository(repository);
+  const nestedHome = path.join(repository, "state", "agents", id, "home");
+  fs.mkdirSync(nestedHome, { recursive: true });
+  expect(projectInfoFromCwd(nestedHome, "agent-home-nested")?.project).toBe(id);
+  expect(projectRootForCwd(nestedHome)).toBeUndefined();
+
+  /* A recorded alias can never move the agent's key, nor make a project resolve into it. */
+  const project = createRepository(path.join(SANDBOX, "agent-alias-repository"));
+  persistProjectAliases([
+    { source: id, target: project.project, displayName: project.displayName },
+    { source: "-legacy-agent-alias", target: id, displayName: "Game Designer" },
+  ]);
+  resetProjectAliasesForTests();
+  expect(canonicalProject(id)).toBe(id);
+  expect(canonicalProject("-legacy-agent-alias")).toBe("-legacy-agent-alias");
+  expect(projectInfoFromCwd(home, "agent-home-alias")?.project).toBe(id);
+
+  /* A folder that merely looks similar stays an ordinary directory project. */
+  const lookalike = path.join(SANDBOX, "agent-lookalike", "agents", "not-an-agent", "home");
+  fs.mkdirSync(lookalike, { recursive: true });
+  expect(projectInfoFromCwd(lookalike, "agent-home-lookalike")?.project.startsWith("dir-")).toBeTrue();
+  (await import("@/lib/agents/store")).closeAgentStoreForTests();
+});
+
+test("an agent's label follows a rename and a delete for a transcript described before either, under the default state key", async () => {
+  /* The overlay is cached per transcript under the resolution-state key, which
+     no agent change moves; the label must still be the agent's live name. */
+  useStateDirectory("agent-label-state");
+  const { createAgent, updateAgent, archiveAgent, deleteAgent, ensureAgentHome, closeAgentStoreForTests } = await import("@/lib/agents/store");
+  const id = `agent-${"0b".repeat(16)}`;
+  createAgent({ fields: { name: "Original Name" }, now: "2026-11-12T10:00:00.000Z", mintId: () => id });
+  const home = ensureAgentHome(id);
+  const root = path.join(SANDBOX, "agent-label-projects");
+  const transcript = path.join(root, home.replace(/[^A-Za-z0-9]/g, "-"), "label.jsonl");
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(transcript, JSON.stringify({ type: "user", cwd: home, message: { content: "Plan the next puzzle" } }) + "\n");
+  const label = () => describe("claude-projects", root, transcript, fs.statSync(transcript));
+  expect(label()).toMatchObject({ project: id, projectName: "Original Name" });
+  updateAgent(id, 1, { name: "Renamed Agent" }, "2026-11-12T11:00:00.000Z");
+  expect(label()).toMatchObject({ project: id, projectName: "Renamed Agent" });
+  archiveAgent(id, 2, "2026-11-12T12:00:00.000Z");
+  deleteAgent(id, 3, "Renamed Agent", "2026-11-12T13:00:00.000Z");
+  expect(label()).toMatchObject({ project: id, projectName: "Deleted agent" });
+  closeAgentStoreForTests();
+});
+
 test("first scan of a sibling worktree descendant records it before outside deletion", () => {
   const state = useStateDirectory("outside-removal-state");
   const repo = path.join(SANDBOX, "outside-repository");

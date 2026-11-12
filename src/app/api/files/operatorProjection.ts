@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 
 import { agentRegistry } from "@/lib/agent/registry";
+import { AGENTS_COLLECTION } from "@/lib/agents/store";
 import { SEAT_DECISIONS_COLLECTION } from "@/lib/prototypeReview/seatRounds";
 import { VIEWER_SPAWN_CAPABILITY_HEADER } from "@/lib/agent/spawnPolicy";
 import { pipelineRegistryHealthAsync } from "@/lib/pipelines/store";
@@ -238,6 +239,9 @@ function projectionBaseKey(
       `seat-decisions:${readStateCollectionRevision(statePath("state.sqlite"), SEAT_DECISIONS_COLLECTION) ?? "none"}`,
       /* A tick switched off hands its project's routed asks back to the operator. */
       hotStateSignature("seat_tick_settings", "seat-tick-settings.json"),
+      /* An agent's rename or delete moves no scan and no other store, and the
+         projection relabels its conversations from the agents collection. */
+      `agents:${readStateCollectionRevision(statePath("state.sqlite"), AGENTS_COLLECTION) ?? "none"}`,
     ],
   })).digest("hex");
 }

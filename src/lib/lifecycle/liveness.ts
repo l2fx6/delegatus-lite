@@ -18,7 +18,7 @@ import { completedFileScan } from "@/lib/scanner/scanCache";
 import type { PendingPermissionRequest, PendingQuestionRequest } from "@/lib/runtime/permissionRequests";
 import type { Engine, FileEntry } from "@/lib/types";
 import { projectAliasResolver } from "@/lib/projects/aliases";
-import { isCanonicalProjectId, UNRESOLVED_PROJECT } from "@/lib/projects/identity";
+import { isCanonicalProjectId, isDurableProjectKey, UNRESOLVED_PROJECT } from "@/lib/projects/identity";
 import { namedProjectDirectory, ProjectNameRefusal, indexedProjectResolver } from "@/lib/projects/nameResolution";
 
 import {
@@ -998,7 +998,8 @@ function livenessProjectSelection(project: string | undefined, catalog: Conversa
   const indexedResolve = indexedProjectResolver(directory);
   const resolve = (key: string): string => {
     const identity = canonical(key.trim());
-    const resolved = isCanonicalProjectId(identity) ? directory.canonical(identity) : indexedResolve(identity);
+    /* An agent key is durable as written; it never goes through name lookup. */
+    const resolved = isDurableProjectKey(identity) ? directory.canonical(identity) : indexedResolve(identity);
     if (resolved === UNRESOLVED_PROJECT) throw new ProjectNameRefusal("unresolved project", { code: "unknown_project" });
     return resolved;
   };
@@ -1018,7 +1019,7 @@ function livenessProjectSelection(project: string | undefined, catalog: Conversa
     if (answer.cancelled()) throw livenessAbortError();
     let identity = resolutions.get(entry.project);
     if (identity === undefined) {
-      try { identity = answer.spent() && !isCanonicalProjectId(canonical(entry.project.trim())) ? null : resolve(entry.project); }
+      try { identity = answer.spent() && !isDurableProjectKey(canonical(entry.project.trim())) ? null : resolve(entry.project); }
       catch (error) {
         if (!(error instanceof ProjectNameRefusal)) throw error;
         identity = null;

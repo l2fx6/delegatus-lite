@@ -323,7 +323,7 @@ export interface FileEntry {
     parentConversationId: string | null;
     reviewsConversationId: string | null;
     memberships: Array<{
-      kind: "flow" | "pipeline" | "orchestrator";
+      kind: "flow" | "pipeline" | "orchestrator" | "agent";
       containerId: string;
       role: string;
       slot: string;
