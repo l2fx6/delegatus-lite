@@ -166,6 +166,7 @@ import { contextReading, readOrchestratorTranscriptFacts, rotationRecommendation
 import { contextWindowPolicyFor } from "@/lib/orchestrator/contextPolicy";
 import { splitRelayMessageText } from "@/lib/orchestrator/relayText";
 import { leaveCorrectionForRole, leaveLessonForOperator, leaveLessonForSeat, leaveLessonForConversation, lessonRequestForReport } from "@/lib/memory/roleStage";
+import { agentRunOfConversation, leaveLessonForAgent, type AgentRunCaller } from "@/lib/agents/memory";
 import { operatorMemoryEnabled, storedOperatorRoot } from "@/lib/memory/operatorMemory";
 import { readMemoryProblem } from "@/lib/memory/roleProblems";
 import { RoleMemoryRefusal } from "@/lib/memory/roleStore";
@@ -915,6 +916,11 @@ export interface ViewerMcpDomainDependencies {
       membership) with its canonical project, or null. Production reads the
       registry; leave_lesson admits it only while Delegatus memory is on. */
   operatorConversation?(conversationId: string): { project: string | null } | null;
+  /** The run of an agent a conversation is (docs/design/agents-entity.md
+      §6.5): its agent from the durable `agent` membership and its own project,
+      or null. Production reads the registry; leave_lesson writes the agent's
+      memory only for such a run. */
+  agentRun?(conversationId: string): AgentRunCaller | null;
   /** The canonical projects of the repository this Viewer deploys (#1321) —
       the only projects whose designated seat may execute a deploy. Production
       derives them from the canonical Viewer remote, never from the caller's
@@ -1012,6 +1018,12 @@ export function operatorConversationFromSnapshot(snapshot: RegistrySnapshot, con
 
 function productionOperatorConversation(conversationId: string): { project: string | null } | null {
   return operatorConversationFromSnapshot(agentRegistry().readOnlySnapshot(), conversationId);
+}
+
+/** The registry's proof that a caller is a run of an agent: its `agent` membership. */
+function productionAgentRun(conversationId: string): AgentRunCaller | null {
+  const snapshot = agentRegistry().readOnlySnapshot();
+  return agentRunOfConversation({ conversationMemberships: id => snapshot.memberships[id] ?? [] }, conversationId, callerProjectFromSnapshot(snapshot, conversationId));
 }
 
 /**
@@ -2119,6 +2131,15 @@ async function leaveLesson(args: McpToolArgs, dependencies: ViewerMcpDomainDepen
       ? (dependencies.authorizedSeats?.() ?? authorizedManagerSeats(productionManagerAuthoritySources())).find(row => row.conversationId === caller.conversationId)
       : null;
     const answer = { correction: args.correction, lesson: args.lesson, rewrite: args.rewrite, none: args.none, problem: args.problem, applied: args.applied, misled: args.misled };
+    /* A run of an agent writes its agent's memory, proven by the registry's
+       membership, never by an argument; level agent from any other caller is
+       refused (docs/design/agents-entity.md §6.5). A home run (its project is
+       its agent's key) is no seat, stage or operator root, so it takes no other
+       path; a Work ask's other levels mean its project, as for any session. */
+    const agentRun = caller.conversationId ? (dependencies.agentRun ?? productionAgentRun)(caller.conversationId) : null;
+    const level = args.lesson && typeof args.lesson === "object" ? (args.lesson as { scope?: unknown }).scope : undefined;
+    const homeRun = agentRun !== null && (agentRun.project === null || agentRun.project === agentRun.agentId);
+    if (homeRun || level === "agent") return { ...leaveLessonForAgent(agentRun, answer) };
     /* The operator's own root conversation, in Delegatus mode only: proven by
        the registry, never by an argument (memory-source-switch.md §3.3). */
     const operator = () => {

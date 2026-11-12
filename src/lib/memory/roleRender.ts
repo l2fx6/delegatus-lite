@@ -1,5 +1,5 @@
 import { LESSON_MATCH_MIN_CHARS, ruleLine } from "./roleConsolidate";
-import { isCrossProjectRoleScope, scopeKind, scopeRole } from "./roleScopes";
+import { isAgentScope, isCrossProjectRoleScope, scopeKind, scopeRole } from "./roleScopes";
 import { RULE_MAX_CHARS, WHY_MAX_CHARS, type RoleMemoryRule } from "./roleTypes";
 
 /* A stage reads learned rules in its engine instructions at start and the
@@ -18,6 +18,10 @@ const MAINTAINER_POINTER = "Leave a lesson with correction:true for an operator 
    at every engine start, so these rules are the only memory that lasts. */
 const SEAT_POINTER_DELEGATUS = SEAT_POINTER.replace("while your engine's own memory reaches one account", "and your engine's own memory is off on this installation, so leave_lesson is your only memory that lasts beyond this conversation");
 const OPERATOR_NOTICE = "Earlier seats and agents on this machine left these. They are rules of thumb: the operator's word and the project's instruction files win where they disagree. Keep them on this machine: never copy a rule into a commit, pull request, issue, task or message; name it by its id.";
+/* An agent's runs (docs/design/agents-entity.md §6.5): its own scope is its
+   memory, shared by its chats and asks. */
+const AGENT_NOTICE = "Your earlier runs as this agent left these; the agent's rules are your memory across chats and asks. They are rules of thumb: the operator's word, the fences of the run and the project's instruction files win where they disagree. Keep them on this machine: never copy a rule into a commit, pull request, issue, task or message; name it by its id.";
+const AGENT_POINTER = "When the operator corrects you, or you learn a practice that changes how you work as this agent on another task, call leave_lesson with lesson and scope agent (plus correction:true for a correction), or with rewrite and the id of one of your agent rules above that proved wrong or too narrow. leave_lesson's description gives the limits.";
 const OPERATOR_POINTER = "Your engine's own memory is off on this installation; these rules are the memory that lasts. When the operator corrects you, or you learn a practice that changes what any agent does on another task in this project or on this machine, call leave_lesson with lesson and scope project or machine (plus correction:true for a correction), or with rewrite and the id of a rule above that proved wrong or too narrow. leave_lesson's description gives the limits.";
 
 /** Who reads the block, beyond what its scopes say. */
@@ -36,6 +40,7 @@ function roleTitle(roleId: string): string {
 export function scopeHeading(scope: string): string {
   const kind = scopeKind(scope);
   if (kind === "machine") return "Machine rules · every project on this machine";
+  if (isAgentScope(scope)) return "Agent rules · your own memory as this agent";
   if (kind === "project") return "Project rules · every role on this project";
   if (kind === "swarm") return `Swarm rules · ${roleTitle(scopeRole(scope) ?? "")} on every install`;
   return `Role rules · ${roleTitle(scopeRole(scope) ?? "")} on ${isCrossProjectRoleScope(scope) ? "every project" : "this project"}`;
@@ -65,7 +70,28 @@ export function renderLearnedRulesSelection(scopes: readonly { scope: string; ru
   return { block, rules: selected.flatMap(scope => scope.rules) };
 }
 
+/**
+ * The agent-run trim rule (docs/design/agents-entity.md §3.4, §6.5). An agent's
+ * run carries its agent block and its rules in one system channel, so its rules
+ * get what the block leaves (`AGENT_RUN_RULES_MAX_BYTES`). When they do not fit:
+ *
+ * 1. rules of every other scope (the base role's, the machine's) leave first,
+ *    the lowest-ranked of the largest scope each time, as for any start;
+ * 2. only when the agent's own scope alone still does not fit do its own
+ *    lowest-ranked rules leave, the same way.
+ *
+ * So the agent's memory is the last thing a short channel drops.
+ */
+export function renderAgentRulesSelection(scopes: readonly { scope: string; rules: readonly RoleMemoryRule[] }[], maxBytes: number, agentScope: string, reader: LearnedRulesReader = {}) {
+  const own = new Set(scopes.filter(entry => entry.scope === agentScope).flatMap(entry => entry.rules.map(rule => rule.id)));
+  const ownOnly = scopes.map(entry => ({ scope: entry.scope, rules: entry.scope === agentScope ? entry.rules : [] }));
+  const headingsAndOwn = utf8.encode(renderBlock(ownOnly, reader)).byteLength;
+  if (headingsAndOwn <= maxBytes) return renderLearnedRulesSelection(scopes, maxBytes, reader, own);
+  return renderLearnedRulesSelection(ownOnly, maxBytes, reader);
+}
+
 function renderBlock(scopes: readonly { scope: string; rules: readonly RoleMemoryRule[] }[], options: LearnedRulesReader): string {
+  if (scopes.some(entry => isAgentScope(entry.scope))) return renderAgentBlock(scopes);
   const role = scopes.map(entry => scopeRole(entry.scope)).find(role => role !== null);
   const reader = role ?? (options.reader === "operator" ? "operator" : undefined);
   const count = (kind: string) => scopes.filter((entry) => scopeKind(entry.scope) === kind).reduce((sum, entry) => sum + entry.rules.length, 0);
@@ -76,6 +102,18 @@ function renderBlock(scopes: readonly { scope: string; rules: readonly RoleMemor
     ...scopes.flatMap((entry) => ["", scopeHeading(entry.scope), ...(scopeKind(entry.scope) === "swarm" ? [SWARM_NOTICE] : []), ...(entry.rules.length ? entry.rules.map(ruleLine) : ["- none yet"])]),
     "",
     reader === "orchestrator" ? (options.engineMemoryOff ? SEAT_POINTER_DELEGATUS : SEAT_POINTER) : reader === "maintainer" ? MAINTAINER_POINTER : reader === "operator" ? OPERATOR_POINTER : LESSON_POINTER,
+  ].join("\n");
+}
+
+function renderAgentBlock(scopes: readonly { scope: string; rules: readonly RoleMemoryRule[] }[]): string {
+  const count = (match: (scope: string) => boolean) => scopes.filter(entry => match(entry.scope)).reduce((sum, entry) => sum + entry.rules.length, 0);
+  const counts = [`${count(isAgentScope)} agent`, ...(scopes.some(entry => scopeKind(entry.scope) === "role") ? [`${count(scope => scopeKind(scope) === "role")} role`] : []), `${count(scope => scopeKind(scope) === "machine")} machine`].join(" · ");
+  return [
+    `${LEARNED_RULES_HEADING}: ${counts}`,
+    AGENT_NOTICE,
+    ...scopes.flatMap((entry) => ["", scopeHeading(entry.scope), ...(scopeKind(entry.scope) === "swarm" ? [SWARM_NOTICE] : []), ...(entry.rules.length ? entry.rules.map(ruleLine) : ["- none yet"])]),
+    "",
+    AGENT_POINTER,
   ].join("\n");
 }
 

@@ -9,6 +9,7 @@ import path from "node:path";
 import { statePath } from "@/lib/configDir";
 import { staticSensitiveClasses } from "@/lib/privacy/staticDetectors";
 import { canonicalProject, projectAliasSnapshot } from "@/lib/projects/aliases";
+import { isAgentProjectKey } from "@/lib/projects/identity";
 import { databaseFileIdentity } from "@/lib/state/currentDatabase";
 import { effectiveCurationSetting, readSeatTickSettings, seatTickSettingsPath } from "@/lib/monitor/seatTickSettings";
 import { initializeStateCollections, SqliteStateCollection, stateCollectionsInitialized, stateDatabaseSignature, StateSnapshotChangedError } from "@/lib/state/sqliteStateStore";
@@ -20,13 +21,13 @@ import { engineMemoryOff } from "./source";
 import { curationRevision, curationView, machinePassAuthority, passIsLive } from "./curation/store";
 import { projectViewRows, projectViewRowsCooperatively, projectViewUnaffectedByChanges, roleScopeKeys, roleViewVersion } from "./roleViewSource";
 import { crossProjectRoleScope, isCrossProjectRoleScope, MACHINE_SCOPE, scopeKind, scopeProject, scopeRole } from "./roleScopes";
-import { renderLearnedRulesSelection } from "./roleRender";
+import { renderAgentRulesSelection, renderLearnedRulesSelection } from "./roleRender";
 import { closestReadableRuleIds } from "./ruleIds";
 import { deliveredRuleIds } from "./deliveryLedger";
 import {
   MAX_LESSONS_PER_ATTEMPT, ROLE_MEMORY_BOUND, ROLE_MEMORY_HISTORY_LIMIT,
   type LessonInput, type LessonRequestRow, type RoleMemoryProjectView, type RoleMemoryRow,
-  type RoleMemoryRule, type RoleMemoryScopeRow, type RuleSource, type StageRuleSource, type SeatRuleSource, type OperatorRuleSource, type RuleView, type ScopeView, type StageLessonView,
+  type RoleMemoryRule, type RoleMemoryScopeRow, type RuleSource, type StageRuleSource, type SeatRuleSource, type OperatorRuleSource, type AgentRuleSource, type RuleView, type ScopeView, type StageLessonView,
   type RewriteInput, type RuleRevision, type RuleRevisionView, type ScopeHistoryEntry, type RulePrivacyHint, type ProblemInput,
 } from "./roleTypes";
 
@@ -255,7 +256,11 @@ export function learnedRulesSnapshot(project: string, roleId: string | null, max
       ? [{ scope: row.scope, revision: row.revision, revisionScope: row.revisionScope ?? row.scope }] : []);
     return { scope, revisions, rules: leavingOrder(active).reverse() };
   });
-  const rendered = renderLearnedRulesSelection(scopes, maxBytes, { ...(reader ? { reader } : {}), engineMemoryOff: engineMemoryOff() });
+  /* An agent's run (its key is the project) keeps its own scope over every
+     other one when the channel is short (renderAgentRulesSelection). */
+  const rendered = isAgentProjectKey(project)
+    ? renderAgentRulesSelection(scopes, maxBytes, projectScope(project), { engineMemoryOff: engineMemoryOff() })
+    : renderLearnedRulesSelection(scopes, maxBytes, { ...(reader ? { reader } : {}), engineMemoryOff: engineMemoryOff() });
   return { block: rendered.block, scopes: scopes.map(({ scope, revisions }) => ({ scope, revisions })),
     rules: rendered.rules.map(rule => ({ id: rule.id, hash: crypto.createHash("sha256").update(rule.rule).digest("hex") })),
     entries: rendered.rules.map(rule => [scopes.findIndex(scope => scope.scope === resolve(rule.scope)), rule.id, crypto.createHash("sha256").update(rule.rule).digest("hex")] as [number, string, string]),
@@ -347,6 +352,16 @@ export function leaveOperatorLessons(input: Omit<LessonWriteInput, "source" | "n
   return writeLessonAnswer({ ...input, none: null });
 }
 
+/** A run of an agent: the agent's own scope only (its key is the source's
+    project, so level "project" is `project:agent-<id>`), and a rewrite only of
+    a rule in that scope. The caller resolves the agent from the run's
+    membership (src/lib/agents/memory.ts); nothing here trusts an argument. */
+export function leaveAgentLessons(input: Omit<LessonWriteInput, "source" | "none" | "problem" | "applied" | "misled"> & { source: AgentRuleSource }) {
+  if (!isAgentProjectKey(input.source.project)) throw new RoleMemoryRefusal("LESSON_NOT_AN_AGENT_RUN", "an agent's lesson needs the agent's key");
+  if (input.lessons.some(lesson => lesson.scope !== "project")) throw new RoleMemoryRefusal("LESSON_WRONG_LEVEL", "an agent's run leaves lessons in its agent's memory only");
+  return writeLessonAnswer({ ...input, none: null });
+}
+
 /** Both writers share versions, duplicate merging, bounds and privacy hints. */
 function writeLessonAnswer(input: LessonWriteInput & { request?: Pick<LessonRequestRow, "pipelineId" | "stageId" | "attempt"> }): { left: LeftLesson[]; none: string | null; problem?: ProblemInput } {
   const now = input.now ?? new Date().toISOString();
@@ -357,7 +372,10 @@ function writeLessonAnswer(input: LessonWriteInput & { request?: Pick<LessonRequ
   const lessonScope = (lesson: LessonInput) => lesson.scope === "machine" ? MACHINE_SCOPE
     : lesson.scope === "project" ? projectScope(project)
     : roleScope(project, lesson.role ?? input.source.roleId!);
-  const basePolicy = retentionPolicy(project, input.rewrite ? readableScopes(project, input.source.roleId) : input.lessons.map(lessonScope));
+  /* A rewrite may touch any rule its writer reads, except an agent's run,
+     which may rewrite only its agent's own rules, never a machine rule. */
+  const rewritable = input.source.origin === "agent" ? [projectScope(project)] : readableScopes(project, input.source.roleId);
+  const basePolicy = retentionPolicy(project, input.rewrite ? rewritable : input.lessons.map(lessonScope));
   const result = roleMemoryCollection(true)!.boundedPatch(4096, (tx) => {
     const requested = input.request ? tx.get(requestKey(input.request.pipelineId, input.request.stageId, input.request.attempt)) : null;
     const request = requested?.kind === "request" ? requested : null;
@@ -386,10 +404,10 @@ function writeLessonAnswer(input: LessonWriteInput & { request?: Pick<LessonRequ
       const scope = target?.kind === "rule" ? canonicalScope(target.scope) : "";
       const held = tx.get(`s:${scope}`);
       if (target?.kind !== "rule" || target.versionOf || target.state !== "active" || held?.kind !== "scope"
-        || !held.active.includes(target.id) || !readableScopes(project, input.source.roleId).includes(scope)) {
+        || !held.active.includes(target.id) || !rewritable.includes(scope)) {
         // Suggestions use the very same active-scope authority as the write.
         // A miss never resolves implicitly or consumes the lesson request.
-        const candidates = readableScopes(project, input.source.roleId).flatMap(scope => {
+        const candidates = rewritable.flatMap(scope => {
           const held = tx.get(`s:${scope}`);
           return held?.kind === "scope" ? held.active.flatMap(id => {
             const row = tx.get(`r:${id}`);
@@ -441,12 +459,29 @@ function writeLessonAnswer(input: LessonWriteInput & { request?: Pick<LessonRequ
   return result;
 }
 
+/** A write that names the one scope it may change and the scope revision its
+    caller read (the agent Memory tab, docs/design/agents-entity.md §6.5): a
+    rule of another scope reads as missing, and a moved revision is refused
+    inside the same transaction as the write. */
+export interface ScopeRevisionGuard {
+  scope: string;
+  revision: number;
+}
+
+function checkGuard(guard: ScopeRevisionGuard | undefined, scope: string, held: RoleMemoryRow | null): void {
+  if (!guard) return;
+  if (scope !== guard.scope) throw new RoleMemoryRefusal("RULE_NOT_FOUND", "no such rule");
+  const revision = held?.kind === "scope" ? held.revision : 0;
+  if (revision !== guard.revision) throw new RoleMemoryRefusal("SCOPE_REVISION_CONFLICT", `the rules changed since they were read (revision ${revision}, expected ${guard.revision}); read them again`);
+}
+
 /** The operator removes one rule from the injected list; it stays a record, archived as "deleted", and its scope's history says so. */
-export function deleteRule(ruleId: string, now = new Date().toISOString()): RoleMemoryRule {
+export function deleteRule(ruleId: string, now = new Date().toISOString(), guard?: ScopeRevisionGuard): RoleMemoryRule {
   joinMovedScopes(now);
   return roleMemoryCollection(true)!.boundedPatch(8, (tx) => {
     const rule = tx.get(`r:${ruleId}`);
     if (rule?.kind !== "rule") throw new RoleMemoryRefusal("RULE_NOT_FOUND", "no such rule");
+    checkGuard(guard, canonicalScope(rule.scope), tx.get(`s:${canonicalScope(rule.scope)}`));
     if (rule.versionOf) throw new RoleMemoryRefusal("RULE_IS_VERSION", "an earlier text is a version; revert it on its original rule");
     if (rule.state !== "active") throw new RoleMemoryRefusal("RULE_NOT_ACTIVE", "this rule is not in the injected list");
     const held = tx.get(`s:${canonicalScope(rule.scope)}`);
@@ -461,7 +496,7 @@ export function deleteRule(ruleId: string, now = new Date().toISOString()): Role
 }
 
 /** Undo, and the way back for any rule that left: it returns to its scope using the same retention policy as an append. */
-export function restoreRule(ruleId: string, now = new Date().toISOString()): RoleMemoryRule {
+export function restoreRule(ruleId: string, now = new Date().toISOString(), guard?: ScopeRevisionGuard): RoleMemoryRule {
   joinMovedScopes(now);
   const stored = rule(ruleId);
   const policyScope = stored ? canonicalScope(stored.scope) : "";
@@ -469,6 +504,7 @@ export function restoreRule(ruleId: string, now = new Date().toISOString()): Rol
   return roleMemoryCollection(true)!.boundedPatch(4096, (tx) => {
     const rule = tx.get(`r:${ruleId}`);
     if (rule?.kind !== "rule") throw new RoleMemoryRefusal("RULE_NOT_FOUND", "no such rule");
+    checkGuard(guard, canonicalScope(rule.scope), tx.get(`s:${canonicalScope(rule.scope)}`));
     if (rule.versionOf) throw new RoleMemoryRefusal("RULE_IS_VERSION", "an earlier text is a version; revert it on its original rule");
     if (rule.state === "active") return rule;
     const scope = canonicalScope(rule.scope);
@@ -493,7 +529,7 @@ export function restoreRule(ruleId: string, now = new Date().toISOString()): Rol
 }
 
 /** Restore an earlier text on its original rule and retain the text it replaces. */
-export function revertRule(versionId: string, now = new Date().toISOString()): RoleMemoryRule {
+export function revertRule(versionId: string, now = new Date().toISOString(), guard?: ScopeRevisionGuard): RoleMemoryRule {
   joinMovedScopes(now);
   const versionOf = rule(versionId)?.versionOf, stored = versionOf ? rule(versionOf) : null;
   const policyScope = stored ? canonicalScope(stored.scope) : "";
@@ -506,6 +542,7 @@ export function revertRule(versionId: string, now = new Date().toISOString()): R
     }
     const scope = canonicalScope(current.scope);
     const held = tx.get(`s:${scope}`);
+    checkGuard(guard, scope, held);
     if (held?.kind !== "scope") throw new RoleMemoryRefusal("RULE_NOT_FOUND", "the rule's scope is missing");
     const { updated, version: replaced } = versionedRule(tx, current, version, { by: "operator", at: now, revertedTo: versionId });
     const active = held.active.flatMap(id => { const row = tx.get(`r:${id}`); return row?.kind === "rule" ? [row] : []; });
@@ -513,6 +550,35 @@ export function revertRule(versionId: string, now = new Date().toISOString()): R
     for (const changed of retained.changed) tx.put(changed);
     const revision = held.revision + 1;
     tx.put({ ...held, revision, active: retained.active.map(rule => rule.id), history: keepHistory([...held.history, { revision, revisionScope: held.revisionScope ?? scope, at: now, by: "operator" as const, added: [], merged: [], archived: retained.archived, rewritten: [{ id: current.id, version: replaced }] }]) });
+    return updated;
+  });
+  try { refreshLessonKnownValues(); } catch { /* egress fails closed */ }
+  return result;
+}
+
+/** The operator edits an active rule's text. The text it replaces is kept as
+    an earlier version on the rule, so revertRule puts it back, exactly as an
+    agent's rewrite keeps it. The caller validates the new text. */
+export function rewriteRuleByOperator(ruleId: string, text: { rule: string; why: string }, now = new Date().toISOString(), guard?: ScopeRevisionGuard): RoleMemoryRule {
+  joinMovedScopes(now);
+  const stored = rule(ruleId);
+  const policyScope = stored ? canonicalScope(stored.scope) : "";
+  const policy = retentionPolicy(stored?.source.project ?? "*", [policyScope]).forScope(policyScope);
+  const result = roleMemoryCollection(true)!.boundedPatch(4096, tx => {
+    const current = tx.get(`r:${ruleId}`);
+    if (current?.kind !== "rule") throw new RoleMemoryRefusal("RULE_NOT_FOUND", "no such rule");
+    const scope = canonicalScope(current.scope);
+    const held = tx.get(`s:${scope}`);
+    checkGuard(guard, scope, held);
+    if (current.versionOf) throw new RoleMemoryRefusal("RULE_IS_VERSION", "an earlier text is a version; revert it on its original rule");
+    if (current.state !== "active" || held?.kind !== "scope" || !held.active.includes(current.id)) throw new RoleMemoryRefusal("RULE_NOT_ACTIVE", "only a rule in the injected list can be edited; restore it first");
+    if (sameRule(current.rule, text.rule) && current.why === text.why) throw new RoleMemoryRefusal("RULE_UNCHANGED", "the new text is the same as the rule's current text");
+    const { updated, version } = versionedRule(tx, current, { rule: text.rule, why: text.why, hints: rulePrivacyHints(`${text.rule}\n${text.why}`) }, { by: "operator", at: now });
+    const active = held.active.flatMap(id => { const row = tx.get(`r:${id}`); return row?.kind === "rule" ? [row] : []; });
+    const retained = retainWithPolicy(active, now, new Set([current.id]), ROLE_MEMORY_BOUND, policy);
+    for (const changed of retained.changed) tx.put(changed);
+    const revision = held.revision + 1;
+    tx.put({ ...held, revision, active: retained.active.map(entry => entry.id), history: keepHistory([...held.history, { revision, revisionScope: held.revisionScope ?? scope, at: now, by: "operator" as const, added: [], merged: [], archived: retained.archived, rewritten: [{ id: current.id, version }] }]) });
     return updated;
   });
   try { refreshLessonKnownValues(); } catch { /* egress fails closed */ }
@@ -598,7 +664,7 @@ function view(row: RoleMemoryRule, now: number, byId: ReadonlyMap<string, RoleMe
     id: row.id, rule: row.rule, why: row.why, state: row.state, hints: row.hints, tasks,
     ...(row.operatorCorrection ? { operatorCorrection: true as const } : {}),
     ...(row.reason ? { reason: row.reason } : {}), ...(row.mergedInto ? { mergedInto: row.mergedInto } : {}),
-    roleId: row.source.roleId, fixRound: row.source.fixRound, stageId: row.source.origin === "seat" ? "seat" : row.source.origin === "operator" ? "operator" : row.source.origin === "import" ? "import" : row.source.origin === "conversation" ? "conversation" : row.source.stageId,
+    roleId: row.source.roleId, fixRound: row.source.fixRound, stageId: row.source.origin === "seat" ? "seat" : row.source.origin === "operator" ? "operator" : row.source.origin === "import" ? "import" : row.source.origin === "conversation" ? "conversation" : row.source.origin === "agent" ? "agent" : row.source.stageId,
     ...(row.source.origin === "import" ? { importSource: { candidate: row.source.candidate, occurrences: row.source.occurrences, engine: row.source.engine, sha256: row.source.sha256, importId: row.source.importId } } : {}),
     fresh: now - Date.parse(row.createdAt) < DAY_MS, createdAt: row.createdAt, changedAt: row.changedAt,
     ...(row.revisedBy ? { revisedBy: revisionView(row.revisedBy) } : {}),

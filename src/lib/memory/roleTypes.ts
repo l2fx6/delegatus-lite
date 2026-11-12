@@ -103,7 +103,17 @@ export interface OperatorRuleSource {
   fixRound: false;
   conversationId: string;
 }
-export type RuleSource = StageRuleSource | SeatRuleSource | ImportRuleSource | OperatorRuleSource | ConversationRuleSource;
+/** A run of an agent (docs/design/agents-entity.md §6.5): the server resolves
+    the agent from the run's durable `agent` membership; `project` is the
+    agent's key, so the rule lives in the agent's scope `project:agent-<id>`. */
+export interface AgentRuleSource {
+  origin: "agent";
+  project: string;
+  roleId: null;
+  fixRound: false;
+  conversationId: string;
+}
+export type RuleSource = StageRuleSource | SeatRuleSource | ImportRuleSource | OperatorRuleSource | ConversationRuleSource | AgentRuleSource;
 
 /** One time a rule left the injected text, as it was then. Appended, never
     rewritten or removed, so a later restore, curation or re-archive leaves

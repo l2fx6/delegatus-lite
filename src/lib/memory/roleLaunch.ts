@@ -15,9 +15,24 @@ import { memorySelection, prepareRoleSelection, selectionCandidate, frozenSelect
 import { MEMORY_SELECTION_DEADLINE_MS, selectRoleMemory } from "./roleSelect";
 import { stateLockDeferral, waitForStateLock } from "@/lib/state/lockWait";
 import { emptySelectionEvidence } from "./roleSelectionProvider";
+import { AGENT_BLOCK_MAX_BYTES } from "@/lib/agents/block";
+import { isAgentProjectKey } from "@/lib/projects/identity";
 
 /** Leave headroom below Linux's single-argument ceiling, including the notice. */
 export const LEARNED_RULES_MAX_BYTES = 120_000;
+/** "\n\n" between the learned rules and the agent block in the system channel. */
+export const AGENT_CHANNEL_SEPARATOR_BYTES = 2;
+/** Room for what a host appends after the agent block (the Claude host's
+    Telegram notice and its separator); a test holds the notice inside it. */
+export const AGENT_CHANNEL_NOTICE_RESERVE_BYTES = 512;
+/**
+ * An agent's run (docs/design/agents-entity.md §3.4, §6.5) carries its agent
+ * block (at most `AGENT_BLOCK_MAX_BYTES`) and its learned rules in one system
+ * channel that must stay under `LEARNED_RULES_MAX_BYTES`, so its rules get the
+ * rest. Rules past it leave by the agent-run trim rule
+ * (`renderAgentRulesSelection`): other scopes first, the agent's own last.
+ */
+export const AGENT_RUN_RULES_MAX_BYTES = LEARNED_RULES_MAX_BYTES - AGENT_BLOCK_MAX_BYTES - AGENT_CHANNEL_SEPARATOR_BYTES - AGENT_CHANNEL_NOTICE_RESERVE_BYTES;
 const hashRule = (text: string) => createHash("sha256").update(text).digest("hex");
 
 /** Rebuild the text-free selector only after durable seat membership proves
@@ -60,11 +75,16 @@ export function memoryStartIdentity(registry: AgentRegistry, conversationId: str
 export async function learnedRulesForLaunchProfile(profile: Pick<LaunchProfile, "cleanMemory" | "learnedRules"> & Partial<Pick<LaunchProfile, "title" | "goal">> | null | undefined, start?: MemoryEngineStart): Promise<string | undefined> {
   const marker = profile?.learnedRules;
   const clean = profile?.cleanMemory === true;
+  /* A selector on an agent's key is an agent's run: only the agent's own
+     launcher starts conversations under it (spawnCommand), and the selector is
+     derived from the run's membership at each start (agents/memory.ts). */
+  const agentRun = !!marker && isAgentProjectKey(marker.project);
+  const ceiling = agentRun ? AGENT_RUN_RULES_MAX_BYTES : LEARNED_RULES_MAX_BYTES;
   const select = () => {
     if (!marker || clean || roleIsClean(marker.roleId) || !roleMemoryEnabled()) return undefined;
     // An operator selector reads rules only while the engines' memory is off.
     if (marker.reader === "operator" && !operatorMemoryEnabled()) return undefined;
-    try { return learnedRulesSnapshot(marker.project, marker.roleId, LEARNED_RULES_MAX_BYTES, marker.reader === "operator" ? "operator" : undefined); }
+    try { return learnedRulesSnapshot(marker.project, marker.roleId, ceiling, marker.reader === "operator" ? "operator" : undefined); }
     catch (error) {
       if (stateLockDeferral(error)) throw error;
       // Store diagnostics can contain private text; log only the cause class.
@@ -73,6 +93,10 @@ export async function learnedRulesForLaunchProfile(profile: Pick<LaunchProfile, 
     }
   };
   if (!marker || clean || roleIsClean(marker.roleId) || !roleMemoryEnabled()) return start ? recordMemoryDelivery(start, clean, select) : select()?.block;
+  /* An agent's memory arrives whole, within its ceiling: a chat's title says
+     too little to judge a lesson irrelevant, and Q3 shares every lesson with
+     the agent's next run (agents-entity.md §6.5, §11). */
+  if (agentRun) return start ? recordMemoryDelivery(start, clean, select) : (await waitForStateLock("memory.agent-snapshot", select))?.block;
   if (!start?.attempt) {
     const snapshot = await waitForStateLock("memory.selection-snapshot", select);
     if (!snapshot) return start ? recordMemoryDelivery(start, clean, select) : undefined;
@@ -83,7 +107,7 @@ export async function learnedRulesForLaunchProfile(profile: Pick<LaunchProfile, 
       // Decisions can take long enough for the operator to withdraw a rule.
       // Re-read the current scoped view under delivery admission, then retain
       // only the exact selected text that is still eligible for this launch.
-      const current = learnedRulesSnapshot(marker.project, marker.roleId, LEARNED_RULES_MAX_BYTES, marker.reader === "operator" ? "operator" : undefined);
+      const current = learnedRulesSnapshot(marker.project, marker.roleId, ceiling, marker.reader === "operator" ? "operator" : undefined);
       const eligible = new Set(current.candidates.flatMap(scope => scope.rules.map(rule => `${rule.id}:${hashRule(rule.rule)}`)));
       const survivingIds = new Set([...projected.rules].filter(rule => eligible.has(`${rule.id}:${rule.hash}`)).map(rule => rule.id));
       const validated = selectedSnapshot(current, { ...selection, shadowIds: selection.shadowIds.filter(id => survivingIds.has(id)) }, marker.reader);

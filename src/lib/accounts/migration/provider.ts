@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { learnedRulesForLaunchProfile, memoryStartIdentity, roleMemoryProfileForIdentity } from "@/lib/memory/roleLaunch";
 import { agentBlockForConversation } from "@/lib/agents/block";
+import { withAgentMemorySelector } from "@/lib/agents/memory";
 import { stageGitEnvironment } from "@/lib/runtime/stageGitEnvironment";
 import { storedOperatorRoot } from "@/lib/memory/operatorMemory";
 import crypto from "node:crypto";
@@ -415,7 +416,7 @@ async function publishCodexSuccessorHost(input: StructuredHostPublicationInput):
     // A migration successor never widens native delegation, regardless of the
     // source profile, so its memories feature follows that denied policy.
     const nativeMemoryEnabled = await codexNativeMemoryEnabled(input.target.home, false, input.profile.cleanMemory === true);
-    const developerInstructions = await learnedRulesForLaunchProfile(input.profile, { engine: "codex", ...memoryStartIdentity(input.registry, input.conversationId, input.receipt.path), cwd: input.profile.cwd, home: input.target.home, env: access.env, nativeMemoryEnabled });
+    const developerInstructions = await learnedRulesForLaunchProfile(withAgentMemorySelector(input.registry, input.conversationId, input.profile), { engine: "codex", ...memoryStartIdentity(input.registry, input.conversationId, input.receipt.path), cwd: input.profile.cwd, home: input.target.home, env: access.env, nativeMemoryEnabled });
     const agentBlock = await agentBlockForConversation(input.registry, input.conversationId);
     if (input.ownsOperation && !await input.ownsOperation()
       || !input.registry.ownsStructuredHostClaim(key, claimed.claimOwner, claimed.claimEpoch)) throw Error("successor ownership changed during memory preparation");
@@ -573,7 +574,7 @@ async function publishClaudeSuccessorHost(
       () => tempOwnerForConversation(input.registry, input.conversationId, input.receipt.nativeId),
     );
     const launchPaths = claudeHostLaunchPaths(input.target);
-    const appendSystemPrompt = await learnedRulesForLaunchProfile(input.profile, { engine: "claude", ...memoryStartIdentity(input.registry, input.conversationId, input.receipt.path), cwd: input.profile.cwd, home: input.target.home, env: access.env, claudeSettingsPath: launchPaths.spawnPolicyBaseSettingsPath, providerAccount: Boolean(input.target.claudeProvider) });
+    const appendSystemPrompt = await learnedRulesForLaunchProfile(withAgentMemorySelector(input.registry, input.conversationId, input.profile), { engine: "claude", ...memoryStartIdentity(input.registry, input.conversationId, input.receipt.path), cwd: input.profile.cwd, home: input.target.home, env: access.env, claudeSettingsPath: launchPaths.spawnPolicyBaseSettingsPath, providerAccount: Boolean(input.target.claudeProvider) });
     const agentBlock = await agentBlockForConversation(input.registry, input.conversationId);
     if (input.ownsOperation && !await input.ownsOperation()
       || !input.registry.ownsStructuredHostClaim(key, claimed.claimOwner, claimed.claimEpoch)) throw Error("successor ownership changed during memory preparation");

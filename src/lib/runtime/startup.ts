@@ -11,6 +11,7 @@ import { withViewerOperation } from "@/lib/viewerLoopMonitor";
 import { operatorDecisionFormsRequired } from "@/lib/orchestrator/operatorDecisionForms";
 import { learnedRulesForLaunchProfile, memoryStartIdentity, roleMemoryProfileForIdentity } from "@/lib/memory/roleLaunch";
 import { agentBlockForConversation } from "@/lib/agents/block";
+import { withAgentMemorySelector } from "@/lib/agents/memory";
 import { storedOperatorRoot } from "@/lib/memory/operatorMemory";
 import { codexNativeMemoryEnabled } from "@/lib/agent/codexSpawnPolicy";
 import fs from "node:fs";
@@ -2779,7 +2780,7 @@ async function adoptStructuredHostsPass(
           operatorDecisionForms: operatorDecisionFormsRequired(conversation?.agentRole, entry.artifactPath),
           cleanMemory: launchProfile?.cleanMemory === true,
           nativeMemoryEnabled,
-          developerInstructions: await learnedRulesForLaunchProfile(launchProfile, { engine: "codex", ...memoryStartIdentity(registry, conversation.id), cwd: entry.cwd, home: owner?.home, env: access.env, nativeMemoryEnabled }),
+          developerInstructions: await learnedRulesForLaunchProfile(withAgentMemorySelector(registry, conversation.id, launchProfile), { engine: "codex", ...memoryStartIdentity(registry, conversation.id), cwd: entry.cwd, home: owner?.home, env: access.env, nativeMemoryEnabled }),
           agentBlock: await agentBlockForConversation(registry, conversation.id),
           mcpServers: launchProfile?.mcpServers ?? ["viewer"],
           validateTelegramGrant: startupTelegramGrantCheck(registry, entry),
@@ -2832,7 +2833,8 @@ async function adoptStructuredHostsPass(
         const guard = await stageGitEnvironment(registry, conversation.id, entry.structuredHostOperationId, entry.cwd);
         const options = {
           ...await claudeStartupHostOptions(
-            { ...entry, launchProfile },
+            /* Only the learned-rules selector differs: an agent's home run reads its agent's memory. */
+            { ...entry, launchProfile: withAgentMemorySelector(registry, conversation.id, launchProfile) ?? undefined },
             claudeOwner ? { ...claudeOwner, env: { ...claudeOwner.env, ...guard } } : null,
             (await registry.deliveryWriteOrBusy({ label: "registry.rotateSpawnCapabilityForPath" }, registry.rotateSpawnCapabilityForPath.bind(registry, entry.artifactPath))),
             { ...startupEnvironment, ...guard },

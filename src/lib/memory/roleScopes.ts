@@ -18,6 +18,11 @@ export function scopeRole(scope: string): string | null {
   return scope.startsWith("role:") || scope.startsWith("swarm:") ? scope.slice(scope.lastIndexOf(":") + 1) : null;
 }
 
+/** An agent's own memory (docs/design/agents-entity.md §6.5): the project
+    scope of an agent's key, `project:agent-<32 hex>`. Pure text, like the rest
+    of this file, so it matches the key pattern without importing it. */
+export const isAgentScope = (scope: string) => /^project:agent-[0-9a-f]{32}$/.test(scope);
+
 /** The project part; null for machine, swarm and a role on every project. */
 export function scopeProject(scope: string): string | null {
   if (isCrossProjectRoleScope(scope)) return null;
