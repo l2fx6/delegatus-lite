@@ -1,7 +1,7 @@
 "use client";
 
-import { LayoutGrid, User } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from "react";
+import { LayoutGrid } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 
 import { DelegatusMark } from "@/components/brand/BrandMark";
 import { Badge } from "@/components/ui/Badge";
@@ -14,6 +14,7 @@ import type { FileEntry, ProjectCatalogEntry } from "@/lib/types";
 import type { Pipeline } from "@/lib/pipelines/types";
 
 import { AccessQrButton } from "./AccessQrButton";
+import { FOCUS, HEADER_SQUARE, MarkColumns, SectionLabel, SLOT_AGE, shortAge } from "./railParts";
 export { createErrorText } from "./createProjectParts";
 import { createErrorText, FolderPreview, useCreateTarget, useDirectorySuggestions, WorkspaceChoice } from "./createProjectParts";
 import { CatalogFailureNotice } from "./CatalogFailureNotice";
@@ -25,7 +26,9 @@ import { ChevronLeft, ChevronRight, Crown, FolderPlus, MoreHorizontal, Search } 
 import { BoardRowsSkeleton } from "./skeletons";
 import { LanguageToggle } from "./LanguageToggle";
 import { LimitsFooter } from "./LimitsFooter";
-import { attentionTotal, buildProjectSummaries, OVERVIEW, partitionCrownedSummaries, projectKey, type ProjectSummary } from "./projectModel";
+import { attentionTotal, buildProjectSummaries, OVERVIEW, partitionCrownedSummaries, projectKey, splitAgentSummaries, type ProjectSummary } from "./projectModel";
+import { AgentsRailSection, matchAgents } from "./agents/AgentsRailSection";
+import { noteUnknownAgentKeys, useAgents } from "./agents/agentsClient";
 import { ProjectRenameDialog, ProjectRowMenu, type ProjectMenuAt, type ProjectMenuTarget } from "./projectActions/ProjectRowMenu";
 import { projectRights, type ProjectRowActions } from "./projectActions/rights";
 import { WorkspaceChip, WorkspaceDot, workspaceErrorText, type WorkspaceCounts, type WorkspaceRailState } from "./team/WorkspaceSwitch";
@@ -84,88 +87,20 @@ export interface ProjectRailProps {
 
 const EMPTY_CROWNS: ReadonlySet<string> = new Set();
 
-const FOCUS = "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40";
-/* A header control is an icon until the pointer is on it, so the first frame the eye meets is the filter. */
-const HEADER_SQUARE = `flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[8px] text-muted hover:bg-canvas hover:text-primary ${FOCUS}`;
-/* The columns at the right of a row's first line: who waits, who works, how old. */
-const SLOT_NEEDS = "flex w-8 shrink-0 items-center";
-const SLOT_LIVE = "flex w-6 shrink-0 items-center";
-/* The age grows to its word: «19 год» is wider than 30 px in some fonts and broke over two lines. */
-const SLOT_AGE = "min-w-[30px] shrink-0 whitespace-nowrap text-right text-[10.5px] tabular-nums text-muted";
-
-type Translate = ReturnType<typeof useLocale>["t"];
-
-/** An age short enough for a column: `31s`, `11m`, `3h`, `6d`. */
-function shortAge(smt: number, now: number, t: Translate): string {
-  if (!Number.isFinite(smt) || smt <= 0) return "";
-  const seconds = Math.max(0, now - smt);
-  if (seconds < 90) return t("rail.ageSeconds", { n: Math.round(seconds) });
-  if (seconds < 5_400) return t("rail.ageMinutes", { n: Math.round(seconds / 60) });
-  if (seconds < 129_600) return t("rail.ageHours", { n: Math.round(seconds / 3_600) });
-  return t("rail.ageDays", { n: Math.round(seconds / 86_400) });
-}
-
-/** How many wait on the operator: the person mark the board's Waiting cards carry, and a number. */
-function NeedsMark({ count }: { count: number }) {
-  const { t } = useLocale();
-  if (count <= 0) return null;
-  return (
-    <span data-rail-needs="" title={t("rail.rowNeedsYou", { count })} className="inline-flex h-[18px] shrink-0 items-center gap-[3px] rounded-full bg-warning-soft px-1 text-[10.5px] font-bold tabular-nums text-warning">
-      <User className="h-2.5 w-2.5" strokeWidth={2.6} aria-hidden />
-      {count > 99 ? "99+" : count}
-    </span>
-  );
-}
-
-/** How many are working: the green dot of the board header's "N working", and a number. */
-function LiveMark({ count }: { count: number }) {
-  const { t } = useLocale();
-  if (count <= 0) return null;
-  return (
-    <span data-rail-live="" title={t("rail.rowWorking", { count })} className="inline-flex shrink-0 items-center gap-1 text-[10.5px] font-bold tabular-nums text-success">
-      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-success motion-reduce:animate-none" />
-      {count > 99 ? "99+" : count}
-    </span>
-  );
-}
-
-/**
- * The two marks of a row, each in a column of its own, so "waiting" and
- * "working" are read down the list. A column exists while some project carries
- * its mark. `own`: a project row gives its name the columns it does not use
- * itself; the marks stand at fixed distances from the row's right edge, so a
- * waiting mark keeps the working column to its right.
- */
-function MarkColumns({ needs, live, anyNeeds, anyLive, own = false }: { needs: number; live: number; anyNeeds: boolean; anyLive: boolean; own?: boolean }) {
-  return (
-    <>
-      {anyNeeds && (!own || needs > 0) ? <span data-rail-slot="needs" className={SLOT_NEEDS}><NeedsMark count={needs} /></span> : null}
-      {anyLive && (!own || needs > 0 || live > 0) ? <span data-rail-slot="live" className={SLOT_LIVE}><LiveMark count={live} /></span> : null}
-    </>
-  );
-}
-
-/* Every label in the list starts where a project's name starts: 11 px inside the list's own 8 px. */
-function SectionLabel({ children, count, icon, lead }: { children: ReactNode; count: number; icon?: ReactNode; lead?: ReactNode }) {
-  return (
-    <div data-rail-section="" className="flex h-6 items-center gap-1.5 px-[11px] text-[11px] font-bold text-muted">
-      {lead}
-      <span data-rail-label="" className={lead ? "min-w-0 truncate" : undefined}>{children}</span>
-      <span data-rail-count="" className="font-semibold tabular-nums">{count}</span>
-      {icon}
-    </div>
-  );
-}
-
 export function ProjectRail({ files, projectCatalog, projectDisplayNames = {}, pipelines, archivedProjects, crownedProjects = EMPTY_CROWNS, selected, loaded, catalogFailures = 0, now, needsYouCounts, onHide, onSelect, onToggleCrown, onCreateProject, workspace, actions, projectCwds }: ProjectRailProps) {
   const { t } = useLocale();
   const isMobile = useIsMobile();
   const [query, setQuery] = useState("");
   const [archiveOpen, setArchiveOpen] = useState(false);
-  const summaries = useMemo(
+  const allSummaries = useMemo(
     () => buildProjectSummaries(files, now, projectCatalog, pipelines, projectDisplayNames, needsYouCounts, workingAgentCounts(files, now)),
     [files, now, projectCatalog, pipelines, projectDisplayNames, needsYouCounts],
   );
+  /* An agent is not a project: its rows stand in the Agents section below. */
+  const { projects: summaries, agents: agentSummaries } = useMemo(() => splitAgentSummaries(allSummaries), [allSummaries]);
+  const agentsState = useAgents();
+  const agentKeys = useMemo(() => [...agentSummaries.keys()], [agentSummaries]);
+  useEffect(() => { noteUnknownAgentKeys(agentKeys); }, [agentKeys, agentsState.loaded, agentsState.agents]);
   /* A chosen workspace narrows the list before the pinned, projects and
      archive split, so the crown and the archive keep working inside it. */
   const scope = useMemo(() => (workspace ? workspaceScope(workspace.view, workspace.chosen) : null), [workspace]);
@@ -180,6 +115,7 @@ export function ProjectRail({ files, projectCatalog, projectDisplayNames = {}, p
   const visible = useMemo(() => {
     return scoped.filter((summary) => projectMatchesQuery(summary.project, query, summary.displayName));
   }, [scoped, query]);
+  const matchedAgents = useMemo(() => matchAgents(agentsState.agents, query), [agentsState.agents, query]);
   const activeRows = useMemo(() => visible.filter((summary) => !archivedProjects.has(summary.project)), [visible, archivedProjects]);
   const archivedRows = useMemo(() => visible.filter((summary) => archivedProjects.has(summary.project)), [visible, archivedProjects]);
   /* Crowned rows float in their own pinned section; both halves keep the
@@ -190,8 +126,8 @@ export function ProjectRail({ files, projectCatalog, projectDisplayNames = {}, p
   );
   /* The Overview row sums the rows the Overview shows: an archived project
      keeps its count on its own row in the archive section. */
-  const totalLive = useMemo(() => overviewWorkingTotal(scoped, archivedProjects), [scoped, archivedProjects]);
-  const totalAttention = useMemo(() => attentionTotal(scoped), [scoped]);
+  const totalLive = useMemo(() => overviewWorkingTotal(scope ? scoped : allSummaries, archivedProjects), [scope, scoped, allSummaries, archivedProjects]);
+  const totalAttention = useMemo(() => attentionTotal(scope ? scoped : allSummaries), [scope, scoped, allSummaries]);
   /* The All view of a team with workspaces: one section per workspace, then
      Unassigned, whose rows the owner can move (§13.5 D3). Every project stands
      under its own workspace, as in the prototype, a crowned one first with its
@@ -234,7 +170,7 @@ export function ProjectRail({ files, projectCatalog, projectDisplayNames = {}, p
   /* First run (issue #1162): the catalog answered and named no project at all.
      Distinct from a filter query that matched none, and from a failed fetch —
      both of those keep their own treatment. */
-  const firstRun = loaded && catalogFailures === 0 && !summaries.length;
+  const firstRun = loaded && catalogFailures === 0 && !allSummaries.length;
   /* The phone's rail is not mounted beside the board — it exists only once
      something opens the drawer, so nothing an event fired at tap time could
      reach. It decides for itself instead: a rail sitting in a first run lists
@@ -463,7 +399,19 @@ export function ProjectRail({ files, projectCatalog, projectDisplayNames = {}, p
             {archiveOpen ? <div data-rail-archived="">{archivedRows.map((summary) => railRow(summary))}</div> : null}
           </>
         ) : null}
-        {!activeRows.length && !archivedRows.length ? (
+        <AgentsRailSection
+          state={agentsState}
+          rows={matchedAgents}
+          filtering={query.trim() !== ""}
+          summaries={agentSummaries}
+          selected={selected}
+          now={now}
+          crownedProjects={crownedProjects}
+          columns={columns}
+          onSelect={onSelect}
+          onToggleCrown={onToggleCrown}
+        />
+        {!activeRows.length && !archivedRows.length && !matchedAgents.length ? (
           /* Issue #696: an unreachable server never reads as "still loading" or
              as "nothing found" — an empty rail with failures behind it is an
              unconfirmed rail, at any point in the session, not only before the

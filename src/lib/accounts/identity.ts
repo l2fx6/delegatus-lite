@@ -1,3 +1,4 @@
+import { parseAgentFragment } from "@/lib/navigation/agentFragment";
 import { resolveLink } from "@/lib/artifact/linkTarget";
 import type { FileEntry } from "@/lib/types";
 
@@ -110,6 +111,8 @@ export function parseConversationHash(hash: string): ConversationHash {
     const file = (target?.hash ?? hash).match(/^#f=(.+)$/);
     return { conversationId: null, filePath: decode((file?.[1] ?? "").replace(/#question$/, "")), project: null };
   }
+  const agent = parseAgentFragment(hash);
+  if (agent) return { conversationId: null, filePath: null, project: agent };
   const project = hash.match(/^#p=(.+)$/);
   if (project) return { conversationId: null, filePath: null, project: decode(project[1] ?? "") };
   return { conversationId: null, filePath: null, project: null };

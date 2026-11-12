@@ -57,7 +57,7 @@ export function PathText({ path }: { path: string }) {
 }
 
 /** The arrows walk the stops of one panel; Home and End jump to its ends. */
-function walk(event: ReactKeyboardEvent, panel: HTMLElement | null): void {
+export function walk(event: ReactKeyboardEvent, panel: HTMLElement | null): void {
   const items = [...(panel?.querySelectorAll<HTMLElement>("[data-row-menu-stop]:not(:disabled)") ?? [])];
   if (!items.length) return;
   const index = items.indexOf(document.activeElement as HTMLElement);

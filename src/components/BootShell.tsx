@@ -77,7 +77,7 @@ export const BOOT_SHELL_SCRIPT = `(function(){try{
 var d=document,r=d.querySelector("[data-boot-shell]");if(!r)return;
 var s=null;try{s=window.localStorage}catch(e){}
 function g(k){try{return s?s.getItem(k):null}catch(e){return null}}
-var h=location.hash,p=null,m=/^#p=([^&]+)/.exec(h);
+var h=location.hash,p=null,m=/^#p=([^&]+)/.exec(h)||/^#a=(agent-[0-9a-f]{32})$/.exec(h);
 if(m){try{p=decodeURIComponent(m[1])}catch(e){}}
 if(!p)p=g("llvProject");
 var ov=!p||p===${JSON.stringify(OVERVIEW)};
@@ -87,7 +87,7 @@ r.setAttribute("data-boot-view",ov?"overview":"project");
 var t=null;
 if(!ov){var n={};try{n=JSON.parse(g(${JSON.stringify(PROJECT_NAMES_STORAGE_KEY)})||"{}")||{}}catch(e){}
 t=typeof n[p]==="string"&&n[p].trim()?n[p].trim():null;
-if(!t&&!/^(?:repo|dir)-[0-9a-f]{16,}$/.test(p)){t=p==="project_unresolved"?"Unresolved project":p.indexOf("-agents-tools-")===0&&p.length>14?p.slice(14):(p.replace(/^-+/,"")||p)}}
+if(!t&&!/^(?:repo|dir|agent)-[0-9a-f]{16,}$/.test(p)){t=p==="project_unresolved"?"Unresolved project":p.indexOf("-agents-tools-")===0&&p.length>14?p.slice(14):(p.replace(/^-+/,"")||p)}}
 if(t){r.style.setProperty("--boot-name",JSON.stringify(t.replace(/[\\n\\r]+/g," ")));r.setAttribute("data-boot-named","")}
 var hidden=g(${JSON.stringify(RAIL_HIDDEN_STORAGE_KEY)})==="hidden";if(hidden)r.setAttribute("data-boot-rail","hidden");
 var w=window.innerWidth-(hidden?34:248),md=w>=1400?"wide":w>=1186?"narrow":w>=768?"scroll":"tabs";

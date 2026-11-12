@@ -2576,7 +2576,7 @@ export function KanbanBoard(props: KanbanBoardProps) {
           {props.onNewAgent ? (
             <div className="bar-create">
               <button type="button" className="btn" data-new-agent="" aria-label={t("dash.newConvo")} disabled={!loaded} onClick={props.onNewAgent}>
-                <span className="plus" aria-hidden="true">+</span> {t("dash.agent")}
+                <span className="plus" aria-hidden="true">+</span> {t("dash.newConvo")}
               </button>
             </div>
           ) : null}

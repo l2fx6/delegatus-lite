@@ -143,3 +143,11 @@ test("heading slugs follow the GitHub spelling", () => {
   expect(headingSlug("  What's next? (v2)  ")).toBe("whats-next-v2");
   expect(headingSlug("Рішення та наслідки")).toBe("рішення-та-наслідки");
 });
+
+describe("an agent's page", () => {
+  test("#a=agent-<32 hex> resolves to the viewer router, never to a file", () => {
+    const hash = `#a=agent-${"ab".repeat(16)}`;
+    expect(resolveLink(hash)).toEqual({ kind: "viewer", hash });
+    expect(resolveLink(`http://127.0.0.1:8898/${hash}`)).toEqual({ kind: "viewer", hash });
+  });
+});

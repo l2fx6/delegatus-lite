@@ -216,7 +216,7 @@ report ages out after two hours if it stops mattering.
 ## When you do not need an orchestrator
 
 Three tasks a week does not need an orchestrator. Press **+** in the board's
-header, choose **New conversation with an agent**, and talk to it directly: read
+header, choose **New conversation**, and talk to it directly: read
 its transcript and answer its blocked questions. The create draft says as much
 on its own face. For a change that deserves a review, ask for a pipeline.
 

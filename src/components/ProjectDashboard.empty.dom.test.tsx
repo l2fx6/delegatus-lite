@@ -155,7 +155,10 @@ test("desktop: the empty project offers the orchestrator and one agent, both wir
   /* The visible copy is the header menu path, exactly: «Create → Agent», not
      the board's «+ Agent» shorthand. */
   expect(agent.textContent?.trim()).toBe(en["dash.emptyAgentCta"]);
-  expect(agent.textContent?.trim()).toBe(`${en["dash.createMenu"]} → ${en["dash.agent"]}`);
+  expect(agent.textContent?.trim()).toBe(`${en["dash.createMenu"]} → ${en["dash.newConvo"]}`);
+  /* The sentence above it names the same renamed menu item, in both languages. */
+  expect(en["dash.emptyOneAgent"]).toContain(`${en["dash.createMenu"]} → ${en["dash.newConvo"]}`);
+  expect(translate("uk", "dash.emptyOneAgent")).toContain(`${translate("uk", "dash.createMenu")} → ${translate("uk", "dash.newConvo")}`);
   click(agent);
   expect(await waitFor(() => leaf(host) === null)).toBe(true);
   await settle();

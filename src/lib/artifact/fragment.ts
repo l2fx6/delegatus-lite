@@ -11,6 +11,8 @@
  * is which, and a `#f=` naming a file opens this preview as well.
  */
 
+import { parseAgentFragment } from "@/lib/navigation/agentFragment";
+
 import { resolveLink } from "./linkTarget";
 
 export function formatArtifactFragment(path: string): string {
@@ -23,6 +25,8 @@ export function formatArtifactFragment(path: string): string {
     (matching the conversation hash parser) — the server rejects nonsense paths
     explicitly. */
 export function parseArtifactFragment(hash: string): string | null {
+  /* `#a=agent-<32 hex>` is an agent's page, never a file. */
+  if (parseAgentFragment(hash) !== null) return null;
   const match = hash.match(/^#([af])=(.+)$/);
   if (!match) return null;
   let spelled: string;

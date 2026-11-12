@@ -558,3 +558,46 @@ test("#f= naming a report file (anchor glued on as %23) opens the file preview, 
   expect(host.querySelector("[data-stale-focus-notice]")).toBeNull();
   expect(host.textContent).not.toContain(en["viewer.staleFocusEntry"]);
 }, 20_000);
+
+/* An agent's page (docs/design/agents-entity.md §9.1): `#a=agent-<key>` opens
+   it in the board's place, selecting an agent in the rail writes that address,
+   and the `#p=` form keeps opening the same page. */
+async function mountWithAgents(hash: string) {
+  const { agentsFixture, fixtureFetch, WORKED_SEEDS } = await import("./agents/agentsEvidence.fixture");
+  const { resetAgentsClientForTests } = await import("./agents/agentsClient");
+  resetAgentsClientForTests();
+  stubFetch(() => [otherRow]);
+  const projectsFetch = globalThis.fetch;
+  const fixture = agentsFixture({ seeds: WORKED_SEEDS });
+  const agents = fixtureFetch(fixture, () => ({ status: 404, body: {} }));
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => (
+    String(input).startsWith("/api/agents") ? agents(input, init) : projectsFetch(input, init)
+  )) as typeof fetch;
+  const target = fixture.agents().find((agent) => agent.definition.name === "Market Analyst")!;
+  dom.location.hash = hash.replace("{id}", target.id);
+  const host = await mountViewer();
+  return { host, target };
+}
+
+test("#a=agent-<key> opens the agent's page and no project dashboard", async () => {
+  const { host, target } = await mountWithAgents("#a={id}");
+  expect(await waitFor(() => host.querySelector(`[data-agent-page="${target.id}"]`) !== null)).toBe(true);
+  expect(await waitFor(() => host.querySelector("[data-agent-name]")?.textContent === "Market Analyst")).toBe(true);
+  expect(host.querySelector("[data-project-bar], [data-kanban-board]")).toBeNull();
+});
+
+test("#p=agent-<key> still opens the same page", async () => {
+  const { host, target } = await mountWithAgents("#p={id}");
+  expect(await waitFor(() => host.querySelector(`[data-agent-page="${target.id}"]`) !== null)).toBe(true);
+});
+
+test("selecting an agent in the rail writes #a= and opens its page; Overview writes the bare route", async () => {
+  const { host, target } = await mountWithAgents("");
+  expect(await waitFor(() => host.querySelector(`[data-rail-agent="${target.id}"]`) !== null)).toBe(true);
+  await act(async () => { dispatch(host.querySelector(`[data-rail-agent="${target.id}"]`)!, new dom.MouseEvent("click", { bubbles: true, cancelable: true })); });
+  expect(await waitFor(() => host.querySelector(`[data-agent-page="${target.id}"]`) !== null)).toBe(true);
+  expect(dom.location.hash).toBe(`#a=${target.id}`);
+  await act(async () => { dispatch(host.querySelector("[data-rail-overview]")!, new dom.MouseEvent("click", { bubbles: true, cancelable: true })); });
+  expect(await waitFor(() => host.querySelector("[data-agent-page]") === null)).toBe(true);
+  expect(dom.location.hash).toBe("");
+});

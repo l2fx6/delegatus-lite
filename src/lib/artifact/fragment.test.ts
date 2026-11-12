@@ -35,4 +35,9 @@ describe("parseArtifactFragment", () => {
   test("malformed percent-encoding degrades to the raw payload instead of throwing", () => {
     expect(parseArtifactFragment("#a=%E0%A4%A")).toBe("%E0%A4%A");
   });
+
+  test("an agent's page is not a file: #a=agent-<32 hex> is null, a path still parses", () => {
+    expect(parseArtifactFragment(`#a=agent-${"ab".repeat(16)}`)).toBeNull();
+    expect(parseArtifactFragment("#a=%2Ftmp%2Fagent-x.html")).toBe("/tmp/agent-x.html");
+  });
 });

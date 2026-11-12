@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 
+import { en } from "@/lib/i18n/en";
 import type { FileEntry } from "@/lib/types";
 
 import { DraftAgentPane } from "./DraftAgentPane";
@@ -19,7 +20,7 @@ test("a fresh draft renders the composer with no frozen launch status", () => {
   const html = renderToStaticMarkup(
     <DraftAgentPane draftId="d1" project="proj" files={[inProject]} onClose={() => {}} onSpawned={() => {}} />,
   );
-  expect(html).toContain("Draft of a new agent conversation");
+  expect(html).toContain(en["draft.paneAria"]);
   /* The form is the composer and nothing else: no role, no directory, no select. */
   expect(html).toContain("data-runtime-pill");
   expect(html).not.toContain("Agent role preset");

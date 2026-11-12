@@ -264,7 +264,7 @@ to todo.py". It answers in the same chat, and its work shows up on the
 board.
 
 You can also start a single agent without the orchestrator. Press **+** in
-the board's header and choose **New conversation with an agent**. The form is
+the board's header and choose **New conversation**. The form is
 the composer itself: pick the engine, model and reasoning in its runtime
 pill, type or dictate your request, and send. The pane then becomes the
 conversation. Copilot agents start only this way.

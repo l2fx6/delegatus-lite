@@ -89,6 +89,18 @@ test("a readable key names itself, and the hash outranks storage", () => {
   expect(drawnName(root)).toBe('"atlas"');
 });
 
+test("an agent's #a= link paints no raw key; a remembered name shows", () => {
+  const id = `agent-${"ab".repeat(16)}`;
+  dom.location.hash = `#a=${id}`;
+  const bare = boot();
+  expect(bare.getAttribute("data-boot-view")).toBe("project");
+  expect(drawnName(bare)).toBe("");
+  expect(bare.textContent ?? "").not.toContain(id);
+  dom.localStorage.setItem("llvProjectNames", JSON.stringify({ [id]: "Game Designer" }));
+  dom.location.hash = `#a=${id}`;
+  expect(drawnName(boot())).toBe('"Game Designer"');
+});
+
 test("no stored project is the overview, and the language comes from storage", () => {
   dom.localStorage.setItem("llv_lang", "uk");
   const root = boot();

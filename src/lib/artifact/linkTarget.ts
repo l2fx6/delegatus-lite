@@ -15,6 +15,8 @@
  * where it always was, by /api/artifact.
  */
 
+import { parseAgentFragment } from "@/lib/navigation/agentFragment";
+
 /** A local file to open in the preview. */
 export interface FileLinkTarget {
   kind: "file";
@@ -118,6 +120,8 @@ function resolveHash(hash: string): LinkTarget | null {
   if (!match) return null;
   const key = match[1]!;
   if (key === "c" || key === "p") return { kind: "viewer", hash };
+  /* An agent's page: the router owns it, the preview never sees it. */
+  if (key === "a" && parseAgentFragment(hash) !== null) return { kind: "viewer", hash };
   /* The anchor can arrive encoded inside the payload (`…index.html%23x`) or
      literally after it (`…index.html#x`); decoding the whole payload turns
      both into the same `path#anchor` spelling. */

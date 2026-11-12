@@ -219,3 +219,12 @@ test("immutable projection indexes preserve scalar identity precedence across re
   expect(conversationFileIndex(next).currentByConversation.get("conversation-one")).toBe(next[1]);
   expect(conversationFileIndex(next)).not.toBe(conversationFileIndex(files));
 });
+
+describe("parseConversationHash for an agent's page", () => {
+  const id = `agent-${"cd".repeat(16)}`;
+  test("#a=agent-<32 hex> names the project; an artifact #a= names nothing", () => {
+    expect(parseConversationHash(`#a=${id}`)).toEqual({ conversationId: null, filePath: null, project: id });
+    expect(parseConversationHash(`#p=${id}`).project).toBe(id);
+    expect(parseConversationHash("#a=%2Ftmp%2Fx.html").project).toBeNull();
+  });
+});

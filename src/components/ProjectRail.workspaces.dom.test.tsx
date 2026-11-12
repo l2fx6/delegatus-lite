@@ -50,6 +50,8 @@ const requests: Array<{ url: string; method: string; body: unknown }> = [];
 globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   const url = String(input);
   const method = init?.method ?? "GET";
+  /* The agents list is not this file's: it answers "not yours", which hides the Agents section. */
+  if (url.startsWith("/api/agents")) return { ok: false, status: 403, json: async () => ({}) } as Response;
   /* Only the workspace routes are this file's; the rail's footer polls its own. */
   if (!url.startsWith("/api/team")) return { ok: false, status: 404, json: async () => ({}) } as Response;
   requests.push({ url, method, body: init?.body ? JSON.parse(String(init.body)) : null });

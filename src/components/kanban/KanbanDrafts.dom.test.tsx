@@ -3,6 +3,7 @@ import { Window } from "happy-dom";
 import { flushSync } from "react-dom";
 import { createRoot, type Root } from "react-dom/client";
 
+import { en } from "@/lib/i18n/en";
 import type { BoardTask, TaskStatus } from "@/lib/tasks/types";
 import type { FileEntry } from "@/lib/types";
 
@@ -262,13 +263,13 @@ test("the + menu's agent row asks for a draft once the board has loaded; a card'
   });
   /* Creation is one + in the bar; its second row is the agent, inert until the board has loaded. */
   expect(host.querySelector("[data-new-agent], [data-new-task]")).toBeNull();
-  const waiting = createItem(host, "New conversation with an agent");
+  const waiting = createItem(host, en["dash.newConvo"]);
   expect(waiting?.getAttribute("aria-disabled")).toBe("true");
   click(waiting);
   expect(asked).toEqual([]);
 
   render({ loaded: true });
-  click(createItem(host, "New conversation with an agent"));
+  click(createItem(host, en["dash.newConvo"]));
   expect(asked).toEqual(["bar"]);
 
   const add = host.querySelector('.card[data-id="task:a"] [data-add-agent]');
@@ -286,7 +287,7 @@ test("a draft is drawn inside the card that holds it, is never sent to Conversat
   });
   await settle();
   const onA = host.querySelector('.card[data-id="task:a"] [data-kanban-draft="draft-on-a"]');
-  expect(onA?.querySelector('[aria-label="Draft of a new agent conversation"]')).not.toBeNull();
+  expect(onA?.querySelector(`[aria-label="${en["draft.paneAria"]}"]`)).not.toBeNull();
   expect(host.querySelector('.card[data-id="task:a"] .refs')).toBeNull();
   /* A draft no task holds is a card of its own, drawn in Assigned: its launch
      becomes a task there, and the launched card takes the place the draft held. */

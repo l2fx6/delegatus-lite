@@ -84,6 +84,8 @@ import { StateWritesAlert } from "./StateWritesAlert";
 import { DeploymentStatusPill } from "./runtime/DeploymentStatusPill";
 import { StagingBadge } from "./StagingBadge";
 import { activityDot, cleanTitle } from "./utils";
+import { formatAgentFragment, isAgentKey } from "@/lib/navigation/agentFragment";
+import { AgentPage } from "./agents/AgentPage";
 import { PRODUCT_NAME } from "@/lib/brand";
 
 const PROJECT_KEY = "llvProject";
@@ -157,6 +159,7 @@ export function reduceCatalogPin(state: CatalogPinState, event: CatalogPinEvent)
     for the overview. History semantics (push over a focused-card entry, replace
     otherwise) live in `recordProjectNavigation`. */
 function projectUrl(project: string): string {
+  if (isAgentKey(project)) return formatAgentFragment(project);
   return project !== OVERVIEW ? "#p=" + encodeURIComponent(project) : location.pathname;
 }
 
@@ -354,7 +357,7 @@ function ViewerApp() {
      most recently active first, with the folder each one's orchestrator would
      work in; archived ones are left out (#1876 slice 3, #2166 §3.2). */
   const guideProjects = useMemo(() => projectCatalog
-    .filter((entry) => !archivedProjects.has(entry.project))
+    .filter((entry) => !archivedProjects.has(entry.project) && !isAgentKey(entry.project))
     .sort((a, b) => b.smt - a.smt)
     .map((entry) => ({
       project: entry.project,
@@ -1403,7 +1406,7 @@ function ViewerApp() {
           is a flex sibling between the rail and the board, so the board keeps
           the rest of the row instead of being covered. Never on the Overview,
           which is not a project and so has no seat. */}
-      {orchestratorOpen && !kanbanFace && project !== OVERVIEW ? (
+      {orchestratorOpen && !kanbanFace && project !== OVERVIEW && !isAgentKey(project) ? (
         <OrchestratorDock
           project={project}
           projectName={projectTitle(project, projectDisplayNames[project], cachedProjectName(project)) ?? (loaded ? t("dash.projectUnnamed") : "…")}
@@ -1467,7 +1470,19 @@ function ViewerApp() {
             </div>
           );
         }}>
-        {project === OVERVIEW ? (
+        {isAgentKey(project) ? (
+          <AgentPage
+            key={project}
+            agentId={project}
+            files={files}
+            filesLoaded={loaded}
+            now={clock}
+            focusRequest={focusRequest}
+            crownedProjects={crownedProjects}
+            onToggleCrown={toggleCrown}
+            onSelectProject={selectProject}
+          />
+        ) : project === OVERVIEW ? (
           <OverviewBoard
             files={files}
             projectCatalog={projectCatalog}
