@@ -26,6 +26,22 @@ function task(overrides: Partial<BoardTask> = {}): BoardTask {
 }
 
 describe("task statusBy", () => {
+  test("the instant of the operator's latest status write is kept across a later agent's write and a reload", () => {
+    const op = patchTask([task()], "task-1", { status: "assigned" }, "2026-10-06T10:05:00.000Z", { statusActor: { kind: "operator" } });
+    if (!op.ok) throw new Error("patch refused");
+    const agent = patchTask([op.task], "task-1", { status: "inbox" }, "2026-10-06T10:06:00.000Z", { statusActor: SEAT });
+    if (!agent.ok) throw new Error("patch refused");
+    expect(agent.task.statusBy?.actor).toEqual(SEAT);
+    expect(agent.task.operatorStatusAt).toBe("2026-10-06T10:05:00.000Z");
+    const created = createTask([], { project: "proj", text: "Created", placement: "unplaced" }, [], { now: () => "2026-10-06T10:00:00.000Z", id: () => "id", statusActor: { kind: "operator" } });
+    expect(created.ok && created.task.operatorStatusAt).toBe("2026-10-06T10:00:00.000Z");
+    const filePath = tmpFile();
+    saveTasks([agent.task, task({ id: "task-2", operatorStatusAt: "garbage" })], filePath);
+    const [kept, bad] = loadTasks(filePath);
+    expect(kept!.operatorStatusAt).toBe("2026-10-06T10:05:00.000Z");
+    expect("operatorStatusAt" in bad!).toBe(false);
+  });
+
   test("a status change by a named writer records the writer, the column it left and the time", () => {
     const moved = patchTask([task()], "task-1", { status: "assigned" }, "2026-10-06T10:05:00.000Z", { statusActor: SEAT });
     expect(moved.ok && moved.task.statusBy).toEqual({ actor: SEAT, from: "inbox", at: "2026-10-06T10:05:00.000Z" });

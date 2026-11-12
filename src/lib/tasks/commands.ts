@@ -502,6 +502,7 @@ export function createTask(
     status: hold ? "blocked" : "inbox",
     ...(progress.progress ? { progress: progress.progress } : {}),
     ...(deps.statusActor ? { statusBy: { actor: structuredClone(deps.statusActor), from: null, at: now } } : {}),
+    ...(deps.statusActor?.kind === "operator" ? { operatorStatusAt: now } : {}),
     ...(hold ? { hold } : {}),
     text,
     ...(details.details ? { details: details.details } : {}),
@@ -762,6 +763,7 @@ export function patchTask(existing: BoardTask[], id: string, input: PatchTaskInp
   if (updated.status !== task.status || reaffirmedAssignment) {
     if (options.statusActor) updated.statusBy = { actor: structuredClone(options.statusActor), from: task.status, at: now };
     else delete updated.statusBy;
+    if (options.statusActor?.kind === "operator") updated.operatorStatusAt = now;
   }
   /* An explicit clear leaves `undefined` fields on the spread; drop them so the
      persisted row and its validator agree that the deadline is gone. */

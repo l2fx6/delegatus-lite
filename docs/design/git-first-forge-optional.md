@@ -331,8 +331,11 @@ Three consequences:
    A prepared local landing that no base contains yet is not landed.
 2. **"Finished" means ancestry on the authoritative base.** `finishesTask`
    moves a task to Done when the marked lane's landing head is an ancestor of
-   that base (or, with the landing setting off, when the lane completes, as
-   today).
+   that base. A lane with a pull request finishes the task only when that PR
+   merges, whatever the landing setting; a closed, unmerged PR never finishes
+   it, and until the merge the card reads Ready To Merge. With the landing
+   setting off, a lane that has no PR at all finishes the task when it
+   completes.
 3. **The seat wakes from records and Git.** The alarm path makes no forge
    subprocess and awaits no forge or release read. Forge and release facts
    reach the seat as annotations from cached observations that a background

@@ -220,6 +220,10 @@ export interface BoardTask {
   status: TaskStatus;
   /** The named writer of the current status; absent when nobody named one. Local; never crosses. */
   statusBy?: TaskStatusBy;
+  /** The instant of the operator's latest status write. Unlike `statusBy` it
+      survives a later agent's write, so the operator's decision keeps deciding
+      the board column (docs/design/board-columns.md §3.2 rule e). Local; never crosses. */
+  operatorStatusAt?: string;
   /** Local estimate and trusted attribution; never inferred from status. */
   progress?: TaskProgress;
   hold?: TaskHold;

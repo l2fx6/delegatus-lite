@@ -75,8 +75,9 @@ replace the board columns". The relevant decisions are in the repository:
   derived from lane and PR state, and Done also includes merged work. The
   objection still holds in a narrower form, so this design keeps its intent.
   A card moves only on a lane event: the lane completes, or its PR merges or
-  closes. Nothing that changes on every agent turn moves it. A person's or an
-  agent's status write after that event decides the column (§3.2, rule e).
+  closes. Nothing that changes on every agent turn moves it. The operator's
+  own status write after that event decides the column (§3.2, rule e); an
+  agent's does not (operator decision, 2026-11-12).
   The other two columns, Inbox and In Progress, still follow the stored status.
 - **#2187 merge policy, §4.7 D1-A:** with the setting off, nothing merges on its
   own and "the seat ... merges when the operator asks". The Merge button is the
@@ -150,9 +151,19 @@ launched drafts in In Progress (`KanbanBoard.tsx:3584-3585`).
     (no PR yet) counts too: it is "a completed lane awaiting merge".
   - `L.merge` is absent or `cancelled`, and the lane's one resolved PR
     (`FilesWorkLinks.pipelines[L.id]`, kind `pr`) is `open` or `draft`.
-- e. `task.statusBy?.at` is not later than `L.closedAt`. If someone moved the
-  task after the lane finished, the stored status decides its column. This is
-  the same guard `deriveTaskStatus` already applies.
+- e. The operator has not written a status after the subject lane finished:
+  the task's `operatorStatusAt` (the instant of the operator's latest status
+  write, kept when an agent writes later; a row stored before it falls back to
+  an operator `statusBy`) is not later than `L.closedAt` (the lane's last
+  attempt end when it has no `closedAt`). Code: `readySubject` returns null
+  when that instant is later. If the operator moved the task after the lane
+  finished, the stored status decides its column until a newer lane finishes,
+  whatever an agent writes afterwards. A status write by an agent (an
+  orchestrator seat, a stage agent, any MCP caller) records
+  `actor.kind = agent` and is not counted by this rule: an agent's `inbox` or
+  `assigned` write leaves the card in Ready (operator decision, 2026-11-12).
+  An agent's `done` still places the card in Done (rule 2), and an agent's
+  `blocked` fails rule a, so the card goes to In Progress (rule 4).
 
 When the card has several lanes that qualify, the newest one is the review
 subject (§6). The screen names the others in one line.
@@ -315,7 +326,7 @@ already resolves, so a PR merged outside the runner (the seat's own
   yet. The task reads Done until that lane starts. A running lane makes the
   derivation return the stored status, so the card goes back to In Progress
   on its own. Nothing is written, so nothing needs undoing. An orchestrator
-  that writes a status sets `statusBy` after the lane's end, and that wins.
+  that writes a status after the lane's end does not move the card; only the operator's write wins.
 - `attentionQueue.ts` uses only `conversationFinishState`, which reads raw task
   status. It is unaffected.
 
@@ -569,7 +580,7 @@ keeps today's single write, which is the spot that lane will hook.
   - a closed PR → the derived status;
   - a pending form → In Progress;
   - a lane-merge need → Ready;
-  - `statusBy` after `closedAt` → the stored status;
+  - an operator status write after `closedAt` → the stored status;
   - several lanes → the newest is the subject;
   - an unlinked band and a launched draft keep their place;
   - every card lands in exactly one column, in both partitions.

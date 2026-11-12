@@ -260,6 +260,7 @@ function coerceTask(value: unknown, canonical = canonicalProject): BoardTask | n
   if (task.summary !== undefined && !isTaskSummary(task.summary)) delete task.summary;
   if (task.progress !== undefined && !isTaskProgress(task.progress)) delete task.progress;
   if (task.statusBy !== undefined && !isTaskStatusBy(task.statusBy)) delete task.statusBy;
+  if (task.operatorStatusAt !== undefined && !(typeof task.operatorStatusAt === "string" && Number.isFinite(Date.parse(task.operatorStatusAt)))) delete task.operatorStatusAt;
   // A rejected checklist must not survive the raw extension spread above.
   if (!steps) delete task.steps;
   const dueHistory = task.dueAt ? storedDueHistory(raw.dueHistory) : undefined;
