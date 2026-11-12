@@ -34,6 +34,7 @@ const nextConfig: NextConfig = {
       ".next/server/role-memory-delivery-index-worker.js",
       ".next/server/retention-worker.js",
       ".next/server/self-update-work-worker.js",
+      ".next/server/agent-knowledge-extract-worker.js",
       ".next/server/mcp-task-worker.js",
       ".next/server/memory-import-worker.js",
       ".next/server/chunks/**",
@@ -64,6 +65,7 @@ const nextConfig: NextConfig = {
         "retention-worker": "./src/lib/retention.worker.ts",
         "memory-import-worker": "./src/lib/memoryImport.worker.ts",
         "self-update-work-worker": "./src/lib/selfUpdateWork.worker.ts",
+        "agent-knowledge-extract-worker": "./src/lib/agentKnowledgeExtract.worker.ts",
         // The shared MCP graph imports App Router APIs, including after().
         "mcp-task-worker": { import: "./src/lib/mcpTask.worker.ts", layer: "rsc" },
       });

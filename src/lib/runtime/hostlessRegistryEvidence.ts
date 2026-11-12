@@ -5,7 +5,9 @@ import type { ViewerConversationId } from "@/lib/accounts/migration/contracts";
 
 export interface HostlessConversationEvidence { key: string; endedAt: string }
 
-function endedEntry(entry: AgentRegistryEntry): { endedAt: string } | null {
+/** A host row whose host is gone: dead or unhosted, with no host, structured
+    host process, claim, pending action or termination survivor left. */
+export function endedEntry(entry: AgentRegistryEntry): { endedAt: string } | null {
   if (entry.status !== "dead" && entry.status !== "unhosted") return null;
   if (entry.host || entry.structuredHost?.process || entry.claimOwner || entry.pendingAction
     || (entry.structuredTerminationSurvivors?.length ?? 0) > 0) return null;

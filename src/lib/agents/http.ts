@@ -65,15 +65,17 @@ function purgeTrash(now?: string): void {
   catch (error) { console.warn(`[agents] trash purge deferred to the next write (${errorClass(error)})`); }
 }
 
-function json(body: unknown, status = 200): NextResponse {
+export function json(body: unknown, status = 200): NextResponse {
   return NextResponse.json(body, { status, headers });
 }
 
 function failure(error: unknown): NextResponse {
-  if (error instanceof AgentStoreError) {
-    return json({ error: error.message, code: error.code, ...(error.current ? { current: agentView(error.current) } : {}) }, STATUS[error.code]);
-  }
+  if (error instanceof AgentStoreError) return agentStoreFailure(error);
   throw error;
+}
+
+export function agentStoreFailure(error: AgentStoreError): NextResponse {
+  return json({ error: error.message, code: error.code, ...(error.current ? { current: agentView(error.current) } : {}) }, STATUS[error.code]);
 }
 
 /** The full record, as the agent page reads it. */
@@ -120,7 +122,7 @@ function agentRow(agent: AgentRecord) {
   };
 }
 
-async function readBody(req: NextRequest): Promise<Record<string, unknown> | NextResponse> {
+export async function readBody(req: NextRequest): Promise<Record<string, unknown> | NextResponse> {
   let body: unknown;
   try { body = await req.json(); }
   catch { return json({ error: "invalid JSON", code: "agent_invalid" }, 400); }
@@ -130,7 +132,7 @@ async function readBody(req: NextRequest): Promise<Record<string, unknown> | Nex
 
 /** A write needs the operator (or the owner on a team install) or the Viewer
     itself; an agent session is refused whatever its capability. */
-function writeGate(req: NextRequest): { memberId: string | null } | NextResponse {
+export function writeGate(req: NextRequest): { memberId: string | null } | NextResponse {
   const rejection = rejectCrossOrigin(req);
   if (rejection) return rejection;
   const actor = teamActor(req);

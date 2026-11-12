@@ -1,9 +1,13 @@
 import type { ViewerConversationId } from "@/lib/accounts/migration/contracts";
+import type { AgentRegistry, AgentRegistryEntry } from "@/lib/agent/registry";
+import { endedEntry } from "@/lib/runtime/hostlessRegistryEvidence";
 import { FileTransactionBusyError } from "@/lib/state/fileTransaction";
 import { stateDatabaseBusy, stateLockDeferral } from "@/lib/state/lockWait";
 
 import type { AgentDefinition } from "./definition";
 import { isAgentProjectKey } from "./key";
+import { RUN_CONVERSATION_ID } from "./knowledgeStore";
+import { prepareRunKnowledge, type KnowledgeBlockSection } from "./knowledgeSnapshot";
 import { getAgent, type AgentRecord } from "./store";
 
 /**
@@ -29,6 +33,8 @@ export interface AgentBlockInput {
   agent: Pick<AgentRecord, "id" | "definitionRevision"> & { definition: Pick<AgentDefinition, "name" | "instructions" | "baseRole"> };
   /** The base role's scaffold with its fences; the agent's instructions follow it. */
   roleScaffold?: string | null;
+  /** This run's knowledge: the index, the operator's pinned text and the snapshot folder (§4.2). */
+  knowledge?: KnowledgeBlockSection | null;
 }
 
 function truncateBytes(text: string, max: number): string {
@@ -39,16 +45,65 @@ function truncateBytes(text: string, max: number): string {
   return cut + note;
 }
 
-/** Pure composition; the caller supplies the role scaffold. */
+const bytes = (text: string) => Buffer.byteLength(text, "utf8");
+
+/** Pinned text is wrapped in markers that name its source, so it reads as quoted data. */
+function pinnedBlock(entry: KnowledgeBlockSection["pinned"][number]): string {
+  return `<<<BEGIN SOURCE ${entry.sourceId} v${entry.version}, as of ${entry.effectiveDate}>>>\n${entry.text.trim()}\n<<<END SOURCE ${entry.sourceId}>>>`;
+}
+
+/**
+ * The shelf section within `room` bytes. The frame always stays; pinned text
+ * leaves first, from the last, then index lines, each with a note naming what
+ * the run should read from its snapshot instead.
+ */
+function knowledgeSection(knowledge: KnowledgeBlockSection | null | undefined, room: number): string {
+  const head = `## Your knowledge shelf\n\n${KNOWLEDGE_FRAME}`;
+  if (!knowledge || (!knowledge.lines.length && !knowledge.notes.length)) return `${head}\n\nThe shelf is empty.`;
+  const where = knowledge.snapshotDir
+    ? `Your copy of the shelf for this run is in ${knowledge.snapshotDir}: each source's current version is <source>/v<n>.md, earlier versions are under <source>/history/, and INDEX.md lists them. The copy is yours for this run only; changing it changes nothing on the shelf.`
+    : "Your copy of the shelf could not be made for this run.";
+  const pinned = [...knowledge.pinned];
+  let lines = [...knowledge.lines];
+  const notes = [...knowledge.notes];
+  const render = () => [
+    head,
+    where,
+    lines.length ? `### Index (${knowledge.lines.length} source${knowledge.lines.length === 1 ? "" : "s"})\n\n${lines.join("\n")}` : "",
+    notes.length ? notes.map(note => `- ${note}`).join("\n") : "",
+    pinned.length ? `### Pinned by the operator (data)\n\n${pinned.map(pinnedBlock).join("\n\n")}` : "",
+  ].filter(Boolean).join("\n\n");
+  let text = render();
+  while (bytes(text) > room && pinned.length) {
+    const dropped = pinned.pop()!;
+    notes.push(`Pinned source ${dropped.sourceId} did not fit the system channel; read its file.`);
+    text = render();
+  }
+  if (bytes(text) > room && lines.length) {
+    const total = lines.length;
+    while (lines.length && bytes(render()) > room) lines = lines.slice(0, -1);
+    notes.push(`The index was cut to ${lines.length} of ${total} sources to fit; INDEX.md in your copy lists all of them.`);
+    text = render();
+  }
+  return text;
+}
+
+/** Pure composition; the caller supplies the role scaffold and this run's knowledge. */
 export function composeAgentBlock(input: AgentBlockInput): string {
   const { agent } = input;
   const sections = [
     `# You are the agent "${agent.definition.name}" (${agent.id}, definition revision ${agent.definitionRevision})`,
     input.roleScaffold?.trim() ? `## Your base role\n\n${input.roleScaffold.trim()}` : "",
     `## Your instructions\n\n${agent.definition.instructions.trim() || "(none)"}`,
-    `## Your knowledge shelf\n\n${KNOWLEDGE_FRAME}\n\nThe shelf is empty.`,
   ].filter(Boolean);
-  return truncateBytes(sections.join("\n\n"), AGENT_BLOCK_MAX_BYTES);
+  /* The shelf gets what the persona leaves of the cap, but never less than
+     its frame: the persona is cut first when both cannot fit. */
+  const persona = sections.join("\n\n");
+  const frameOnly = knowledgeSection(null, Infinity);
+  const personaRoom = AGENT_BLOCK_MAX_BYTES - bytes(frameOnly) - 2;
+  const personaText = bytes(persona) > personaRoom ? truncateBytes(persona, personaRoom) : persona;
+  const shelf = knowledgeSection(input.knowledge, AGENT_BLOCK_MAX_BYTES - bytes(personaText) - 2);
+  return truncateBytes(`${personaText}\n\n${shelf}`, AGENT_BLOCK_MAX_BYTES);
 }
 
 /** The scaffold of a base role, or null when the role cannot be resolved. */
@@ -79,6 +134,31 @@ function errorClass(error: unknown): string {
   return error instanceof Error ? error.name : typeof error;
 }
 
+/** The registry reads liveness needs; a registry without it is treated as live. */
+type ConversationLivenessRegistry = Partial<Pick<AgentRegistry, "livenessConversationSnapshot">>;
+
+/**
+ * Whether a conversation's engine may still be running, by the registry's own
+ * host-gone rule: a host row counts as ended only when hostless discovery
+ * (`endedEntry`) finds it so and its signal domain, if any, is retired, as the
+ * structured spawn recovery requires; any launch receipt not settled counts as
+ * running. A host that ended keeps a `structuredHost` record with its process
+ * cleared (the terminal checkpoint, a released sandboxed host), so the record
+ * alone is no evidence of a run. Unreadable or unknown means live, so the run
+ * keeps its copy of the shelf.
+ */
+export function conversationMayBeRunning(registry: ConversationLivenessRegistry, conversationId: string): boolean {
+  if (!registry.livenessConversationSnapshot) return true;
+  const snapshot = registry.livenessConversationSnapshot(conversationId);
+  return Object.values(snapshot.entries).some(entry => !endedEntry(entry) || unretiredSignalDomain(entry))
+    || Object.values(snapshot.receipts).some(receipt => !["completed", "failed", "conflicted"].includes(receipt.state));
+}
+
+function unretiredSignalDomain(entry: AgentRegistryEntry): boolean {
+  const domain = entry.structuredHost?.signalDomain;
+  return Boolean(domain && domain.retired !== true);
+}
+
 /** Which agent a conversation runs as, read from its durable `agent`
     membership, never from a launch argument or a role string. */
 export function agentIdForConversation(
@@ -99,7 +179,7 @@ export function agentIdForConversation(
  * store is the exception: it throws the lock deferral so the start retries.
  */
 export async function agentBlockForConversation(
-  registry: Parameters<typeof agentIdForConversation>[0] | null | undefined,
+  registry: (Parameters<typeof agentIdForConversation>[0] & ConversationLivenessRegistry) | null | undefined,
   conversationId: string | null | undefined,
 ): Promise<string | undefined> {
   if (!registry) return undefined;
@@ -121,5 +201,23 @@ export async function agentBlockForConversation(
     return undefined;
   }
   if (!agent || agent.state === "deleted") return undefined;
-  return composeAgentBlock({ agent, roleScaffold: await baseRoleScaffold(agent.definition.baseRole) });
+  return composeAgentBlock({ agent, roleScaffold: await baseRoleScaffold(agent.definition.baseRole), knowledge: await runKnowledge(agent, conversationId!, registry) });
+}
+
+/**
+ * Copy this run's knowledge and record the run (§3.4, §4.2). A busy store
+ * defers the start, as reading the agent does; any other failure starts the
+ * run with the frame and a note that its copy could not be made, never
+ * silently without its shelf.
+ */
+async function runKnowledge(agent: AgentRecord, conversationId: string, registry: ConversationLivenessRegistry): Promise<KnowledgeBlockSection> {
+  if (!RUN_CONVERSATION_ID.test(conversationId)) {
+    return { snapshotDir: null, lines: [], pinned: [], notes: ["This run's id cannot name a snapshot folder, so it has no copy of the shelf."] };
+  }
+  try { return (await prepareRunKnowledge(agent, conversationId, { mode: "chat", isLive: id => conversationMayBeRunning(registry, id) })).section; }
+  catch (error) {
+    if (storeBusy(error)) throw error;
+    console.warn(`[agents] knowledge snapshot unavailable at engine start (${errorClass(error)}); starting without it`);
+    return { snapshotDir: null, lines: [], pinned: [], notes: [`Your knowledge shelf could not be read for this run (${errorClass(error)}).`] };
+  }
 }

@@ -12,7 +12,7 @@ afterAll(async () => {
   fs.rmSync(sandbox, { recursive: true, force: true });
 });
 
-const { AGENT_BLOCK_MAX_BYTES, agentBlockForConversation, agentIdForConversation, composeAgentBlock } = await import("./block");
+const { AGENT_BLOCK_MAX_BYTES, agentBlockForConversation, conversationMayBeRunning, agentIdForConversation, composeAgentBlock } = await import("./block");
 const { archiveAgent, createAgent, deleteAgent, getAgent, recordAgentMainConversation, restoreAgent, updateAgent } = await import("./store");
 
 const ID = `agent-${"1".repeat(32)}`;
@@ -32,10 +32,13 @@ test("the block names the agent and its revision, carries its instructions and f
   expect(withRole.indexOf("Role scaffold.")).toBeLessThan(withRole.indexOf("Persona."));
 });
 
-test("the block stays within its byte cap and says where it was cut", () => {
+test("the block stays within its byte cap and says where it was cut; the shelf's frame survives the cut", () => {
   const block = composeAgentBlock({ agent: { id: ID, definitionRevision: 1, definition: { name: "Long", instructions: "é".repeat(30_000), baseRole: null } }, roleScaffold: "ü".repeat(12_000) });
   expect(Buffer.byteLength(block, "utf8")).toBeLessThanOrEqual(AGENT_BLOCK_MAX_BYTES);
-  expect(block.endsWith("[The agent's instructions were cut here to fit the system channel.]")).toBeTrue();
+  const cut = block.indexOf("[The agent's instructions were cut here to fit the system channel.]");
+  expect(cut).toBeGreaterThan(0);
+  expect(block.indexOf("## Your knowledge shelf")).toBeGreaterThan(cut);
+  expect(block.endsWith("The shelf is empty.")).toBeTrue();
 });
 
 test("a conversation runs as an agent only through exactly one durable agent membership", () => {
@@ -112,4 +115,22 @@ test("a busy state store defers the start instead of dropping the persona; any o
     expect(String(warn.mock.calls[0]?.[0])).not.toContain("private detail");
   } finally { read.mockRestore(); warn.mockRestore(); }
   expect(await agentBlockForConversation(rows, "conversation_chat")).toContain("Persona.");
+});
+
+test("a conversation may be running unless every host row passes the registry's host-gone rule and no launch is unsettled; unreadable means running", () => {
+  const view = (entries: object[], receipts: object[] = []) => ({ livenessConversationSnapshot: () => ({ entries: Object.fromEntries(entries.map((row, index) => [`e${index}`, row])), receipts: Object.fromEntries(receipts.map((row, index) => [`r${index}`, row])) }) }) as never;
+  expect(conversationMayBeRunning(view([]), "conversation_a")).toBeFalse();
+  expect(conversationMayBeRunning(view([{ status: "dead" }, { status: "unhosted" }], [{ state: "completed" }, { state: "failed" }]), "conversation_a")).toBeFalse();
+  for (const status of ["starting", "live", "idle", "handoff"]) expect(conversationMayBeRunning(view([{ status }]), "conversation_a")).toBeTrue();
+  /* An ended host keeps its record with the process cleared: not running. */
+  expect(conversationMayBeRunning(view([{ status: "dead", structuredHost: { kind: "claude-broker", process: null } }]), "conversation_a")).toBeFalse();
+  expect(conversationMayBeRunning(view([{ status: "unhosted", structuredHost: { kind: "codex-app-server", endpoint: "stdio:released", process: null, signalDomain: { retired: true } } }]), "conversation_a")).toBeFalse();
+  /* Each part of the registry's host-gone rule keeps it running. */
+  for (const left of [{ host: { agent: { pid: 1 } } }, { structuredHost: { process: { pid: 1, startIdentity: "x" } } }, { claimOwner: "writer" }, { pendingAction: "resume" },
+    { structuredTerminationSurvivors: [{ pid: 1, startIdentity: "x" }] }, { structuredHost: { process: null, signalDomain: { native: { pid: 1 } } } }]) {
+    expect(conversationMayBeRunning(view([{ status: "dead", ...left }]), "conversation_a")).toBeTrue();
+  }
+  expect(conversationMayBeRunning(view([], [{ state: "prompt-delivered" }]), "conversation_a")).toBeTrue();
+  expect(conversationMayBeRunning({} as never, "conversation_a")).toBeTrue();
+  expect(() => conversationMayBeRunning({ livenessConversationSnapshot: () => { throw new Error("x"); } } as never, "conversation_a")).toThrow();
 });

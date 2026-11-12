@@ -20,6 +20,7 @@ import {
   type AgentEngine,
 } from "./definition";
 import { AGENT_HOME_DIRECTORY, AGENTS_DIRECTORY, isAgentProjectKey, mintAgentId } from "./key";
+import { copyAgentKnowledge, dropAgentKnowledge } from "./knowledgeStore";
 
 /**
  * The `agents` collection (docs/design/agents-entity.md §3.2, §4.8).
@@ -319,8 +320,9 @@ function copyName(tx: StateBoundedTransaction<AgentRow>, name: string): string {
   throw new AgentStoreError("agent_name_taken", "no free name for the copy");
 }
 
-/** Copy the definition under a new id. Memory and history are not copied
-    (§5); knowledge files arrive with the shelf (lane 1c). */
+/** Copy the definition under a new id, with the knowledge shelf's live
+    sources at their current versions, provenance kept (§5). Memory and
+    history are not copied. */
 export function duplicateAgent(id: string, input: { createdBy?: string | null; clientRequestId?: unknown; now?: string; mintId?: () => string } = {}): { agent: AgentRecord; created: boolean } {
   const clientRequestId = validClientRequestId(input.clientRequestId);
   const now = input.now ?? new Date().toISOString();
@@ -345,6 +347,9 @@ export function duplicateAgent(id: string, input: { createdBy?: string | null; c
     return { agent: structuredClone(agent), created: true };
   });
   copyAccountBindings(result.agent, now);
+  /* Idempotent: a copy that already holds a shelf is left alone, so a
+     replayed duplicate finishes a copy whose first attempt stopped here. */
+  if (result.agent.duplicatedFrom) copyAgentKnowledge(result.agent.duplicatedFrom, result.agent.id, now);
   return result;
 }
 
@@ -431,6 +436,10 @@ export function deleteAgent(id: string, expectedRevision: unknown, confirmName: 
       tx.put(updated);
       return structuredClone(updated);
     });
+    /* The shelf's rows name titles, file names and callers: they go with the
+       definition. A failure here is retried by every trash purge. */
+    try { dropAgentKnowledge(id); }
+    catch (error) { console.warn(`[agents] knowledge rows of a deleted agent kept until the next purge (${errorClass(error)})`); }
     try { purgeExpiredAgentTrash(now); }
     catch (error) { console.warn(`[agents] trash purge deferred to the next write (${errorClass(error)})`); }
     return deleted;
@@ -467,6 +476,13 @@ export function purgeExpiredAgentTrash(now = new Date().toISOString()): number {
   const root = trashDirectory();
   const expired = held.snapshot().filter((row): row is AgentRecord => row.kind === "agent" && row.state === "deleted"
     && !!row.trash && Date.parse(row.trash.expiresAt) <= Date.parse(now));
+  /* A delete whose knowledge rows could not be dropped is retried here; one
+     agent's failure leaves the others and the file purge to go on. */
+  for (const row of held.snapshot()) {
+    if (row.kind !== "agent" || row.state !== "deleted") continue;
+    try { dropAgentKnowledge(row.id); }
+    catch (error) { console.warn(`[agents] knowledge rows of a deleted agent kept until the next purge (${errorClass(error)})`); }
+  }
   let removed = 0;
   for (const agent of expired) {
     const target = path.resolve(agent.trash!.path);
