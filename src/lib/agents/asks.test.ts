@@ -111,13 +111,13 @@ test("the question leaves the record at launch and at settlement, and no stored 
 
 test("the open index names only what the pump must look at, and empties once answers are delivered", () => {
   const first = admit("seat-a", "req-open-001");
-  expect(openAsks()).toEqual({ agents: [AGENT], deliveries: [] });
+  expect(openAsks()).toEqual({ agents: [AGENT], deliveries: [], checkouts: [] });
   settleAsk(first.record.runId, { state: "answered", now: at(1), deliver: true });
-  expect(openAsks()).toEqual({ agents: [], deliveries: [first.record.runId] });
+  expect(openAsks()).toEqual({ agents: [], deliveries: [first.record.runId], checkouts: [] });
   recordAskDelivery(first.record.runId, { state: "pending", attempts: 1, at: at(2), reason: "uncertain" });
   expect(openAsks().deliveries).toEqual([first.record.runId]);
   recordAskDelivery(first.record.runId, { state: "delivered", attempts: 2, at: at(3), reason: null });
-  expect(openAsks()).toEqual({ agents: [], deliveries: [] });
+  expect(openAsks()).toEqual({ agents: [], deliveries: [], checkouts: [] });
   /* An ask answered for a caller who asked for no notice owes nothing. */
   const quiet = admit("seat-b", "req-open-002", { notify: false });
   settleAsk(quiet.record.runId, { state: "answered", now: at(4), deliver: false });

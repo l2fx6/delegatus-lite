@@ -91,8 +91,15 @@ export function effectiveRunLevel(run: Pick<AgentRunMembership, "mode" | "launch
 
 /** Claude's built-in read tools, and the deferred-tool loader the Delegatus MCP tools need. */
 const CLAUDE_READ_TOOLS = ["Read", "Grep", "Glob", "ToolSearch"] as const;
-/** Analyse adds commands and file writes, which the restricted sandbox confines. */
-const CLAUDE_ANALYSE_TOOLS = ["Bash", "Edit", "Write"] as const;
+/** The acting tools of Work and Analyse under `sandbox: full`: commands and file edits. */
+const CLAUDE_FULL_ACTING_TOOLS = ["Bash", "Edit", "Write"] as const;
+/** What a restricted run (Work or Analyse) keeps of them: Claude's
+    `--restricted` confines only the file tools to the working directories, and
+    a shell it is given is not confined (probed with claude 2.1.322: a Bash
+    `touch` outside the working folder succeeded, and the engine's own Bash
+    sandbox needs binaries this host lacks). The run edits with the file tools;
+    a Work ask is committed by Delegatus at settle. */
+const CLAUDE_RESTRICTED_ACTING_TOOLS = ["Edit", "Write"] as const;
 /** Codex features an Answer-only run starts without (the relay profile's
     disables, docs/design/relay.md §B.6.1): no command execution and no other
     acting tool; the read-only sandbox refuses every file write. */
@@ -110,12 +117,18 @@ export interface AgentEngineAccess {
 }
 
 /**
- * The engine tool list of one level (§7.2). Work runs only in a project
- * worktree, which lane 1e adds; a Work level reaching an engine start here (a
- * chat never does) is started as Analyse, so this function never hands an
- * agent run wider tools than Analyse.
+ * The engine tool list of one level (§7.2). Work and Analyse start with the
+ * same built-in tools (read, commands, file edits) when the agent's sandbox is
+ * `full`; what differs is where the run starts: a Work ask in its own worktree
+ * of the asking project (§6.3), an Analyse run in its folder of the agent home.
+ * Under the default `restricted` sandbox NO level gets a command tool on
+ * Claude, because the restricted boundary does not confine one (§6.3): Work
+ * and Analyse edit with the confined file tools, and `sandbox: full` is the
+ * per-agent opt-in for commands. So narrowing or lowering a Work agent never
+ * adds a tool its Work list lacks. A missing sandbox reads as `restricted`. A
+ * chat never reaches Work (`chatLevel`).
  */
-export function agentEngineAccess(level: AgentLevel, definition: Pick<AgentDefinition, "web">): AgentEngineAccess {
+export function agentEngineAccess(level: AgentLevel, definition: Pick<AgentDefinition, "web">, sandbox?: "restricted" | "full" | null): AgentEngineAccess {
   const web = definition.web ? ["WebSearch"] : [];
   if (level === "answer") {
     return {
@@ -125,5 +138,6 @@ export function agentEngineAccess(level: AgentLevel, definition: Pick<AgentDefin
       codexDisabledFeatures: [...CODEX_ANSWER_DISABLED_FEATURES],
     };
   }
-  return { level: "analyse", claudeTools: [...CLAUDE_READ_TOOLS, ...CLAUDE_ANALYSE_TOOLS, ...web] };
+  const acting = sandbox === "full" ? CLAUDE_FULL_ACTING_TOOLS : CLAUDE_RESTRICTED_ACTING_TOOLS;
+  return { level: level === "work" ? "work" : "analyse", claudeTools: [...CLAUDE_READ_TOOLS, ...acting, ...web] };
 }

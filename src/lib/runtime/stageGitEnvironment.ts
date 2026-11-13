@@ -3,13 +3,23 @@ import path from "node:path";
 import type { AgentRegistry } from "@/lib/agent/registry";
 import type { ViewerConversationId } from "@/lib/accounts/migration/contracts";
 import { restoreStageGitGuard } from "@/lib/git/stageAttemptGuard";
+import { agentRunGitBinding } from "@/lib/agents/askGit";
 import { findPipelineRecord } from "@/lib/pipelines/store";
 import { realExec } from "@/lib/proc/exec";
+
+/** The git binding of one engine start: the stage git guard of a pipeline
+ * attempt, and the push refusal of an agent's own run (agents/askGit.ts).
+ * Every start path calls this, so neither is shed by a resume. */
+export async function stageGitEnvironment(registry: AgentRegistry, conversationId: string | undefined,
+  launchId: string | null | undefined, worktree: string): Promise<Record<string, string>> {
+  const agentRun = agentRunGitBinding(registry, conversationId);
+  return { ...await stageAttemptGitEnvironment(registry, conversationId, launchId, worktree), ...agentRun };
+}
 
 /** A resume or account migration has a new host operation id. Its durable
  * conversation membership still names the original stage attempt. Resolve
  * that attempt before restoring; a worktree owner alone grants no binding. */
-export async function stageGitEnvironment(registry: AgentRegistry, conversationId: string | undefined,
+async function stageAttemptGitEnvironment(registry: AgentRegistry, conversationId: string | undefined,
   launchId: string | null | undefined, worktree: string): Promise<Record<string, string>> {
   const direct = async () => {
     const guard = await restoreStageGitGuard(launchId, worktree, realExec);

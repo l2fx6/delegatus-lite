@@ -273,6 +273,74 @@ test("a Claude worktree keeps its parent project after the checkout is removed",
   expect(projectForCwd(worktree)).toBe(projectForCwd(repo));
 });
 
+test("a deleted ask worktree still groups under its parent repo", () => {
+  /* A Work ask's checkout (agents-entity.md §6.3): a real linked worktree at
+     `<repo>-agent-<run id>`, beside the main checkout, on its own branch. */
+  useStateDirectory("deleted-ask-worktree-state");
+  const repo = path.join(SANDBOX, "ask-main");
+  const git = (cwd: string, ...args: string[]) => {
+    const result = spawnSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "Test", GIT_AUTHOR_EMAIL: "noreply@example.invalid", GIT_COMMITTER_NAME: "Test", GIT_COMMITTER_EMAIL: "noreply@example.invalid" } });
+    if (result.status !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr}`);
+  };
+  fs.mkdirSync(repo, { recursive: true });
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "remote", "add", "origin", "ssh://git@example.invalid/team/ask-repository.git");
+  git(repo, "commit", "-q", "--allow-empty", "-m", "base");
+  const identity = projectIdentityFromRepositoryRoot(repo)!;
+  const runId = `ask_${"0123456789abcdef01234567"}`;
+  const worktree = path.join(SANDBOX, `ask-main-agent-${runId}`);
+  git(repo, "worktree", "add", "-q", "-b", `agent/game-designer-${runId}`, worktree);
+  const below = path.join(worktree, "src", "levels");
+  fs.mkdirSync(below, { recursive: true });
+
+  const live = projectInfoFromCwd(worktree);
+  expect(live).toMatchObject({ project: identity.project, worktree: `ask-main-agent-${runId}`, repo });
+  expect(projectForCwd(below)).toBe(identity.project);
+
+  /* The folder goes, the registration is never pruned: nothing on disk names the repo any more. */
+  fs.rmSync(worktree, { recursive: true, force: true });
+  globalCache("project-info-cwd-v2").clear();
+  globalCache("worktree-git").clear();
+  expect(fs.existsSync(worktree)).toBe(false);
+  expect(projectInfoFromCwd(worktree)).toEqual(live);
+  expect(projectForCwd(below)).toBe(identity.project);
+  expect(projectForCwd(worktree)).toBe(projectForCwd(repo));
+  expect(projectRootForCwd(below)).toBe(repo);
+
+  /* Another ask's checkout, deleted before anything resolved it, under a
+     state with no recorded resolution: only the path recognizer can name the
+     repo, and it must. */
+  const unseenRun = `ask_${"fedcba9876543210fedcba98"}`;
+  const unseen = path.join(SANDBOX, `ask-main-agent-${unseenRun}`);
+  git(repo, "worktree", "add", "-q", "-b", `agent/game-designer-${unseenRun}`, unseen);
+  fs.rmSync(unseen, { recursive: true, force: true });
+  useStateDirectory("deleted-ask-worktree-unseen-state");
+  globalCache("project-info-cwd-v2").clear();
+  globalCache("worktree-git").clear();
+  const unseenBelow = path.join(unseen, "docs", "levels");
+  expect(projectForCwd(unseen)).toBe(identity.project);
+  expect(projectForCwd(unseenBelow)).toBe(identity.project);
+  expect(projectRootForCwd(unseen)).toBe(repo);
+  expect(projectRootForCwd(unseenBelow)).toBe(repo);
+  expect(projectInfoFromCwd(unseen)).toMatchObject({ project: identity.project, worktree: `ask-main-agent-${unseenRun}`, repo });
+
+  /* A folder that only looks like one is not read as an ask's checkout. */
+  for (const lookalike of [`ask-main-agent-ask_123`, `ask-main-agent-${runId}x`, `ask-main-agent-ASK_${"0".repeat(24)}`]) {
+    expect(projectForCwd(path.join(SANDBOX, lookalike))).not.toBe(identity.project);
+  }
+});
+
+test.if(POSIX_ONLY)("a scratchpad encoded from a deleted ask worktree groups under the parent repo", () => {
+  useStateDirectory("deleted-ask-scratchpad-state");
+  const repo = path.join(SANDBOX, "ask-scratchpad-main");
+  const identity = createRepository(repo);
+  const worktree = path.join(SANDBOX, `ask-scratchpad-main-agent-ask_${"ab".repeat(12)}`);
+  const slug = worktree.replace(/[^a-zA-Z0-9]/g, "-");
+  const dead = path.join(os.tmpdir(), CLAUDE_TASK_CONTAINER, slug, "deleted-session", "scratchpad");
+  expect(fs.existsSync(worktree)).toBe(false);
+  expect(projectForCwd(dead)).toBe(identity.project);
+});
+
 test.each(["native", "Windows"])("a deleted nested checkout inside a Codex worktree groups under the main repo (%s directory flush)", flushMode => {
   const state = useStateDirectory(`deleted-nested-codex-state-${flushMode}`);
   const identity = createRepository(path.join(SANDBOX, "deleted-nested-codex-main"));

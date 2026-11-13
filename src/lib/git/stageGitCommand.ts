@@ -1,8 +1,13 @@
 /** Keep receipt hooks in front of an explicitly selected repository hook path.
  * Git's command-line config outranks GIT_CONFIG_COUNT. Preserve the selected
  * path for the guard to forward, and append the guard immediately before the
- * subcommand. All other arguments and stdin pass through unchanged. */
-export function stageGitCommandScript(): string {
+ * subcommand. All other arguments and stdin pass through unchanged.
+ *
+ * With `refusePush` (an agent's own run, docs/design/agents-entity.md §6.3)
+ * the `push` and `send-pack` subcommands are refused before Git starts, which
+ * also covers `git push --no-verify` against a remote with an explicit
+ * `pushurl`, the one case the guard's `pushInsteadOf` rewrite does not reach. */
+export function stageGitCommandScript(options: { refusePush?: boolean } = {}): string {
   return `#!/bin/sh
 set -eu
 set -f
@@ -46,7 +51,11 @@ while [ "$remaining" -gt 0 ]; do
     --config-env=*) config_override "\${argument#--config-env=}"; set -- "$@" "$argument" ;;
     -*) set -- "$@" "$argument" ;;
     *)
-      if [ "\${LLV_AGENT_GIT_ORIGINAL_HOOKS+x}" = x ]; then set -- "$@" -c "core.hooksPath=$self"; fi
+${options.refusePush ? `      case "$argument" in push|send-pack)
+        echo "Delegatus: an agent's run cannot push; its commits reach the asker on its own branch, which Delegatus records." >&2
+        exit 1 ;;
+      esac
+` : ""}      if [ "\${LLV_AGENT_GIT_ORIGINAL_HOOKS+x}" = x ]; then set -- "$@" -c "core.hooksPath=$self"; fi
       set -- "$@" "$argument"
       # Rotate the remaining subcommand arguments back into their original order.
       while [ "$remaining" -gt 0 ]; do

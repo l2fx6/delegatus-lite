@@ -24,7 +24,7 @@ import { claudeValidityFromLimitRead } from "@/lib/accounts/spawnHealth";
 import { explicitLaunchProfileSandbox, launchProfileEngineReadOnly, type LaunchProfile, type ViewerConversationId } from "@/lib/accounts/migration/contracts";
 import { learnedRulesForLaunchProfile, memoryStartIdentity } from "@/lib/memory/roleLaunch";
 import { agentBlockForConversation } from "@/lib/agents/block";
-import { agentEngineAccessForConversation, claudeAgentAccessOptions, codexAgentAccessOptions } from "@/lib/agents/engineAccess";
+import { agentEngineAccessForConversation, claudeAgentRunOptions, codexAgentAccessOptions } from "@/lib/agents/engineAccess";
 import { withAgentMemorySelector } from "@/lib/agents/memory";
 import { codexNativeMemoryEnabled } from "@/lib/agent/codexSpawnPolicy";
 import type { SpawnAccountAdmission } from "@/lib/agent/accountLiveness";
@@ -2186,7 +2186,7 @@ export async function claudeStructuredHostOptions(
     readOnly: launchProfileEngineReadOnly(profile),
     restricted: profile.sandbox === "restricted",
     /* An agent run's level narrows the built-in tools at every start (agents-entity.md §7.2). */
-    ...claudeAgentAccessOptions(agentEngineAccessForConversation(input.registry, input.receipt?.conversationId)),
+    ...claudeAgentRunOptions(input.registry, input.receipt?.conversationId, profile.sandbox),
     model: input.account.claudeProvider
       ? profile.model === "haiku" && input.account.claudeProvider.smallFastModel
         ? input.account.claudeProvider.smallFastModel

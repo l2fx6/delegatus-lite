@@ -41,12 +41,25 @@ function verifiedHook(target: string, body: Buffer, digest: string): boolean {
   } finally { if (fd !== undefined) fs.closeSync(fd); }
 }
 
+/** Set by the Viewer on the launch of an agent's own run (src/lib/agents/askGit.ts). */
+export const AGENT_GIT_PUSH_REFUSED_ENV = "LLV_AGENT_GIT_PUSH_REFUSED";
+/** Every push URL is rewritten onto this transport, which Git has no helper for. */
+const PUSH_REFUSED_TRANSPORT = "delegatus-agent-push-refused://";
+
 /** Git's transaction hook can refuse an amend even with --no-verify or
  * --reset-author. Scope it to the child environment; preserve repository hooks
  * and config, and refuse branch-history replacements that discard another author.
  * This is a cooperative agent guard, not a sandbox against hostile shell code.
+ *
+ * An agent's own run (`LLV_AGENT_GIT_PUSH_REFUSED` in the launch source) is
+ * refused every push three ways: a `pushInsteadOf` rewrite of every push URL
+ * onto a transport Git cannot speak (it holds with `--no-verify`), a pre-push
+ * hook refusal (it holds for a remote with an explicit `pushurl`, which the
+ * rewrite skips), and the command shim refusing `push` before Git starts. The
+ * launch sandbox and the agent tool contract are the boundaries beyond these.
  */
 export function agentHistoryGuardEnv(source: AgentEnvironment, name: string, email: string, coauthor?: string): Record<string, string | undefined> {
+  const refusePush = Boolean(source[AGENT_GIT_PUSH_REFUSED_ENV]);
   let count = Number(source.GIT_CONFIG_COUNT ?? 0);
   if (!Number.isSafeInteger(count) || count < 0 || count > 1024) throw new Error("Invalid agent Git environment");
   if (count > 0 && source.GIT_CONFIG_KEY_0 === undefined) throw new Error("Invalid agent Git environment");
@@ -59,6 +72,14 @@ export function agentHistoryGuardEnv(source: AgentEnvironment, name: string, ema
       if (source[key] === undefined) throw new Error("Invalid agent Git environment");
       env[key] = source[key];
     }
+  }
+  /* Before the hooks path, which stays the last entry; once per chain, so a
+     successor that inherits this environment does not add it again. */
+  const pushRewrite = `url.${PUSH_REFUSED_TRANSPORT}.pushInsteadOf`;
+  if (refusePush && !Array.from({ length: count }, (_, i) => env[`GIT_CONFIG_KEY_${i}`]).includes(pushRewrite)) {
+    env[`GIT_CONFIG_KEY_${count}`] = pushRewrite;
+    env[`GIT_CONFIG_VALUE_${count}`] = "";
+    count++;
   }
   const script = `#!/bin/sh
 set -eu
@@ -75,6 +96,10 @@ ${coauthor ? `check_coauthor() {
   [ "$count" = 1 ] || refuse
 }` : ""}
 hook=\${0##*/}
+${refusePush ? `if [ "$hook" = pre-push ]; then
+  echo "Delegatus: an agent's run cannot push; its commits reach the asker on its own branch, which Delegatus records." >&2
+  exit 1
+fi` : ""}
 if [ "$hook" = post-rewrite ] || [ "$hook" = reference-transaction ]; then input=$(cat); fi
 ${stageAttemptGuardScript()}
 stage_final_check() {
@@ -185,7 +210,7 @@ fi
 `;
   const body = Buffer.from(script);
   const digest = crypto.createHash("sha256").update(body).digest("hex");
-  const hash = crypto.createHash("sha256").update(body).update(stageGitCommandScript()).digest("hex").slice(0, 24);
+  const hash = crypto.createHash("sha256").update(body).update(stageGitCommandScript({ refusePush })).digest("hex").slice(0, 24);
   // CLI shims enter the host namespace. Only HOME is mounted at the same
   // writable path there; container /tmp is private and /var/tmp is read-only.
   const parent = path.resolve(source.HOME?.trim() || process.env.HOME?.trim() || os.homedir(), ".cache", "delegatus-lite", "agent-git-hooks");
@@ -228,8 +253,8 @@ fi
     LLV_STAGE_GIT_WORKTREE: source.LLV_STAGE_GIT_WORKTREE,
   } : {};
   const command: Record<string, string> = {};
-  if (source.LLV_STAGE_GIT_RECEIPT && process.platform !== "win32") {
-    const shim = Buffer.from(stageGitCommandScript());
+  if ((source.LLV_STAGE_GIT_RECEIPT || refusePush) && process.platform !== "win32") {
+    const shim = Buffer.from(stageGitCommandScript({ refusePush }));
     const target = path.join(directory, "git");
     const hash = crypto.createHash("sha256").update(shim).digest("hex");
     if (!verifiedHook(target, shim, hash)) {

@@ -211,6 +211,25 @@ test("agentRulesForWorkAsk renders only the agent's own rules within the bytes i
   expect(memory.agentRulesForWorkAsk(agent.id, Infinity)).toBeUndefined();
 });
 
+test("a Work ask's start carries its agent's own lessons inside the agent block; a chat's block does not, and memory switched off carries none", async () => {
+  const { agentBlockForConversation } = await import("./block");
+  const agent = create("Level Builder");
+  memory.leaveLessonForAgent(run(agent.id), lesson(), T0);
+  const rows = { conversationMemberships: (id: string) => ({
+    conversation_work: [{ kind: "agent", containerId: agent.id, role: "ask", slot: "ask:work:ask_000000000000000000000001" }],
+    conversation_home: [{ kind: "agent", containerId: agent.id, role: "ask", slot: "ask:analyse:ask_000000000000000000000002" }],
+    conversation_chat: [{ kind: "agent", containerId: agent.id, role: "chat", slot: "chat:abc" }],
+  } as Record<string, { kind: string; containerId: string; role: string; slot: string }[]>)[id] ?? [] };
+  const work = (await agentBlockForConversation(rows, "conversation_work"))!;
+  expect(work).toContain("## Your memory: lessons from your earlier runs");
+  expect(work).toContain(RULE);
+  expect(utf8(work)).toBeLessThanOrEqual(AGENT_BLOCK_MAX_BYTES);
+  /* Home runs read the agent's scope through their learned-rules selector instead. */
+  for (const id of ["conversation_home", "conversation_chat"]) expect(await agentBlockForConversation(rows, id)).not.toContain(RULE);
+  store.updateAgent(agent.id, agent.revision, { memory: false }, at(1));
+  expect(await agentBlockForConversation(rows, "conversation_work")).not.toContain(RULE);
+});
+
 /* ---- the agent level of leave_lesson, at the store edge ---- */
 
 test("a lesson from an agent's run lands in that agent's scope only, with an agent source", () => {

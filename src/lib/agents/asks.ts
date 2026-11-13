@@ -31,11 +31,16 @@ import { isAgentProjectKey } from "./key";
  *
  * The question is private text and lives on the record only while the ask is
  * queued or starting; the run's own transcript holds it after launch, and a
- * settled ask keeps none of it. Lane 1e's Work asks add their worktree to this
- * same record (§6.3, "Grouping").
+ * settled ask keeps none of it.
+ *
+ * A Work ask (§6.3) carries its checkout on the same record (`work`): the main
+ * checkout it branched from, its worktree and branch, the base commit, and,
+ * once it settles, the receipt (head, commits, changed files). `p:open` also
+ * lists each ask checkout still on disk with the time it is due for removal,
+ * so the pump reads only the asks whose checkout is due.
  */
 
-export type AskLevel = "answer" | "analyse";
+export type AskLevel = "answer" | "analyse" | "work";
 export type AskState = "queued" | "starting" | "running" | "answered" | "failed" | "expired";
 export type AskCallerKind = "agent" | "manager" | "gateway";
 
@@ -59,6 +64,41 @@ export interface AskDelivery {
   attempts: number;
   at: string | null;
   reason: string | null;
+}
+
+/** Where a Work ask's checkout and branch stand. */
+export interface AskWorkRecord {
+  /** The main checkout of the asking project's repository. */
+  repoDir: string;
+  worktreeDir: string;
+  branch: string;
+  baseCommit: string;
+  baseSource: "caller" | "default-branch";
+  /**
+   * `planned` (admitted, nothing on disk), `created` (the checkout exists and
+   * the run works in it), `settled` (its receipt is recorded), `failed` (its
+   * pending work could not be committed; the checkout is left as it is), or
+   * `unused` (the ask ran without a checkout: the agent's level was lowered,
+   * or the launch failed before one was made).
+   */
+  state: "planned" | "created" | "settled" | "failed" | "unused";
+  /** Whether the checkout folder this ask made is on disk. */
+  checkout: "none" | "present" | "removed";
+  /** Whether the ask's branch exists. */
+  branchState: "none" | "present" | "deleted" | "discarded";
+  head: string | null;
+  /** At most ASK_ANSWER_COMMITS_MAX, oldest first; `commitCount` is exact. */
+  commits: string[];
+  commitCount: number;
+  /** At most ASK_ANSWER_FILES_MAX; `fileCount` is exact. */
+  filesChanged: string[];
+  fileCount: number;
+  error: string | null;
+  createdAt: string | null;
+  settledAt: string | null;
+  /** When the checkout is removed; null while none is due. */
+  removeAfter: string | null;
+  removedAt: string | null;
 }
 
 export interface AgentAskRecord {
@@ -87,12 +127,19 @@ export interface AgentAskRecord {
   memory: AskAttachmentRecord | null;
   error: { code: string; message: string } | null;
   answer: AskDelivery | null;
+  /** A Work ask's checkout and branch; null for an ask in the agent home. Absent on records written before lane 1e. */
+  work: AskWorkRecord | null;
+  /** Why the ask runs narrower than its agent's level (a project without a repository, the operator's own session). */
+  note: string | null;
 }
+
+/** An ask checkout due for removal, and when. */
+export interface AskCheckoutDue { runId: string; at: string }
 
 interface RequestRow { kind: "request"; key: string; runId: string }
 interface AgentQueueRow { kind: "agent-queue"; agentId: string; running: string[]; queued: string[] }
 interface CallerRow { kind: "caller"; key: string; open: string[] }
-interface OpenRow { kind: "open"; agents: string[]; deliveries: string[] }
+interface OpenRow { kind: "open"; agents: string[]; deliveries: string[]; checkouts?: AskCheckoutDue[] }
 type AskRow = AgentAskRecord | RequestRow | AgentQueueRow | CallerRow | OpenRow;
 
 export const AGENT_ASKS_COLLECTION = "agent-asks";
@@ -137,7 +184,12 @@ function decode(value: unknown): AskRow | null {
   if (row.kind === "request") return typeof row.key === "string" && typeof row.runId === "string" && RUN_ID.test(row.runId) ? value as RequestRow : null;
   if (row.kind === "agent-queue") return typeof row.agentId === "string" && isAgentProjectKey(row.agentId) && stringList(row.running) && stringList(row.queued) ? value as AgentQueueRow : null;
   if (row.kind === "caller") return typeof row.key === "string" && stringList(row.open) ? value as CallerRow : null;
-  if (row.kind === "open") return stringList(row.agents) && stringList(row.deliveries) ? value as OpenRow : null;
+  if (row.kind === "open") {
+    const checkouts = row.checkouts === undefined ? [] : row.checkouts;
+    const valid = Array.isArray(checkouts) && checkouts.every(entry => !!entry && typeof entry === "object"
+      && typeof (entry as AskCheckoutDue).runId === "string" && RUN_ID.test((entry as AskCheckoutDue).runId) && typeof (entry as AskCheckoutDue).at === "string");
+    return stringList(row.agents) && stringList(row.deliveries) && valid ? { ...(value as OpenRow), checkouts: checkouts as AskCheckoutDue[] } : null;
+  }
   if (row.kind !== "ask") return null;
   const caller = row.caller as Record<string, unknown> | null;
   const answer = row.answer as Record<string, unknown> | null;
@@ -147,7 +199,7 @@ function decode(value: unknown): AskRow | null {
     && !!caller && typeof caller === "object" && (caller.kind === "agent" || caller.kind === "manager" || caller.kind === "gateway")
     && nullableString(caller.conversationId) && nullableString(caller.deputyConversationId)
     && nullableString(row.project) && typeof row.clientRequestId === "string" && typeof row.requestDigest === "string"
-    && (row.level === "answer" || row.level === "analyse") && nullableString(row.taskId) && typeof row.notify === "boolean"
+    && (row.level === "answer" || row.level === "analyse" || row.level === "work") && nullableString(row.taskId) && typeof row.notify === "boolean"
     && nullableString(row.question)
     && ["queued", "starting", "running", "answered", "failed", "expired"].includes(row.state as string)
     && typeof row.enqueuedAt === "string" && nullableString(row.startedAt) && nullableString(row.launchedAt) && nullableString(row.endedAt)
@@ -155,8 +207,28 @@ function decode(value: unknown): AskRow | null {
     && (row.definitionRevision === null || Number.isSafeInteger(row.definitionRevision))
     && attachment(row.knowledge) && attachment(row.memory)
     && (error === null || (!!error && typeof error.code === "string" && typeof error.message === "string"))
-    && (answer === null || (!!answer && ["pending", "delivered", "skipped", "failed"].includes(answer.state as string) && Number.isSafeInteger(answer.attempts)));
-  return valid ? value as AgentAskRecord : null;
+    && (answer === null || (!!answer && ["pending", "delivered", "skipped", "failed"].includes(answer.state as string) && Number.isSafeInteger(answer.attempts)))
+    && (row.work === undefined || row.work === null || workRecord(row.work))
+    && (row.note === undefined || nullableString(row.note))
+    /* Only a Work ask carries a checkout. */
+    && ((row.work ?? null) === null || row.level === "work");
+  /* A record written before lane 1e has neither field: it is a home ask. */
+  return valid ? { ...(value as AgentAskRecord), work: (row.work ?? null) as AskWorkRecord | null, note: (row.note ?? null) as string | null } : null;
+}
+
+/** A commit id: SHA-1, or SHA-256 in a repository using it. */
+const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+function workRecord(value: unknown): boolean {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const work = value as Record<string, unknown>;
+  return typeof work.repoDir === "string" && typeof work.worktreeDir === "string" && typeof work.branch === "string" && work.branch.startsWith("agent/")
+    && typeof work.baseCommit === "string" && SHA.test(work.baseCommit) && (work.baseSource === "caller" || work.baseSource === "default-branch")
+    && ["planned", "created", "settled", "failed", "unused"].includes(work.state as string)
+    && ["none", "present", "removed"].includes(work.checkout as string)
+    && ["none", "present", "deleted", "discarded"].includes(work.branchState as string)
+    && (work.head === null || (typeof work.head === "string" && SHA.test(work.head)))
+    && stringList(work.commits) && Number.isSafeInteger(work.commitCount) && stringList(work.filesChanged) && Number.isSafeInteger(work.fileCount)
+    && nullableString(work.error) && nullableString(work.createdAt) && nullableString(work.settledAt) && nullableString(work.removeAfter) && nullableString(work.removedAt);
 }
 
 const seed = { collection: AGENT_ASKS_COLLECTION, schemaVersion: 1, migrationId: "agent-asks-v1", key: rowKey, loadRecords: (): AskRow[] => [] };
@@ -197,7 +269,7 @@ function callerRow(tx: StateBoundedTransaction<AskRow>, caller: AskCaller): Call
 }
 function openRow(tx: StateBoundedTransaction<AskRow>): OpenRow {
   const row = tx.get("p:open");
-  return row?.kind === "open" ? row : { kind: "open", agents: [], deliveries: [] };
+  return row?.kind === "open" ? { ...row, checkouts: row.checkouts ?? [] } : { kind: "open", agents: [], deliveries: [], checkouts: [] };
 }
 
 function putQueue(tx: StateBoundedTransaction<AskRow>, queue: AgentQueueRow): void {
@@ -220,6 +292,15 @@ export function askRequestDigest(input: { agentId: string; question: string; lev
   return sha(JSON.stringify([input.agentId, input.question, input.level, input.taskId, input.notify]));
 }
 
+/** A Work ask's checkout as admitted: nothing is on disk yet. */
+export function plannedAskWork(plan: Pick<AskWorkRecord, "repoDir" | "worktreeDir" | "branch" | "baseCommit" | "baseSource">): AskWorkRecord {
+  return {
+    repoDir: plan.repoDir, worktreeDir: plan.worktreeDir, branch: plan.branch, baseCommit: plan.baseCommit, baseSource: plan.baseSource,
+    state: "planned", checkout: "none", branchState: "none", head: null, commits: [], commitCount: 0, filesChanged: [], fileCount: 0,
+    error: null, createdAt: null, settledAt: null, removeAfter: null, removedAt: null,
+  };
+}
+
 export function mintAskRunId(random: () => Buffer = () => crypto.randomBytes(12)): string {
   const bytes = random();
   if (bytes.length !== 12) throw new Error("an ask run id needs 12 random bytes");
@@ -238,8 +319,13 @@ export interface AdmitAskInput {
   clientRequestId: string;
   question: string;
   level: AskLevel;
+  /** The level the request digest names: the level asked for, before a fallback narrowed it. Defaults to `level`. */
+  requestLevel?: AskLevel;
   taskId: string | null;
   notify: boolean;
+  /** A Work ask's planned checkout; null for an ask in the agent home. */
+  work?: AskWorkRecord | null;
+  note?: string | null;
   /** The agent's concurrency cap at admission (§3.2 #22). */
   concurrency: number;
   now: string;
@@ -259,7 +345,7 @@ export interface AskAdmission {
  * writes nothing.
  */
 export function admitAsk(input: AdmitAskInput): AskAdmission {
-  const digest = askRequestDigest(input);
+  const digest = askRequestDigest({ ...input, level: input.requestLevel ?? input.level });
   return askCollection(true)!.boundedPatch(16, (tx) => {
     const key = requestKey(input.caller, input.clientRequestId);
     const prior = tx.get(`k:${key}`);
@@ -287,6 +373,7 @@ export function admitAsk(input: AdmitAskInput): AskAdmission {
       question: input.question, state: slot ? "starting" : "queued", enqueuedAt: input.now, startedAt: slot ? input.now : null,
       launchedAt: null, endedAt: null, conversationId: null, clientAttemptId: askClientAttemptId(input.runId),
       definitionRevision: null, knowledge: null, memory: null, error: null, answer: null,
+      work: input.work ? structuredClone(input.work) : null, note: input.note ?? null,
     };
     tx.put(record);
     tx.put({ kind: "request", key, runId: input.runId });
@@ -407,16 +494,64 @@ export function recordAskDelivery(runId: string, delivery: AskDelivery): AgentAs
   });
 }
 
+function putCheckoutDue(tx: StateBoundedTransaction<AskRow>, runId: string, at: string | null): void {
+  const open = openRow(tx);
+  const checkouts = open.checkouts!.filter(entry => entry.runId !== runId);
+  if (at) checkouts.push({ runId, at });
+  checkouts.sort((left, right) => left.at < right.at ? -1 : left.at > right.at ? 1 : left.runId < right.runId ? -1 : 1);
+  tx.put({ ...open, checkouts });
+}
+
+/**
+ * One change to a Work ask's checkout record, with its place in the removal
+ * list kept in the same transaction: a checkout on disk with `removeAfter`
+ * set is listed; every other state leaves the list. Null when the ask or its
+ * checkout record is gone.
+ */
+export function updateAskWork(runId: string, change: (work: AskWorkRecord, record: AgentAskRecord) => AskWorkRecord | null): AgentAskRecord | null {
+  const collection = askCollection();
+  if (!collection) return null;
+  return collection.boundedPatch(6, (tx) => {
+    const record = askRow(tx, runId);
+    if (!record?.work) {
+      /* Nothing of an ask's checkout is left to remove: it leaves the list. */
+      putCheckoutDue(tx, runId, null);
+      return record ? structuredClone(record) : null;
+    }
+    const work = change(structuredClone(record.work), structuredClone(record));
+    if (!work) return structuredClone(record);
+    const next: AgentAskRecord = { ...record, work };
+    tx.put(next);
+    putCheckoutDue(tx, runId, work.checkout === "present" && work.removeAfter ? work.removeAfter : null);
+    return structuredClone(next);
+  });
+}
+
+/** Record why an ask runs narrower than its agent's level, once its launch finds out. */
+export function recordAskNote(runId: string, note: string): AgentAskRecord | null {
+  const collection = askCollection();
+  if (!collection) return null;
+  return collection.boundedPatch(2, (tx) => {
+    const record = askRow(tx, runId);
+    if (!record) return null;
+    const next: AgentAskRecord = { ...record, note };
+    tx.put(next);
+    return structuredClone(next);
+  });
+}
+
 export function getAsk(runId: string): AgentAskRecord | null {
   if (!RUN_ID.test(runId)) return null;
   const row = askCollection()?.get(`r:${runId}`);
   return row?.kind === "ask" ? structuredClone(row) : null;
 }
 
-/** What the pump looks at: the agents with running or queued asks, and the answers still to deliver. */
-export function openAsks(): { agents: string[]; deliveries: string[] } {
+/** What the pump looks at: the agents with running or queued asks, the answers still to deliver, and the ask checkouts with their removal time, earliest first. */
+export function openAsks(): { agents: string[]; deliveries: string[]; checkouts: AskCheckoutDue[] } {
   const row = askCollection()?.get("p:open");
-  return row?.kind === "open" ? { agents: [...row.agents], deliveries: [...row.deliveries] } : { agents: [], deliveries: [] };
+  return row?.kind === "open"
+    ? { agents: [...row.agents], deliveries: [...row.deliveries], checkouts: (row.checkouts ?? []).map(entry => ({ ...entry })) }
+    : { agents: [], deliveries: [], checkouts: [] };
 }
 
 /** One agent's running and queued asks, by run id. */

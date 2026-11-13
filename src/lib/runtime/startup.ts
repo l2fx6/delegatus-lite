@@ -11,7 +11,7 @@ import { withViewerOperation } from "@/lib/viewerLoopMonitor";
 import { operatorDecisionFormsRequired } from "@/lib/orchestrator/operatorDecisionForms";
 import { learnedRulesForLaunchProfile, memoryStartIdentity, roleMemoryProfileForIdentity } from "@/lib/memory/roleLaunch";
 import { agentBlockForConversation } from "@/lib/agents/block";
-import { agentEngineAccessForConversation, claudeAgentAccessOptions, codexAgentAccessOptions } from "@/lib/agents/engineAccess";
+import { agentEngineAccessForConversation, claudeAgentRunOptions, codexAgentAccessOptions } from "@/lib/agents/engineAccess";
 import { withAgentMemorySelector } from "@/lib/agents/memory";
 import { storedOperatorRoot } from "@/lib/memory/operatorMemory";
 import { codexNativeMemoryEnabled } from "@/lib/agent/codexSpawnPolicy";
@@ -2845,7 +2845,7 @@ async function adoptStructuredHostsPass(
             () => tempOwnerForConversation(registry, conversation.id, sessionKeyId(entry.key)),
           ),
           agentBlock: await agentBlockForConversation(registry, conversation.id),
-          ...claudeAgentAccessOptions(agentEngineAccessForConversation(registry, conversation.id)),
+          ...claudeAgentRunOptions(registry, conversation.id, entry.launchProfile?.sandbox),
           validateTelegramGrant: startupTelegramGrantCheck(registry, entry),
         };
         /* A transcript no live account answers for — a retired account's rows,

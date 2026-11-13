@@ -1,7 +1,10 @@
 import type { ViewerConversationId } from "@/lib/accounts/migration/contracts";
 
 import { agentEngineAccess, agentRunFromMemberships, effectiveRunLevel, type AgentEngineAccess } from "./levels";
+import { RUN_CONVERSATION_ID } from "./knowledgeStore";
+import { runScratchDirectory } from "./knowledgeSnapshot";
 import { getAgent } from "./store";
+import path from "node:path";
 
 /**
  * The engine tool list one engine start of an agent run gets
@@ -18,18 +21,38 @@ import { getAgent } from "./store";
 export function agentEngineAccessForConversation(
   registry: { conversationMemberships(id: ViewerConversationId): readonly { kind: string; containerId: string; role: string; slot: string }[] } | null | undefined,
   conversationId: string | null | undefined,
+  sandbox?: "restricted" | "full" | null,
 ): AgentEngineAccess | undefined {
   if (!registry || !conversationId?.startsWith("conversation_")) return undefined;
   const run = agentRunFromMemberships(registry.conversationMemberships(conversationId as ViewerConversationId));
   if (!run) return undefined;
   const agent = getAgent(run.agentId);
-  if (!agent || agent.state === "deleted") return agentEngineAccess("answer", { web: false });
-  return agentEngineAccess(effectiveRunLevel(run, agent.definition), agent.definition);
+  if (!agent || agent.state === "deleted") return agentEngineAccess("answer", { web: false }, sandbox);
+  return agentEngineAccess(effectiveRunLevel(run, agent.definition), agent.definition, sandbox);
 }
 
-/** The Claude host options of that access; empty for an ordinary conversation. */
-export function claudeAgentAccessOptions(access: AgentEngineAccess | undefined): { tools?: string[] } {
-  return access?.claudeTools ? { tools: access.claudeTools } : {};
+/**
+ * The Claude host options of an agent run, empty for an ordinary conversation:
+ * the tool list, the mark that makes the host start a restricted run in a
+ * permission mode the CLI accepts (`agentRun`), and the run's knowledge copy as
+ * an additional folder, because a restricted run's file tools reach only its
+ * working directories and a Work ask's working directory is its worktree.
+ * `sandbox` is the launch profile's: the restricted boundary does not confine a
+ * shell, so a restricted Work run starts without one (levels.ts).
+ */
+export function claudeAgentRunOptions(
+  registry: Parameters<typeof agentEngineAccessForConversation>[0],
+  conversationId: string | null | undefined,
+  sandbox: "restricted" | "full" | null | undefined,
+): { tools?: string[]; agentRun?: true; addDirs?: string[] } {
+  const access = agentEngineAccessForConversation(registry, conversationId, sandbox);
+  if (!access) return {};
+  const run = agentRunFromMemberships(registry!.conversationMemberships(conversationId as ViewerConversationId));
+  return {
+    ...(access.claudeTools ? { tools: access.claudeTools } : {}),
+    agentRun: true,
+    ...(run && RUN_CONVERSATION_ID.test(conversationId!) ? { addDirs: [path.join(runScratchDirectory(run.agentId, conversationId!), "knowledge")] } : {}),
+  };
 }
 
 /** The Codex host options of that access; empty for an ordinary conversation.

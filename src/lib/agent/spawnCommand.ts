@@ -178,9 +178,15 @@ export interface SpawnCommandDependencies {
    * (agents-entity.md §6.2) also carries its level and run id, which the
    * membership slot keeps so every engine start reads the level the ask was
    * admitted at, never one the run states.
+   *
+   * A Work ask (agents-entity.md §6.3) runs in its own worktree of the asking
+   * project, not in the agent home: its launch names that project, which must
+   * be the explicit project and no agent's key, and that worktree, which must
+   * be the cwd and no agent's home.
    */
   agentLaunch?(): { agentId: string; mode: "chat"; sandbox: "restricted" | "full" }
-    | { agentId: string; mode: "ask"; level: Exclude<AgentLevel, "work">; runId: string; sandbox: "restricted" | "full" } | null;
+    | { agentId: string; mode: "ask"; level: Exclude<AgentLevel, "work">; runId: string; sandbox: "restricted" | "full" }
+    | { agentId: string; mode: "ask"; level: "work"; runId: string; sandbox: "restricted" | "full"; project: string; worktreeDir: string } | null;
 
   /** Whether an engine's command resolves and it has a signed-in account
       (#1876). A role-shaped launch onto an engine that is not ready is refused
@@ -585,13 +591,21 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
   }
 
   const agentLaunch = dependencies.agentLaunch?.() ?? null;
-  if (agentLaunch && (explicitProject !== agentLaunch.agentId || !isAgentProjectKey(agentLaunch.agentId) || role.value || authenticatedCaller?.kind === "agent")) {
-    return NextResponse.json({ error: "an agent run names its agent as the project and carries no role" }, { status: 400 });
+  const workAsk = agentLaunch?.mode === "ask" && agentLaunch.level === "work" ? agentLaunch : null;
+  if (agentLaunch && (explicitProject !== (workAsk ? workAsk.project : agentLaunch.agentId) || !isAgentProjectKey(agentLaunch.agentId)
+    || (workAsk && isAgentProjectKey(workAsk.project)) || role.value || authenticatedCaller?.kind === "agent")) {
+    return NextResponse.json({ error: workAsk ? "a Work ask names the asking project as the project and carries no role" : "an agent run names its agent as the project and carries no role" }, { status: 400 });
   }
   /* An agent's block (its instructions and shelf) is composed only on the
      structured-host start paths; a tmux start would run the chat without it. */
   if (agentLaunch && transport !== "structured") {
     return NextResponse.json({ error: "an agent run needs the structured transport (a runtime host): the tmux transport would start it without the agent's instructions", code: "agent_needs_structured_transport" }, { status: 409 });
+  }
+  /* An agent run holds the Viewer baseline and no plugin (agents-entity.md
+     §7.2), whatever session class its launch would otherwise take: a request
+     for more is refused rather than trimmed, like any ungranted name. */
+  if (agentLaunch && (requestedMcpServers?.some(name => name !== "viewer") || (requestedPlugins.value?.length ?? 0) > 0)) {
+    return NextResponse.json({ error: "an agent run holds the viewer MCP baseline only, with no plugins" }, { status: 400 });
   }
   if (!agentLaunch && explicitProject && isAgentProjectKey(explicitProject)) {
     /* An agent's key is never borrowed by an ordinary launch: only the agent's
@@ -614,8 +628,8 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
   /* An agent's home groups by path under that agent, so only the agent's own
      launcher may start a conversation there, and it starts only there. */
   const homeAgent = agentIdFromHomePath(cwd);
-  if (agentLaunch ? homeAgent !== agentLaunch.agentId : homeAgent !== null) {
-    return NextResponse.json({ error: agentLaunch ? "an agent run starts in its agent's home" : "this folder is an agent's home; start the agent's chat instead" }, { status: 400 });
+  if (workAsk ? homeAgent !== null || cwd !== path.resolve(workAsk.worktreeDir) : agentLaunch ? homeAgent !== agentLaunch.agentId : homeAgent !== null) {
+    return NextResponse.json({ error: workAsk ? "a Work ask starts in its own worktree" : agentLaunch ? "an agent run starts in its agent's home" : "this folder is an agent's home; start the agent's chat instead" }, { status: 400 });
   }
   let relatedAuthority: (string | null)[] = [];
   let workspacePrincipal: WorkspacePrincipal | null = null;
@@ -733,7 +747,7 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
       parentConversationId,
       agentRole: role.value?.role ?? null,
     });
-    const implicitRootTelegram = requestedMcpServers === null && sessionOrigin === "operator-root";
+    const implicitRootTelegram = !agentLaunch && requestedMcpServers === null && sessionOrigin === "operator-root";
     /* Whether Telegram is set up on this installation decides the grant. A
        connection that is down this minute changes nothing here: the launch
        repairs it, or the host starts without the tool and gets it back on a
@@ -779,7 +793,9 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
        delegated launch carries none, and the request can only narrow that. The
        report class carries none either: it names an exact capability surface,
        and a plugin is a channel outside it. */
-    const plugins = reportClassGrant
+    const plugins = agentLaunch
+      ? []
+      : reportClassGrant
       ? [...SCHEDULED_REPORT_PLUGINS]
       : pluginAllowlistForSession({
         engine,
@@ -791,7 +807,9 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
        keep the Viewer baseline. This is the request as it was asked, which is
        what an attempt is matched by when it is replayed; the launch itself
        takes {@link grantedServers}. */
-    const requestedServers = requestedTelegram && (existingAttempt || (telegramLeftOut && !reportClassGrant))
+    const requestedServers = agentLaunch
+      ? grantedMcpServers([])
+      : requestedTelegram && (existingAttempt || (telegramLeftOut && !reportClassGrant))
       ? grantedMcpServers(requestedMcpServers ?? [])
       : existingAttempt && implicitRootTelegram && !reportClassGrant
       ? existingAttempt.launchProfile.mcpServers

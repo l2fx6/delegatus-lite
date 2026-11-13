@@ -20,6 +20,17 @@ work identically for live and deleted checkouts:
    first container wins, so a worktree-of-a-worktree groups under the outermost repo.
 4. `worktreeFromCodexPath` — Codex worktrees at `~/.codex/worktrees/<hash>/<Repo>`
 
+   `worktreeFromAgentAskPath` — a Work ask's checkout
+   (docs/design/agents-entity.md §6.3) at `<repo>-agent-ask_<24 hex>` beside
+   the main checkout, and anything below it, via `askWorktreeFromPath` in
+   `src/lib/agents/askWorktreePath.ts`. Unlike a pipeline's
+   `<repo>-pipeline-<id>`, this sibling path names its repository: strip
+   `-agent-<run id>` and the rest is the main checkout. It runs after #2 and #3
+   and reads nothing from disk, so a deleted ask checkout resolves exactly as a
+   live one; the run id's exact shape keeps a folder that merely contains
+   `-agent-` from matching. Its encoded-folder twin `askWorktreeFromSlug`
+   serves Claude scratchpads and transcript folders through `worktreeFromSlug`.
+
    Not a worktree, but a path recognizer of the same kind, wired into
    `projectInfoFromCwd` beside #1–#4:
 

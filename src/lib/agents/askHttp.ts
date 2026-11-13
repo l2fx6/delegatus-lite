@@ -3,7 +3,8 @@ import { NextResponse, type NextRequest } from "next/server";
 import { internalServiceClaim } from "@/lib/agent/callerClaims";
 import { rejectCrossOrigin } from "@/lib/sameOrigin";
 
-import { askAgent, productionAskDependencies, type AskDependencies, type TrustedAskCaller } from "./ask";
+import { askAgent, discardAskBranch, productionAskDependencies, type AskDependencies, type TrustedAskCaller } from "./ask";
+import { writeGate } from "./http";
 
 /**
  * `POST /api/agents/ask`, the Viewer half of `ask_agent`
@@ -50,4 +51,26 @@ export async function askAgentResponse(req: NextRequest, load: () => Promise<Ask
   const result = await askAgent(body, caller, await load());
   if (!result.ok) return json({ ok: false, error: result.error, code: result.code, ...(result.ask ? { ask: result.ask } : {}) }, result.status);
   return json({ ok: true, ...result.ask }, result.status);
+}
+
+/**
+ * `POST /api/agents/asks/<runId>/discard`: **Discard branch** of a Work ask
+ * (docs/design/agents-entity.md §6.3, "Cleanup"). Owner-only at the gate and
+ * refused to every agent session here, like every other agent write; the
+ * caller's orchestrator decides about the branch, the operator removes it.
+ */
+export async function discardAskBranchResponse(
+  req: NextRequest,
+  runId: string,
+  load: () => Promise<Parameters<typeof discardAskBranch>[1]> = async () => {
+    const dependencies = await productionAskDependencies();
+    return { now: dependencies.now, work: dependencies.work, runMayBeLive: dependencies.runMayBeLive ?? (() => true) };
+  },
+): Promise<NextResponse> {
+  const gate = writeGate(req);
+  if (gate instanceof NextResponse) return gate;
+  if (!/^ask_[0-9a-f]{24}$/.test(runId)) return json({ error: "not an ask run id", code: "agent_ask_not_found" }, 404);
+  const result = await discardAskBranch(runId, await load());
+  if (!result.ok) return json({ ok: false, error: result.error, code: result.code, ...(result.heldBy ? { heldBy: result.heldBy } : {}) }, result.status);
+  return json({ ok: true, ask: result.ask }, 200);
 }

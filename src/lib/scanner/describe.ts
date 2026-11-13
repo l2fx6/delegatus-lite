@@ -10,6 +10,7 @@ import { stateDir } from "@/lib/configDir";
 import { canonicalProject, projectAliasSnapshot } from "@/lib/projects/aliases";
 import { readStateCollectionsRows } from "@/lib/state/sqliteStateStore";
 import { agentIdFromEncodedCwd, agentIdFromHomePath } from "@/lib/agents/key";
+import { askWorktreeFromPath, askWorktreeFromSlug } from "@/lib/agents/askWorktreePath";
 import { agentDisplayName } from "@/lib/agents/store";
 import {
   directoryProjectId,
@@ -327,6 +328,15 @@ function worktreeFromNested(cwd: string): { repo: string; worktree: string } | n
     return { repo: joinPathSegments(parts.slice(0, i)), worktree };
   }
   return null;
+}
+
+/** A Work ask's checkout, `<repo>-agent-<run id>` beside its main checkout
+    (src/lib/agents/askWorktreePath.ts): the path names the repository, so a
+    deleted ask checkout still groups under its parent repo, with nothing read
+    from disk. */
+function worktreeFromAgentAskPath(cwd: string): { repo: string; worktree: string } | null {
+  const found = askWorktreeFromPath(cwd);
+  return found ? { repo: found.repo, worktree: found.worktree } : null;
 }
 
 function repoPathFromSlug(slug: string): string | null {
@@ -915,6 +925,7 @@ export function projectInfoFromCwd(cwd: string, requestedState?: string): Projec
   let worktree =
     worktreeFromPath(cwd) ??
     worktreeFromNested(cwd) ??
+    worktreeFromAgentAskPath(cwd) ??
     (codexWorktree ? liveWorktree ?? codexWorktree : liveWorktree);
   if (!worktree && !hasGitMarker(cwd)) {
     /* An arbitrary-path worktree that has since been deleted: no live
@@ -990,6 +1001,7 @@ export function projectRootForCwd(cwd: string): string | undefined {
   const worktree =
     worktreeFromPath(cwd) ??
     worktreeFromNested(cwd) ??
+    worktreeFromAgentAskPath(cwd) ??
     (worktreeFromCodexPath(cwd) ? worktreeFromGitFile(cwd) ?? worktreeFromCodexPath(cwd) : null) ??
     worktreeFromGitFile(cwd) ??
     worktreeFromMemory(cwd, liveRepositoryRoot);
@@ -1008,7 +1020,13 @@ function worktreeFromSlug(slug: string): { project: string; worktree: string; re
       index = candidateIndex;
     }
   }
-  if (!marker || !Number.isFinite(index)) return null;
+  if (!marker || !Number.isFinite(index)) {
+    /* A Work ask's sibling checkout, encoded: `<repo slug>-agent-ask-<hex>`. */
+    const ask = askWorktreeFromSlug(slug);
+    if (!ask) return null;
+    const project = projectFromSlug(ask.repoSlug);
+    return project ? { project, worktree: ask.worktree, repo: repoPathFromSlug(ask.repoSlug) ?? undefined, parentSlug: ask.repoSlug } : null;
+  }
   const suffix = slug.slice(index + marker.length);
   if (marker === codexMarker) {
     const hashEnd = suffix.indexOf("-");

@@ -104,7 +104,7 @@ test("an orchestrator's ask at level answer starts a fresh run in the agent home
   expect(getAsk(result.ask.runId)).toMatchObject({ caller: { kind: "manager", conversationId: SEAT }, project: "repo-puzzle", taskId: "task-1", question: null, state: "running" });
 });
 
-test("a caller narrows the level, never widens it; an agent at Work asked without a narrower level is refused as not available yet", async () => {
+test("a caller narrows the level, never widens it; an agent at Work asked by a caller whose folder is unknown runs in its home at Analyse and says so", async () => {
   agent({ level: "answer" });
   const run = world();
   const narrowed = await askAgent(ask({ level: "analyse" }), seat, run.dependencies);
@@ -112,8 +112,10 @@ test("a caller narrows the level, never widens it; an agent at Work asked withou
   updateAgent(AGENT, 1, { level: "work" }, T0);
   const before = run.spawns.length;
   const work = await askAgent(ask(), seat, run.dependencies);
-  expect(work).toMatchObject({ ok: false, code: "agent_level_unavailable" });
-  expect(run.spawns.length).toBe(before);
+  /* Work asks in project worktrees are covered in askWork.test.ts; this caller has no recorded folder to branch from. */
+  expect(work).toMatchObject({ ok: true, ask: { level: "analyse", work: null, note: expect.stringContaining("folder") } });
+  expect(run.spawns.length).toBe(before + 1);
+  expect(run.spawns.at(-1)!.launch).toMatchObject({ level: "analyse" });
   expect(await askAgent(ask({ level: "work" }), seat, run.dependencies)).toMatchObject({ ok: false, code: "agent_invalid" });
 });
 
@@ -139,7 +141,7 @@ test("hostile callers and agents are refused with a named reason and launch noth
   ];
   for (const [code, pending] of refusals) expect(await pending).toMatchObject({ ok: false, code });
   expect(run.spawns).toEqual([]);
-  expect(openAsks()).toEqual({ agents: [], deliveries: [] });
+  expect(openAsks()).toEqual({ agents: [], deliveries: [], checkouts: [] });
 });
 
 test("an archived agent and one that takes no asks are refused by name and launch nothing", async () => {
@@ -213,7 +215,7 @@ test("an uncertain delivery is retried under the same key; a caller who asked fo
   await pumpAgentAsks(run.dependencies);
   expect(getAsk(told.ask.runId)?.answer).toMatchObject({ state: "delivered", attempts: 2 });
   expect(new Set(keys).size).toBe(1);
-  expect(openAsks()).toEqual({ agents: [], deliveries: [] });
+  expect(openAsks()).toEqual({ agents: [], deliveries: [], checkouts: [] });
 });
 
 test("a run whose host is gone without an answer fails after the grace; one that never answers frees its slot at the bound with an alarm", async () => {
@@ -365,7 +367,7 @@ test("a queued ask that fails at launch tells its caller once, under one key, re
   expect(last.text).toContain(waiting.ask.runId);
   /* The caller that asked for no notice gets nothing, and the failed ask owes nothing more. */
   expect(run.deliveries.every(request => request.conversationId === WORKER)).toBe(true);
-  expect(openAsks()).toEqual({ agents: [], deliveries: [] });
+  expect(openAsks()).toEqual({ agents: [], deliveries: [], checkouts: [] });
 });
 
 test("a run that ends on an engine error and an ask that expires each tell their caller once", async () => {
@@ -402,7 +404,7 @@ test("an ask refused or failed inline answers its own request and sends no notic
   expect(await askAgent(ask(), seat, run.dependencies)).toMatchObject({ ok: false, status: 502, code: "agent_knowledge_unavailable" });
   await pumpAgentAsks(run.dependencies);
   expect(run.deliveries).toEqual([]);
-  expect(openAsks()).toEqual({ agents: [], deliveries: [] });
+  expect(openAsks()).toEqual({ agents: [], deliveries: [], checkouts: [] });
 });
 
 test("an automatic-update drain holds asks: admitted queued with nothing launched or told, claimed by nothing, and launched exactly once after it lifts", async () => {

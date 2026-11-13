@@ -6,6 +6,7 @@ import { stateDatabaseBusy, stateLockDeferral } from "@/lib/state/lockWait";
 
 import type { AgentDefinition } from "./definition";
 import { isAgentProjectKey } from "./key";
+import { agentRunFromMemberships } from "./levels";
 import { RUN_CONVERSATION_ID } from "./knowledgeStore";
 import { prepareRunKnowledge, type KnowledgeBlockSection } from "./knowledgeSnapshot";
 import { getAgent, type AgentRecord } from "./store";
@@ -159,6 +160,17 @@ function unretiredSignalDomain(entry: AgentRegistryEntry): boolean {
   return Boolean(domain && domain.retired !== true);
 }
 
+/** Whether a conversation is a Work ask (§6.3), from its durable `agent`
+    membership's slot; a row without a role or slot is not one. */
+function isWorkAsk(registry: Parameters<typeof agentIdForConversation>[0], conversationId: string): boolean {
+  const rows = registry.conversationMemberships(conversationId as ViewerConversationId) as readonly { kind: string; containerId: string; role?: string; slot?: string }[];
+  const run = agentRunFromMemberships(rows.map(row => ({ kind: row.kind, containerId: row.containerId, role: row.role ?? "", slot: row.slot ?? "" })));
+  return run?.mode === "ask" && run.launchLevel === "work";
+}
+
+/** The heading of a Work ask's memory section inside the agent block. */
+const WORK_MEMORY_HEADING = "## Your memory: lessons from your earlier runs\n\n";
+
 /** Which agent a conversation runs as, read from its durable `agent`
     membership, never from a launch argument or a role string. */
 export function agentIdForConversation(
@@ -201,7 +213,32 @@ export async function agentBlockForConversation(
     return undefined;
   }
   if (!agent || agent.state === "deleted") return undefined;
-  return composeAgentBlock({ agent, roleScaffold: await baseRoleScaffold(agent.definition.baseRole), knowledge: await runKnowledge(agent, conversationId!, registry) });
+  /* A Work ask runs in its project's checkout (§6.3): its shelf copy holds
+     only sources allowed in project work, and its start reads the project's
+     own rules as any session there, so its agent's memory rides in here. */
+  const work = isWorkAsk(registry, conversationId!);
+  const block = composeAgentBlock({ agent, roleScaffold: await baseRoleScaffold(agent.definition.baseRole), knowledge: await runKnowledge(agent, conversationId!, registry, work ? "work" : "chat") });
+  return work ? await withWorkAskMemory(block, agent.id) : block;
+}
+
+/**
+ * The agent's own lessons for a Work ask (§6.5, "the lane adds the agent's
+ * scope to that start"), inside the block's cap: what the persona and the
+ * shelf leave, lowest-ranked rules first out. Nothing when memory is off, the
+ * agent has none, or no room is left. A busy store defers the start.
+ */
+async function withWorkAskMemory(block: string, agentId: string): Promise<string> {
+  const room = AGENT_BLOCK_MAX_BYTES - bytes(block) - 2 - bytes(WORK_MEMORY_HEADING);
+  if (room <= 0) return block;
+  try {
+    const { agentRulesForWorkAsk } = await import("./memory");
+    const rules = agentRulesForWorkAsk(agentId, room);
+    return rules?.block.trim() ? `${block}\n\n${WORK_MEMORY_HEADING}${rules.block.trim()}` : block;
+  } catch (error) {
+    if (storeBusy(error)) throw error;
+    console.warn(`[agents] agent memory unavailable at a Work ask's start (${errorClass(error)}); starting without it`);
+    return block;
+  }
 }
 
 /**
@@ -210,11 +247,11 @@ export async function agentBlockForConversation(
  * run with the frame and a note that its copy could not be made, never
  * silently without its shelf.
  */
-async function runKnowledge(agent: AgentRecord, conversationId: string, registry: ConversationLivenessRegistry): Promise<KnowledgeBlockSection> {
+async function runKnowledge(agent: AgentRecord, conversationId: string, registry: ConversationLivenessRegistry, mode: "chat" | "work"): Promise<KnowledgeBlockSection> {
   if (!RUN_CONVERSATION_ID.test(conversationId)) {
     return { snapshotDir: null, lines: [], pinned: [], notes: ["This run's id cannot name a snapshot folder, so it has no copy of the shelf."] };
   }
-  try { return (await prepareRunKnowledge(agent, conversationId, { mode: "chat", isLive: id => conversationMayBeRunning(registry, id) })).section; }
+  try { return (await prepareRunKnowledge(agent, conversationId, { mode, isLive: id => conversationMayBeRunning(registry, id) })).section; }
   catch (error) {
     if (storeBusy(error)) throw error;
     console.warn(`[agents] knowledge snapshot unavailable at engine start (${errorClass(error)}); starting without it`);

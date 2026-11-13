@@ -217,3 +217,66 @@ test("an agent's chat on the tmux transport is refused: no tmux start, no receip
   expect(run.store.spawnReceiptForClientAttempt("agent-tmux-0001")).toBeNull();
   expect(getAgent(id)?.mainConversationId).toBeNull();
 });
+
+test("a Work ask launches in its own worktree under the asking project, refused in any other folder or project; the project's account binding fences it", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const { agentEngineAccessForConversation } = await import("@/lib/agents/engineAccess");
+  const { agentRunGitBinding } = await import("@/lib/agents/askGit");
+  const { bindAccountToProject } = await import("@/lib/accounts/projectBindings");
+  const id = `agent-${"e".repeat(32)}`;
+  createAgent({ fields: { name: "Worker" }, now: T0, mintId: () => id });
+  const project = "repo-0123456789abcdef0123456789abcdef";
+  const other = "repo-fedcba9876543210fedcba9876543210";
+  const runId = `ask_${"3".repeat(24)}`;
+  const repo = path.join(sandbox, "work-repo");
+  const worktree = path.join(sandbox, `work-repo-agent-${runId}`);
+  const git = (cwd: string, ...args: string[]) => expect(spawnSync("git", args, { cwd, env: { ...process.env, GIT_AUTHOR_NAME: "T", GIT_AUTHOR_EMAIL: "noreply@example.invalid", GIT_COMMITTER_NAME: "T", GIT_COMMITTER_EMAIL: "noreply@example.invalid" } }).status).toBe(0);
+  fs.mkdirSync(repo);
+  git(repo, "init", "-q", "-b", "main");
+  git(repo, "commit", "-q", "--allow-empty", "-m", "base");
+  git(repo, "worktree", "add", "-q", "-b", `agent/worker-${runId}`, worktree);
+  const home = path.join(environment.LLV_STATE_DIR, "agents", id, "home");
+  fs.mkdirSync(home, { recursive: true });
+  const launch = { agentId: id, mode: "ask" as const, level: "work" as const, runId, sandbox: "restricted" as const, project, worktreeDir: worktree };
+  const base = { title: "Worker · ask", engine: "claude", model: "sonnet", prompt: "Change it.", cwd: worktree, project };
+
+  const run = harness();
+  const refusals = {
+    agentKey: { ...base, project: id, clientAttemptId: "work-seam-agentkey" },
+    otherProject: { ...base, project: other, clientAttemptId: "work-seam-other" },
+    home: { ...base, cwd: home, clientAttemptId: "work-seam-home" },
+    mainCheckout: { ...base, cwd: repo, clientAttemptId: "work-seam-main" },
+    role: { ...base, role: "reviewer", clientAttemptId: "work-seam-role" },
+  };
+  for (const [name, body] of Object.entries(refusals)) {
+    const response = await run.post(body, { agentLaunch: () => launch });
+    expect({ name, status: response.status }).toEqual({ name, status: 400 });
+    expect(run.store.spawnReceiptForClientAttempt(body.clientAttemptId)).toBeNull();
+  }
+  /* A launch claiming the agent's own key as its "project" is refused too. */
+  const keyed = await run.post({ ...base, project: id, clientAttemptId: "work-seam-keyed" }, { agentLaunch: () => ({ ...launch, project: id }) });
+  expect(keyed.status).toBe(400);
+  expect(run.launched).toEqual([]);
+
+  const accepted = await run.post({ ...base, clientAttemptId: "work-seam-accepted" }, { agentLaunch: () => launch });
+  expect(accepted.status).toBeLessThan(400);
+  expect(run.launched).toEqual([{ cwd: worktree, sandbox: "restricted" }]);
+  expect(run.picks).toEqual([project]);
+  const receipt = run.store.spawnReceiptForClientAttempt("work-seam-accepted")!;
+  expect(receipt).toMatchObject({ explicitProject: project, launchProfile: { project, sandbox: "restricted" } });
+  const conversationId = receipt.conversationId as ViewerConversationId;
+  expect(run.store.conversationMemberships(conversationId)).toEqual([expect.objectContaining({ kind: "agent", containerId: id, role: "ask", slot: `ask:work:${runId}` })]);
+  /* What every engine start of it reads: the Work level's tools and the push refusal. */
+  expect(agentEngineAccessForConversation(run.store, conversationId)?.level).toBe("work");
+  expect(agentRunGitBinding(run.store, conversationId)).toEqual({ LLV_AGENT_GIT_PUSH_REFUSED: `agent-ask:${runId}` });
+  /* Its cwd groups under the asking repository's project, not the agent. */
+  expect(projectInfoFromCwd(worktree, "work-ask-live")?.project).toBe(projectInfoFromCwd(repo, "work-ask-live")?.project);
+
+  /* §6.4: the project's binding fences a Work ask's account, as it fences spawn_agent. */
+  expect(bindAccountToProject("claude", "account-allowed", project, () => T0)).toMatchObject({ ok: true });
+  const fenced = harness();
+  const refused = await fenced.post({ ...base, account: "account-other", clientAttemptId: "work-seam-fenced" }, { agentLaunch: () => launch });
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toMatchObject({ code: "project_account_refused" });
+  expect(fenced.launched).toEqual([]);
+});
