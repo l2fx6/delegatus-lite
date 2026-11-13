@@ -17,12 +17,15 @@ import { AgentActivityTab, agentRuns } from "./AgentActivityTab";
 import { AgentAvatar } from "./AgentAvatar";
 import { AgentChatTab } from "./AgentChatTab";
 import { AgentDeleteDialog } from "./AgentDeleteDialog";
-import { AgentEmptyTab } from "./AgentEmptyTab";
+import { AgentKnowledgeTab } from "./AgentKnowledgeTab";
+import { AgentMemoryTab } from "./AgentMemoryTab";
 import { AgentMenu } from "./AgentMenu";
 import { AgentSettingsTab } from "./AgentSettingsTab";
 import { runAgentAction, type AgentTarget } from "./agentActions";
 import { agentMenuItems } from "./agentMenuItems";
 import { fetchAgent, refreshForSelection, useAgents, type AgentView } from "./agentsClient";
+import { onShelfWrite, readMemory, readShelf } from "./knowledgeClient";
+import { useAgentRead } from "./useAgentRead";
 
 export const AGENT_TABS = ["chat", "knowledge", "memory", "activity", "settings"] as const;
 export type AgentTab = typeof AGENT_TABS[number];
@@ -75,6 +78,17 @@ export function AgentPage({ agentId, files: allFiles, filesLoaded, now, focusReq
       setLoadFailed(true);
     }
   }, [agentId]);
+  /* The shelf and the memory are read once with the page, in parallel, for the tab counts; the tabs read again only after a write, a conflict or Retry. */
+  const shelf = useAgentRead(agentId, () => readShelf(agentId), (view) => view, () => void load());
+  const memory = useAgentRead(agentId, () => readMemory(agentId), (body) => body.memory, () => void load());
+  /* A file dropped on this agent's rail row lands on the shelf this page shows: read it again. */
+  const reloadShelf = shelf.reload;
+  useEffect(() => onShelfWrite((id) => { if (id === agentId) void reloadShelf(); }), [agentId, reloadShelf]);
+  const tabCount = (key: AgentTab): number => {
+    if (key === "knowledge") return shelf.state.status === "ready" ? shelf.state.value.sources.length : 0;
+    if (key === "memory") return memory.state.status === "ready" ? memory.state.value.active.length : 0;
+    return 0;
+  };
   useEffect(() => {
     refreshForSelection();
     // eslint-disable-next-line react-hooks/set-state-in-effect -- one read of the record when the page opens
@@ -198,6 +212,7 @@ export function AgentPage({ agentId, files: allFiles, filesLoaded, now, focusReq
       <div role="tablist" aria-label={t("agent.tabs.aria")} data-agent-tabs="" className="mt-3 flex shrink-0 gap-1 border-b border-border px-4 max-sm:mt-0 max-sm:gap-0 max-sm:overflow-x-auto max-sm:px-0">
         {AGENT_TABS.map((key) => {
           const iconOnly = isMobile && key === "settings";
+          const count = tabCount(key);
           return (
             <button
               key={key}
@@ -214,7 +229,7 @@ export function AgentPage({ agentId, files: allFiles, filesLoaded, now, focusReq
               onKeyDown={(event) => onTabKey(event, key)}
               className={`-mb-px min-h-9 border-b-2 px-3 text-ui font-semibold ${FOCUS} max-sm:flex max-sm:min-h-11 max-sm:items-center max-sm:justify-center max-sm:px-2 ${iconOnly ? "max-sm:w-11 max-sm:shrink-0" : "max-sm:flex-auto max-sm:shrink-0 max-sm:whitespace-nowrap"} ${tab === key ? "border-accent text-primary" : "border-transparent text-muted hover:text-primary"}`}
             >
-              {iconOnly ? <Settings className="h-[18px] w-[18px]" aria-hidden /> : <span data-agent-tab-label="">{t(`agent.tab.${key}`)}</span>}
+              {iconOnly ? <Settings className="h-[18px] w-[18px]" aria-hidden /> : <><span data-agent-tab-label="">{t(`agent.tab.${key}`)}</span>{count > 0 ? <span data-agent-tab-count="" className="ml-1.5 tabular-nums text-muted">{count}</span> : null}</>}
             </button>
           );
         })}
@@ -224,7 +239,7 @@ export function AgentPage({ agentId, files: allFiles, filesLoaded, now, focusReq
         id={`agent-panel-${tab}`}
         aria-labelledby={`agent-tab-${tab}`}
         data-agent-panel={tab}
-        className={`flex min-h-0 min-w-0 flex-1 flex-col ${tab === "settings" || tab === "activity" ? "overflow-y-auto" : ""}`}
+        className={`flex min-h-0 min-w-0 flex-1 flex-col ${tab === "settings" || tab === "activity" || tab === "knowledge" || tab === "memory" ? "overflow-y-auto" : ""}`}
       >
         {tab === "chat" ? (
           <AgentChatTab
@@ -239,8 +254,8 @@ export function AgentPage({ agentId, files: allFiles, filesLoaded, now, focusReq
             onRefetch={load}
             onRestore={() => void act("restore")}
           />
-        ) : tab === "knowledge" ? <AgentEmptyTab kind="knowledge" />
-          : tab === "memory" ? <AgentEmptyTab kind="memory" />
+        ) : tab === "knowledge" ? <AgentKnowledgeTab key={agent.id} agent={agent} read={shelf} onAgentChanged={setAgent} />
+          : tab === "memory" ? <AgentMemoryTab key={agent.id} agent={agent} read={memory} />
           : tab === "activity" ? (
             <AgentActivityTab
               agentId={agentId}

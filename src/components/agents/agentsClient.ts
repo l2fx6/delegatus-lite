@@ -96,12 +96,13 @@ export function resetAgentsClientForTests(): void {
 }
 
 /** JSON to an agents route. Never throws: a network failure is an answer too. */
-export async function agentRequest<T>(url: string, init: { method?: string; body?: unknown } = {}): Promise<AgentAnswer<T>> {
+export async function agentRequest<T>(url: string, init: { method?: string; body?: unknown; form?: FormData } = {}): Promise<AgentAnswer<T>> {
   try {
     const response = await fetch(url, {
-      method: init.method ?? (init.body === undefined ? "GET" : "POST"),
-      headers: init.body === undefined ? undefined : { "Content-Type": "application/json" },
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      method: init.method ?? (init.body === undefined && !init.form ? "GET" : "POST"),
+      /* A multipart body carries its own boundary header. */
+      headers: init.body === undefined || init.form ? undefined : { "Content-Type": "application/json" },
+      body: init.form ?? (init.body === undefined ? undefined : JSON.stringify(init.body)),
       cache: "no-store",
     });
     const body = await response.json().catch(() => ({})) as Record<string, unknown>;

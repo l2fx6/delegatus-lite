@@ -70,12 +70,12 @@ export function MarkColumns({ needs, live, anyNeeds, anyLive, own = false }: { n
 }
 
 /* Every label in the list starts where a project's name starts: 11 px inside the list's own 8 px. */
-export function SectionLabel({ children, count, icon, lead }: { children: ReactNode; count: number; icon?: ReactNode; lead?: ReactNode }) {
+export function SectionLabel({ children, count, icon, lead }: { children: ReactNode; count: number | null; icon?: ReactNode; lead?: ReactNode }) {
   return (
     <div data-rail-section="" className="flex h-6 items-center gap-1.5 px-[11px] text-[11px] font-bold text-muted">
       {lead}
       <span data-rail-label="" className={lead ? "min-w-0 truncate" : undefined}>{children}</span>
-      <span data-rail-count="" className="font-semibold tabular-nums">{count}</span>
+      {count === null ? null : <span data-rail-count="" className="font-semibold tabular-nums">{count}</span>}
       {icon}
     </div>
   );

@@ -261,8 +261,63 @@ test("an unreachable list says so with Retry, and Retry reads again", async () =
   await settle();
   expect(host.querySelector("[data-rail-agents-unavailable]")?.textContent).toContain(t("rail.agentsUnavailable"));
   expect(host.querySelector("[data-rail-agent-create-empty]")).toBeNull();
+  /* 1b note 6: no "Agents 0" beside "could not be loaded". */
+  expect(host.querySelector("[data-rail-agents] [data-rail-section] [data-rail-label]")?.textContent).toBe(t("rail.agents"));
+  expect(host.querySelector("[data-rail-agents] [data-rail-section] [data-rail-count]")).toBeNull();
   online = true;
   await click(host.querySelector("[data-rail-agents-retry]"));
   expect(host.querySelector("[data-rail-agents-unavailable]")).toBeNull();
+  expect(host.querySelector("[data-rail-agents] [data-rail-section] [data-rail-count]")?.textContent).toBe("3");
   expect(agentNames(host as unknown as HTMLElement)).toHaveLength(3);
+});
+
+async function dropOn(element: unknown, files: File[], types: string[] = ["Files"]): Promise<boolean> {
+  const event = new dom.Event("drop", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "dataTransfer", { value: { types, files } });
+  await act(async () => { (element as Element).dispatchEvent(event as unknown as Event); });
+  await settle();
+  return event.defaultPrevented;
+}
+const knowledgePosts = (id: string) => fixture.requests.filter((request) => request.method === "POST" && request.url === `/api/agents/${id}/knowledge`);
+
+test("R1: a file dropped on an active agent's row is posted to that agent's shelf, says so with Open, and Open selects the agent", async () => {
+  const selected: string[] = [];
+  const host = await renderRail({ onSelect: (key) => selected.push(key) });
+  const id = idOf("Market Analyst");
+  const row = host.querySelector(`[data-rail-agent-row="${id}"]`)!;
+  expect(await dropOn(row, [new File(["# Notes"], "notes.md")])).toBe(true);
+  const sent = knowledgePosts(id);
+  expect(sent).toHaveLength(1);
+  expect(((sent[0]!.body as FormData).get("file") as File).name).toBe("notes.md");
+  expect(String((sent[0]!.body as FormData).get("clientRequestId"))).toMatch(/^k-/);
+  expect(host.querySelector("[data-rail-row-added]")?.textContent).toContain(t("agent.knowledge.added", { count: 1, name: "Market Analyst" }));
+  await click(host.querySelector("[data-rail-row-added-open]"));
+  expect(selected).toEqual([id]);
+  expect(host.querySelector("[data-rail-row-added]")).toBeNull();
+});
+
+test("a refused drop says why under the row, and a file of the wrong type or size is refused without a request", async () => {
+  const host = await renderRail();
+  const id = idOf("Market Analyst");
+  const row = host.querySelector(`[data-rail-agent-row="${id}"]`)!;
+  await dropOn(row, [new File(["MZ"], "tool.exe")]);
+  expect(knowledgePosts(id)).toHaveLength(0);
+  expect(host.querySelector("[data-rail-row-error]")?.textContent).toContain(t("agent.knowledge.error.type", { filename: "tool.exe" }));
+  fixture.knowledge.refuseNext("add", { status: 422, body: { error: "no text", code: "agent_knowledge_extraction_failed", reason: "encrypted" } });
+  await dropOn(row, [new File(["%PDF"], "locked.pdf")]);
+  expect(knowledgePosts(id)).toHaveLength(1);
+  expect(host.querySelector("[data-rail-row-error]")?.textContent).toContain(t("agent.knowledge.error.encrypted", { filename: "locked.pdf" }));
+  expect(host.querySelector("[data-rail-row-added]")).toBeNull();
+});
+
+test("an archived agent's row takes no drop, and a drag that carries no files is left alone", async () => {
+  const host = await renderRail();
+  await click(host.querySelector("[data-rail-agents-archive]"));
+  const archivedId = idOf("Retired Helper");
+  const archivedRow = host.querySelector(`[data-rail-agent-row="${archivedId}"]`)!;
+  expect(await dropOn(archivedRow, [new File(["x"], "a.txt")])).toBe(false);
+  expect(knowledgePosts(archivedId)).toHaveLength(0);
+  const activeId = idOf("Market Analyst");
+  expect(await dropOn(host.querySelector(`[data-rail-agent-row="${activeId}"]`), [], ["text/plain"])).toBe(false);
+  expect(knowledgePosts(activeId)).toHaveLength(0);
 });

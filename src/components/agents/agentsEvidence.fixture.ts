@@ -1,6 +1,7 @@
 import type { AgentDefinition } from "@/lib/agents/definition";
 
 import type { AgentRow, AgentView } from "./agentsClient";
+import { knowledgeFixture, type KnowledgeFixture } from "./knowledgeEvidence.fixture";
 
 /*
  * An in-memory `/api/agents*` and account-bindings stub, the way
@@ -64,6 +65,8 @@ export interface AgentsFixture {
   conflictOnNextPatch(fields?: Partial<AgentDefinition>): void;
   /** The next chat start answers this refusal, once. */
   refuseNextChat(answer: FixtureAnswer): void;
+  /** The agents' knowledge shelves and memories (`/knowledge*`, `/memory`), kept by their own stub. */
+  knowledge: KnowledgeFixture;
 }
 
 export function agentsFixture({ seeds = [], accounts = [] }: { seeds?: FixtureSeed[]; accounts?: { engine: "claude" | "codex"; accountId: string; label: string }[] } = {}): AgentsFixture {
@@ -107,8 +110,11 @@ export function agentsFixture({ seeds = [], accounts = [] }: { seeds?: FixtureSe
     }])),
   });
 
+  const knowledge = knowledgeFixture({ agent: (id) => records.get(id), bumpAgent: (agent) => bump(agent, 40) });
+
   return {
     requests,
+    knowledge,
     agents: () => [...records.values()],
     conflictOnNextPatch(fields = {}) { conflict = { fields }; },
     refuseNextChat(answer) { chatRefusal = answer; },
@@ -123,6 +129,12 @@ export function agentsFixture({ seeds = [], accounts = [] }: { seeds?: FixtureSe
           return { status: 200, body: { ok: true, project: accountsView(String(body.project)) } };
         }
         return { status: 200, body: accountsView(new URL(url, "http://x").searchParams.get("project") ?? "") };
+      }
+      if (/^\/api\/agents\/agent-[0-9a-f]{32}\/(knowledge|memory)(?:[/?]|$)/.test(url)) {
+        const raw = init.body;
+        const answer = knowledge.answer(url, method, typeof raw === "string" ? JSON.parse(raw) : raw);
+        if (answer) requests.push({ method, url, body: typeof raw === "string" ? JSON.parse(raw) : raw });
+        return answer;
       }
       const match = url.match(/^\/api\/agents(?:\/(agent-[0-9a-f]{32}))?(?:\/(archive|restore|duplicate|chat))?(?:\?.*)?$/);
       if (!match) return null;

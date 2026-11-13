@@ -209,3 +209,15 @@ test("the feeding switch, pin, lock and keep-out-of-project-work, seen, and the 
   const runs = await read(await runsRoute.GET(jsonRequest("GET", `${base}/runs`), ctx({ id: designer.id })));
   expect(runs).toMatchObject({ status: 200, body: { runs: [{ conversationId: "conversation_chat01", startedWith: { definitionRevision: 2, knowledge: [{ sourceId: source.id, version: 1, inContext: true }, { sourceId: tooBig.id, version: 1, inContext: false }] } }] } });
 });
+
+test("the trash names each removed source by its title, also when the whole source went and is no longer among the live ones", async () => {
+  const designer = agent();
+  const base = `/api/agents/${designer.id}/knowledge`;
+  const added = await read(await shelfRoute.POST(jsonRequest("POST", base, { title: "Retired pillars", text: "Short sessions." }), ctx({ id: designer.id })));
+  const sourceId = added.body.source.id as string;
+  await read(await sourceRoute.DELETE(jsonRequest("DELETE", `${base}/${sourceId}`, { expectedRevision: 1 }), ctx({ id: designer.id, sourceId })));
+  const shelf = await list(designer.id);
+  expect(shelf.sources).toEqual([]);
+  expect(shelf.trash).toHaveLength(1);
+  expect(shelf.trash[0].items).toMatchObject([{ sourceId, wholeSource: true, title: "Retired pillars" }]);
+});

@@ -152,6 +152,13 @@ function removalView(removal: KnowledgeRemoval) {
   };
 }
 
+/** A trash entry as the tab lists it: each item also names its source, because a source removed whole is no longer among the live ones the view carries. */
+function trashView(removal: KnowledgeRemoval, sources: readonly KnowledgeSource[]) {
+  const titles = new Map(sources.map(source => [source.id, source.title]));
+  const view = removalView(removal);
+  return { ...view, items: view.items.map(item => ({ ...item, title: titles.get(item.sourceId) ?? null })) };
+}
+
 /** The shelf as the Knowledge tab reads it: live sources with every version
     and its provenance, the trash, the budget meter, usage and the limits. */
 export function shelfView(agent: AgentRecord, view: KnowledgeShelfView, now = new Date().toISOString()) {
@@ -180,7 +187,7 @@ export function shelfView(agent: AgentRecord, view: KnowledgeShelfView, now = ne
     limits: { ...KNOWLEDGE_LIMITS, fileTypes: Object.keys(KNOWLEDGE_FILE_TYPES) },
     sources: live.map(source => sourceView(source, inContext)),
     /* An entry past its 30 days can no longer be restored; the next write purges it. */
-    trash: view.removals.filter(removal => Date.parse(removal.expiresAt) > Date.parse(now)).map(removalView),
+    trash: view.removals.filter(removal => Date.parse(removal.expiresAt) > Date.parse(now)).map(removal => trashView(removal, view.sources)),
   };
 }
 

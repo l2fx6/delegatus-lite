@@ -12,6 +12,8 @@ export interface AgentMenuItem {
   label: string;
   icon: ReactNode;
   danger?: boolean;
+  /** A switch rather than an action: read as a checkbox item, with its state. */
+  checked?: boolean;
   act: () => void;
 }
 
@@ -46,7 +48,11 @@ export function AgentMenu({ label, items, anchor, onClose }: {
     let left = anchorRef.current.kind === "rail" ? (rail?.right ?? box.right) + 4 : box.right - menu.offsetWidth;
     let top = anchorRef.current.kind === "rail" ? box.top : box.bottom + 4;
     left = Math.max(margin, Math.min(left, window.innerWidth - margin - menu.offsetWidth));
-    if (top + menu.offsetHeight > window.innerHeight - margin) top = Math.max(margin, window.innerHeight - margin - menu.offsetHeight);
+    if (top + menu.offsetHeight > window.innerHeight - margin) {
+      /* Under a button with no room below it, the menu stands above it, so it never covers the button it came from. */
+      const above = box.top - 4 - menu.offsetHeight;
+      top = anchorRef.current.kind === "below" && above >= margin ? above : Math.max(margin, window.innerHeight - margin - menu.offsetHeight);
+    }
     setSpot((previous) => (previous && previous.left === left && previous.top === top ? previous : { left, top }));
   }, []);
 
@@ -93,7 +99,8 @@ export function AgentMenu({ label, items, anchor, onClose }: {
         <button
           key={item.id}
           type="button"
-          role="menuitem"
+          role={item.checked === undefined ? "menuitem" : "menuitemcheckbox"}
+          aria-checked={item.checked}
           data-row-menu-stop=""
           data-agent-menu-item={item.id}
           onClick={item.act}

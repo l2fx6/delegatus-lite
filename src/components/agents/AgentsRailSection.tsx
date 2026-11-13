@@ -16,6 +16,7 @@ import { runAgentAction, type AgentTarget } from "./agentActions";
 import { agentMenuItems } from "./agentMenuItems";
 import { createAgentCall, agentErrorText, mintClientId, refreshAgents, type AgentRow, type AgentsState } from "./agentsClient";
 import { AGENT_NAME_MAX, codePointLength, limitCodePoints } from "./agentLimits";
+import { addFile, announceShelfWrite, mintClientId as mintRequestId, precheckFile, precheckText, refusalText } from "./knowledgeClient";
 
 /** Rows matching the rail's filter: the name or the description. */
 export function matchAgents(agents: readonly AgentRow[] | null, query: string): AgentRow[] {
@@ -59,13 +60,16 @@ export interface AgentsRailSectionProps {
  * create form, the rows, and the folded Archived agents.
  */
 export function AgentsRailSection({ state, rows, filtering, summaries, selected, now, crownedProjects, columns, onSelect, onToggleCrown }: AgentsRailSectionProps) {
-  const { t } = useLocale();
+  const { t, locale } = useLocale();
   const isMobile = useIsMobile();
   const [createOpen, setCreateOpen] = useState(false);
   const [archiveOpen, setArchiveOpen] = useState(false);
   const [menu, setMenu] = useState<{ id: string } | null>(null);
   const [deleting, setDeleting] = useState<AgentTarget | null>(null);
   const [rowError, setRowError] = useState<{ id: string; text: string } | null>(null);
+  /* A file dropped on an active row goes to that agent's shelf; the row says how it went in the slot rowError uses. */
+  const [rowAdded, setRowAdded] = useState<{ id: string; count: number } | null>(null);
+  const [dropOver, setDropOver] = useState<string | null>(null);
   const triggers = useRef(new Map<string, HTMLButtonElement>());
   const rowEls = useRef(new Map<string, HTMLDivElement>());
 
@@ -82,10 +86,26 @@ export function AgentsRailSection({ state, rows, filtering, summaries, selected,
   const act = async (kind: "archive" | "restore" | "duplicate", row: AgentRow) => {
     setMenu(null);
     setRowError(null);
+    setRowAdded(null);
     const result = await runAgentAction(t, kind, targetOf(row));
     if (!result.ok) { setRowError({ id: row.id, text: result.text }); return; }
     if (kind === "duplicate") onSelect(result.agent.id);
   };
+
+  const dropFiles = async (row: AgentRow, files: readonly File[]) => {
+    setRowError(null);
+    setRowAdded(null);
+    let added = 0;
+    for (const file of files) {
+      const refused = precheckFile(file);
+      if (refused) { setRowError({ id: row.id, text: precheckText(t, refused, file, locale) }); continue; }
+      const answer = await addFile(row.id, file, { clientRequestId: mintRequestId("k") });
+      if (answer.ok) { added += 1; announceShelfWrite(row.id); continue; }
+      setRowError({ id: row.id, text: refusalText(t, answer, { filename: file.name, locale }) });
+    }
+    if (added) setRowAdded({ id: row.id, count: added });
+  };
+  const hasFiles = (event: { dataTransfer: DataTransfer | null }) => Array.from(event.dataTransfer?.types ?? []).includes("Files");
 
   const agentRow = (row: AgentRow) => {
     const summary = summaries.get(row.id);
@@ -107,17 +127,25 @@ export function AgentsRailSection({ state, rows, filtering, summaries, selected,
         key={row.id}
         ref={(element) => { if (element) rowEls.current.set(row.id, element); else rowEls.current.delete(row.id); }}
         data-rail-agent-row={row.id}
-        className="group relative"
-        onContextMenu={(event) => { event.preventDefault(); setRowError(null); setMenu({ id: row.id }); }}
+        className={`group relative rounded-[10px] ${dropOver === row.id ? "outline outline-2 outline-accent" : ""}`}
+        onContextMenu={(event) => { event.preventDefault(); setRowError(null); setRowAdded(null); setMenu({ id: row.id }); }}
+        onDragOver={row.state === "active" ? (event) => { if (hasFiles(event)) { event.preventDefault(); setDropOver(row.id); } } : undefined}
+        onDragLeave={row.state === "active" ? (event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropOver((over) => (over === row.id ? null : over)); } : undefined}
+        onDrop={row.state === "active" ? (event) => {
+          if (!hasFiles(event)) return;
+          event.preventDefault();
+          setDropOver(null);
+          void dropFiles(row, Array.from(event.dataTransfer.files));
+        } : undefined}
       >
         <button
           type="button"
           data-rail-agent={row.id}
           title={title}
           aria-current={isSelected ? "page" : undefined}
-          onClick={() => onSelect(row.id)}
+          onClick={() => { setRowAdded(null); onSelect(row.id); }}
           onKeyDown={(event) => {
-            if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); setRowError(null); setMenu({ id: row.id }); }
+            if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); setRowError(null); setRowAdded(null); setMenu({ id: row.id }); }
           }}
           className={`mb-px flex w-full items-start gap-2 rounded-[10px] border px-2.5 text-left ${FOCUS} ${isMobile ? "min-h-11" : ""} ${isSelected ? "border-border bg-canvas" : `border-transparent hover:bg-canvas ${menuOpen ? "bg-canvas" : ""}`}`}
         >
@@ -142,7 +170,7 @@ export function AgentsRailSection({ state, rows, filtering, summaries, selected,
           aria-expanded={menuOpen}
           aria-label={actionsLabel}
           title={actionsLabel}
-          onClick={() => { setRowError(null); setMenu((open) => (open?.id === row.id ? null : { id: row.id })); }}
+          onClick={() => { setRowError(null); setRowAdded(null); setMenu((open) => (open?.id === row.id ? null : { id: row.id })); }}
           className={`absolute right-1.5 flex items-center justify-center rounded-[7px] border border-border bg-card text-secondary transition-opacity motion-reduce:transition-none hover:text-primary focus-visible:opacity-100 ${FOCUS} ${
             isMobile ? "top-1/2 h-6 w-6 -translate-y-1/2" : `top-1 h-6 w-6 ${menuOpen ? "text-primary opacity-100" : "opacity-0 group-hover:opacity-100"}`
           }`}
@@ -150,6 +178,12 @@ export function AgentsRailSection({ state, rows, filtering, summaries, selected,
           <MoreHorizontal className="h-3.5 w-3.5" aria-hidden />
         </button>
         {rowError?.id === row.id ? <p role="alert" data-rail-row-error="" className="px-2.5 pb-1 text-[11px] font-semibold text-danger">{rowError.text}</p> : null}
+        {rowAdded?.id === row.id ? (
+          <p role="status" data-rail-row-added="" className="flex flex-wrap items-center gap-x-2 px-2.5 pb-1 text-[11px] font-semibold text-secondary">
+            <span className="min-w-0 break-words">{t("agent.knowledge.added", { count: rowAdded.count, name: row.name })}</span>
+            <button type="button" data-rail-row-added-open="" onClick={() => { setRowAdded(null); onSelect(row.id); }} className={`rounded-[7px] font-semibold text-accent hover:underline ${FOCUS} ${isMobile ? "min-h-11" : ""}`}>{t("agent.knowledge.open")}</button>
+          </p>
+        ) : null}
       </div>
     );
   };
@@ -159,7 +193,7 @@ export function AgentsRailSection({ state, rows, filtering, summaries, selected,
     <div data-rail-agents="" className="mt-1.5">
       <div className="flex items-center">
         <div className="min-w-0 flex-1">
-          <SectionLabel count={active.length}>{t("rail.agents")}</SectionLabel>
+          <SectionLabel count={state.error === "unavailable" ? null : active.length}>{t("rail.agents")}</SectionLabel>
         </div>
         <button
           type="button"
