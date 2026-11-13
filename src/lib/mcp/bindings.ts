@@ -39,7 +39,7 @@ import { permitIssueReporterTool, permitMaintainerTool, permitCuratorTool } from
 import { agentRunFromMemberships, type AgentRunMembership } from "@/lib/agents/levels";
 import { agentRunUnreadableVerdict, permitAgentRunTool } from "@/lib/agents/toolPolicy";
 import { resolveAgentReference } from "@/lib/agents/reference";
-import { askAgentTool, askReceiptScope, getAgentTool, listAgentsTool } from "./agentTools";
+import { askAgentTool, askReceiptScope, feedAgentTool, feedReceiptScope, getAgentTool, listAgentsTool } from "./agentTools";
 import { boardSelection } from "./boardSelection";
 import { budgetPage } from "./budgetPage";
 import { fleetAgents, fleetDetailRows, fleetLimitWaits, fleetPublicRow, fleetRuntimeFor, fleetSummary, type FleetScope, type FleetFilters } from "./agentFleet";
@@ -7335,6 +7335,9 @@ export function viewerMcpBindings(
     ask_agent: Object.assign((args: McpToolArgs, context?: McpToolCallContext) => askAgentTool(
       args, attributionOf(domainDependencies), dispatchControl(viewerControlForCall(controlDependencies, context)), internalServiceHeaders("mcp"),
     ), { receiptScope: async () => askReceiptScope(attributionOf(domainDependencies)) }),
+    feed_agent: Object.assign((args: McpToolArgs, context?: McpToolCallContext) => feedAgentTool(
+      args, attributionOf(domainDependencies), dispatchControl(viewerControlForCall(controlDependencies, context)), internalServiceHeaders("mcp"),
+    ), { receiptScope: async () => feedReceiptScope(attributionOf(domainDependencies)) }),
   });
 }
 

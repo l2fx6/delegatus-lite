@@ -97,6 +97,7 @@ export const MCP_TOOL_NAMES = [
   "list_agents",
   "get_agent",
   "ask_agent",
+  "feed_agent",
 ] as const;
 
 export type McpToolName = typeof MCP_TOOL_NAMES[number];
@@ -168,6 +169,10 @@ export const MUTATING_MCP_TOOL_NAMES = new Set<McpToolName>([
   /* Starts an agent's Ask run, or queues it. The Viewer keys the ask by its
      caller and clientRequestId, so a replay answers the same run. */
   "ask_agent",
+  /* Adds a source or a version to an agent's knowledge shelf. The Viewer's
+     store keys an addition by its caller and clientRequestId, so a replay
+     answers the version the first call added and never adds a second. */
+  "feed_agent",
 ]);
 
 /** Reads whose private request data is never receipted. None remain since the relay tools were removed. */
@@ -219,6 +224,10 @@ const INTERRUPTED_RECOVERABLE_TOOLS: ReadonlySet<McpToolName> = new Set<McpToolN
      checks the request's digest in the same transaction, so a re-dispatch
      admits the ask once or answers the run the first dispatch made. */
   "ask_agent",
+  /* The knowledge store remembers an addition by its caller and
+     clientRequestId in the same transaction that writes it, so a re-dispatch
+     adds once or answers the version the first dispatch added. */
+  "feed_agent",
 ]);
 
 function interruptedCallIsRecoverable(toolName: McpToolName, args: McpToolArgs): boolean {
@@ -3663,6 +3672,11 @@ const TOOL_DESCRIPTIONS: Record<McpToolName, string> = {
     "Answers at once with runId, conversationId (once started), state (starting, running or queued), queuePosition (0 when it runs now) and answerDelivery. The agent's answer arrives later as a message in your conversation when its turn ends (notify defaults to true); follow up with send_message to its conversationId. An ask that is admitted but ends without an answer (its run failed or timed out, or the agent became unavailable while it waited) sends one notice naming the code instead. Each agent runs at most its concurrency of asks at once; further asks queue first in, first out.",
     "Who asks is the server's attribution, never an argument, and is recorded with your project. Refusals launch nothing and name their reason: agent_not_found, agent_archived, agent_not_askable, agent_level_unavailable, agent_busy (its queue is full), agent_ask_quota (you hold too many open asks), agent_depth (an agent's own run cannot ask an agent), agent_caller_unidentified, agent_caller_unknown, agent_scope_refused. A refusal is not remembered: repeat the same clientRequestId once its cause is gone (retryable says whether that can help). Idempotent by clientRequestId.",
   ].join(" "),
+  feed_agent: [
+    "Add knowledge to an agent's shelf: a title and markdown text (up to 1000000 bytes), as a new source, or as a new version of an existing source when you pass source (its ks-… id, from an earlier feed_agent answer or, in the agent's own run, its knowledge index). Pass clientRequestId, agent (id or name), title (one line; it names a new source, and with source the source keeps its own title) and text; asOf is the period the text covers (YYYY, YYYY-MM or YYYY-MM-DD, default today). Text only: never a file path or a URL.",
+    "The shelf is shared with every project in scope: anything you add can be quoted into any project's answers, so add nothing private to your project. Answers with sourceId, version, outcome (added, unchanged when the text equals the current version, replayed), current, asOf, addedBy (your kind, project, conversation and run, as Delegatus recorded them), scan (privacy classes found) and shared. Versions are append-only; the operator can make an earlier one current or remove everything one caller added.",
+    "Who adds is the server's attribution, never an argument: a project's orchestrator, a conversation in a project, or the agent's own run, which may feed only its own agent. Refusals store nothing and name their reason: agent_feed_closed (the operator set feeding to only me), agent_feed_locked (the source is locked; add a new source), agent_feed_quota (20 additions a day from one conversation to any one agent, and 50 a day to one agent from all tools together), agent_feed_credential (the text holds a secret), agent_knowledge_too_large, agent_knowledge_not_found (no such source), agent_knowledge_full, agent_not_found, agent_archived, agent_scope_refused (a conversation in no project), agent_tool_refused, agent_caller_unidentified, agent_caller_unknown, agent_feed_busy. A refusal is not remembered: repeat the same clientRequestId once its cause is gone (retryable says whether that can help). Idempotent by clientRequestId.",
+  ].join(" "),
   spawn_agent: [
     "Create a Delegatus-managed agent conversation and return its durable conversation and launch ids.",
     'For role: "deployer", pass top-level confirm: "deploy" and quote the operator\'s approval in the brief. Only the target project\'s designated orchestrator seat or the operator\'s own session may launch a deployer; other callers are refused before any request is claimed. Other roles ignore confirm.',
@@ -3957,6 +3971,14 @@ export const TOOL_INPUT_SCHEMAS: Record<McpToolName, z.ZodObject> = {
     level: z.enum(["answer", "analyse"]).optional().describe("Narrow this ask: answer (read and web search only) or analyse (also commands and files in its run folder). Never widens the agent's level."),
     taskId: z.string().trim().min(1).max(64).optional().describe("The board task this ask serves, recorded with the ask."),
     notify: z.boolean().optional().describe("false: no answer message; read the run with conversation_messages instead. Default true."),
+  }).strict(),
+  feed_agent: z.object({
+    clientRequestId: clientRequestIdSchema,
+    agent: z.string().trim().min(1).max(128).describe("The agent's id (agent-…) or its name, ignoring case."),
+    title: z.string().min(1).max(512).describe("One line of up to 120 characters. Names a new source; with source the source keeps its own title."),
+    text: z.string().min(1).describe("The markdown to add, up to 1000000 bytes. Text only: never a file path or a URL."),
+    source: z.string().trim().regex(/^ks-[0-9a-f]{16}$/).optional().describe("An existing source's id (ks-…): the text becomes its next version."),
+    asOf: z.string().trim().regex(/^\d{4}(?:-\d{2}(?:-\d{2})?)?$/).optional().describe("The period the text covers: YYYY, YYYY-MM or YYYY-MM-DD. Default today."),
   }).strict(),
   publish_prototype_review: prototypePublishSchema,
   read_prototype_review: z.object({ clientRequestId: clientRequestIdSchema.optional(), taskId: z.string().min(1).optional() }).strict(),

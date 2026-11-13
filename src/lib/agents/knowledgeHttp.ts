@@ -15,6 +15,7 @@ import {
   errorClass,
   KnowledgeError,
   knowledgeBudget,
+  knowledgeFeedQuota,
   knowledgeUsage,
   listKnowledgeRuns,
   markKnowledgeSeen,
@@ -172,6 +173,8 @@ export function shelfView(agent: AgentRecord, view: KnowledgeShelfView, now = ne
     shelfRevision: view.shelf?.revision ?? 0,
     seenAt,
     addedByOthersSinceSeen,
+    /* Today's tool-addition quota: the state the agent's needs-you line reads (§4.5). */
+    feedQuota: knowledgeFeedQuota(view.shelf, now),
     budget,
     usage: knowledgeUsage(live),
     limits: { ...KNOWLEDGE_LIMITS, fileTypes: Object.keys(KNOWLEDGE_FILE_TYPES) },

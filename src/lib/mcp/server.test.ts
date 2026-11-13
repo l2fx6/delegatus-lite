@@ -1934,6 +1934,7 @@ describe("MCP tool service", () => {
         "list_agents",
         "get_agent",
         "ask_agent",
+        "feed_agent",
       ]);
       expect(listed.tools.map(tool => tool.name)).not.toContain("suggest_replies");
       const optionalReadKeys = new Set(["backfill_worktree_projects", "message_receipt", "list_conversations", "get_conversation", "conversation_deliverability", "conversation_messages", "board_snapshot", "list_tasks", "get_task", "deployment_status", "resources", "get_orchestrator", "account_limits", "read_prototype_review", "agent_fleet", "list_agents", "get_agent"]);

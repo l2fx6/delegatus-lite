@@ -129,3 +129,59 @@ export async function askAgentTool(
   void ok;
   return ask;
 }
+
+/* ── feed_agent (docs/design/agents-entity.md §4.1, §4.4–§4.6, §6.1) ─────── */
+
+/** The addition's body: the tool's own arguments, never a caller or adder they state. */
+export function feedDispatchBody(args: McpToolArgs, caller: AgentToolCaller): Record<string, unknown> {
+  return {
+    clientRequestId: args.clientRequestId,
+    agent: args.agent,
+    title: args.title,
+    text: args.text,
+    ...(args.source !== undefined ? { source: args.source } : {}),
+    ...(args.asOf !== undefined ? { asOf: args.asOf } : {}),
+    caller: askCallerBody(caller),
+  };
+}
+
+/** One receipt owner per feeder, so a key another caller reuses never replays this caller's addition. */
+export function feedReceiptScope(caller: AgentToolCaller): string {
+  return `agent-feed:${caller.kind}:${caller.conversationId ?? "operator"}`;
+}
+
+/**
+ * The Viewer's refusals of an addition, and whether the same call can succeed
+ * later. Every one is made before anything is stored, so none burns the
+ * caller's `clientRequestId`: the claim is released and a repeat under the
+ * same key adds once the cause is gone (tomorrow's quota, a free store, a
+ * conversation the registry has caught up with).
+ */
+const FEED_REFUSALS: Record<string, boolean> = {
+  agent_invalid: false, agent_not_found: false, agent_archived: false, agent_scope_refused: false, agent_tool_refused: false,
+  agent_feed_closed: false, agent_feed_locked: false, agent_feed_credential: false, agent_knowledge_invalid: false,
+  agent_knowledge_too_large: false, agent_knowledge_not_found: false, agent_knowledge_full: false,
+  agent_knowledge_request_conflict: false, agent_knowledge_forbidden: false, agent_caller_forged: false,
+  agent_caller_unidentified: true, agent_caller_unknown: true, agent_feed_quota: true, agent_feed_busy: true,
+};
+
+export async function feedAgentTool(
+  args: McpToolArgs,
+  caller: AgentToolCaller,
+  dispatch: (pathname: string, body: Record<string, unknown>, headers: Record<string, string>) => Promise<Record<string, unknown>>,
+  headers: Record<string, string>,
+): Promise<McpToolPayload> {
+  let answer: Record<string, unknown>;
+  try { answer = await dispatch("/api/agents/feed", feedDispatchBody(args, caller), headers); }
+  catch (error) {
+    const code = error instanceof McpDispatchVerdictError ? error.details.code : undefined;
+    const status = error instanceof McpDispatchVerdictError ? error.details.status : undefined;
+    if (error instanceof McpDispatchVerdictError && typeof code === "string" && typeof status === "number" && status >= 400 && status < 600 && Object.hasOwn(FEED_REFUSALS, code)) {
+      throw new McpUnadmittedRefusal(error.message, { code, retryable: FEED_REFUSALS[code] });
+    }
+    throw error;
+  }
+  const { ok, ...feed } = answer;
+  void ok;
+  return feed;
+}

@@ -591,6 +591,34 @@ function spendQuota(shelf: KnowledgeShelf, provenance: KnowledgeProvenance, now:
   shelf.quota = { day, agent: shelf.quota.agent + 1, byConversation: { ...shelf.quota.byConversation, [conversation]: byConversation + 1 } };
 }
 
+export interface KnowledgeFeedQuota {
+  /** The UTC day the counts cover: today. */
+  day: string;
+  agent: { used: number; limit: number };
+  /** Calling conversations that used up their own quota today. */
+  conversationsAtLimit: number;
+  conversationLimit: number;
+  /** Which quota refuses tool additions now: the agent's, at least one
+      conversation's, or none. It is the state the agent's one needs-you line
+      ("the feed quota was reached", §4.5) reads; the next day clears it. */
+  reached: "agent" | "conversation" | null;
+}
+
+/** Today's tool-addition quota, read from the shelf header the store keeps. */
+export function knowledgeFeedQuota(shelf: Pick<KnowledgeShelf, "quota"> | null, now: string): KnowledgeFeedQuota {
+  const day = now.slice(0, 10);
+  const counts = shelf?.quota.day === day ? shelf.quota : { agent: 0, byConversation: {} as Record<string, number> };
+  const conversationsAtLimit = Object.values(counts.byConversation).filter(count => count >= KNOWLEDGE_LIMITS.toolAdditionsPerConversationPerDay).length;
+  const agentReached = counts.agent >= KNOWLEDGE_LIMITS.toolAdditionsPerAgentPerDay;
+  return {
+    day,
+    agent: { used: counts.agent, limit: KNOWLEDGE_LIMITS.toolAdditionsPerAgentPerDay },
+    conversationsAtLimit,
+    conversationLimit: KNOWLEDGE_LIMITS.toolAdditionsPerConversationPerDay,
+    reached: agentReached ? "agent" : conversationsAtLimit > 0 ? "conversation" : null,
+  };
+}
+
 function checkUsage(sources: readonly KnowledgeSource[], adding: { source: boolean; originalBytes: number; textBytes: number }): void {
   const held = usage(sources);
   if (adding.source && held.sources >= KNOWLEDGE_LIMITS.sources) {
