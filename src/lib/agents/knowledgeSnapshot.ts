@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import fsp from "node:fs/promises";
+import fsp, { type FileHandle } from "node:fs/promises";
 import path from "node:path";
 
 import {
@@ -86,8 +86,10 @@ async function trustedSnapshotDirectory(agentId: string, conversationId: string,
 }
 
 /** Test seam: called after each await, right before a file in the run's copy
-    is created ("before-write") and once the copy step ended ("after-copy"). */
-type SnapshotProbe = (event: "before-write" | "after-copy", file: string) => void | Promise<void>;
+    is created ("before-write"), once the copy step ended ("after-copy"), right
+    before a copy's folders are opened for removal ("before-open"), and after
+    they are open, right before the removal ("before-release"). */
+type SnapshotProbe = (event: "before-write" | "after-copy" | "before-open" | "before-release", file: string) => void | Promise<void>;
 let probe: SnapshotProbe | null = null;
 export function setSnapshotProbeForTests(next: SnapshotProbe | null): void { probe = next; }
 
@@ -121,6 +123,64 @@ async function copyPrivate(from: string, root: string, name: string): Promise<vo
   await createPrivateFile(path.join(root, name), await fsp.readFile(from));
 }
 
+const OPEN_DIRECTORY = fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW;
+
+/** `removed`: the run's folder holds no copy afterwards. `refused`: a link, a
+    file or another filesystem was in the way, and nothing was removed.
+    `unsupported`: this platform cannot anchor the removal; nothing was removed. */
+type CopyRemoval = "removed" | "refused" | "unsupported";
+
+/**
+ * Remove a run's knowledge copy without ever following a link. A run with a
+ * shell can swap any folder on the copy's path for a link between any two
+ * steps, so no folder is looked up by name again once it has been checked:
+ *
+ * 1. the agent home, then `runs`, then the run's folder are each opened with
+ *    `O_DIRECTORY | O_NOFOLLOW`, every one through `/proc/self/fd/<parent>`,
+ *    so a link at any level fails the open (a refusal) and the descriptor
+ *    names the real folder from then on;
+ * 2. each opened folder must be on the agent home's own filesystem (`fstat`);
+ * 3. `knowledge` is removed through `/proc/self/fd/<run folder>/knowledge`.
+ *    A swap of `runs/<run>` after step 1 changes only the name; the removal
+ *    still lands in the folder that was opened. Bun's recursive `rm` unlinks a
+ *    link at the top, or inside the tree, without following it.
+ *
+ * Nothing is moved, so nothing is ever put back and no trash lives in the
+ * run-writable home. The same descriptor pattern as the account removal. Other
+ * platforms have no descriptor paths: the copy is left in place.
+ */
+async function removeRunCopy(agentId: string, conversationId: string): Promise<CopyRemoval> {
+  if (process.platform !== "linux") return "unsupported";
+  if (!RUN_CONVERSATION_ID.test(conversationId)) return "refused";
+  const home = agentHomeDirectory(agentId);
+  const handles: FileHandle[] = [];
+  try {
+    await probe?.("before-open", path.join(home, "runs", conversationId, "knowledge"));
+    let device: bigint | null = null;
+    let anchor = home;
+    for (const name of [null, "runs", conversationId]) {
+      let handle: FileHandle;
+      try { handle = await fsp.open(name === null ? anchor : path.join(anchor, name), OPEN_DIRECTORY); }
+      catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "ENOENT") return "removed";
+        if (code === "ENOTDIR" || code === "ELOOP") return "refused";
+        throw error;
+      }
+      handles.push(handle);
+      const stat = await handle.stat({ bigint: true });
+      if (!stat.isDirectory() || (device !== null && stat.dev !== device)) return "refused";
+      device ??= stat.dev;
+      anchor = `/proc/self/fd/${handle.fd}`;
+    }
+    await probe?.("before-release", path.join(home, "runs", conversationId, "knowledge"));
+    await fsp.rm(path.join(anchor, "knowledge"), { recursive: true, force: true });
+    return "removed";
+  } finally {
+    for (const handle of handles.reverse()) await handle.close().catch(() => undefined);
+  }
+}
+
 /** Whether a conversation's engine may still be running. A copy of the shelf
     belongs to its run for as long as the run may read it. */
 export type ConversationLiveness = (conversationId: string) => boolean | Promise<boolean>;
@@ -130,7 +190,8 @@ export type ConversationLiveness = (conversationId: string) => boolean | Promise
  * agent's `runs/` folder is listed, so a copy is found by its folder, never by
  * an id list that could drop it. A run that may still be running keeps its
  * copy, and so does one whose liveness cannot be read; it is offered again at
- * the next start. A link or file planted in `runs/` is skipped, never followed.
+ * the next start. A link or file planted in `runs/` is skipped, never followed,
+ * and a copy is removed only through `removeRunCopy`.
  */
 async function releaseOlderCopies(agentId: string, kept: ReadonlySet<string>, isLive: ConversationLiveness): Promise<void> {
   const runs = path.join(agentHomeDirectory(agentId), "runs");
@@ -146,13 +207,16 @@ async function releaseOlderCopies(agentId: string, kept: ReadonlySet<string>, is
   }
   for (const old of names) {
     try {
-      /* A folder whose copy is already gone costs one lstat per start. */
+      /* A folder whose copy is already gone costs one lstat per start and is
+         never asked about. This only narrows; it is not the trust check. */
       if (!(await fsp.lstat(path.join(runs, old, "knowledge")).catch(() => null))) continue;
-      const directory = await trustedSnapshotDirectory(agentId, old, false);
-      if (!directory) continue;
-      /* A run that may still be running keeps its copy. */
+      /* A run that may still be running keeps its copy. Asked first: the
+         removal itself anchors on descriptors, so no wait can sit between a
+         check and the act. */
       if (await isLive(old)) continue;
-      await fsp.rm(directory, { recursive: true, force: true });
+      const removal = await removeRunCopy(agentId, old);
+      if (removal === "refused") console.warn("[agents] an older run's knowledge copy was not a plain folder under the agent home; it was left in place");
+      else if (removal === "unsupported") { console.warn("[agents] older knowledge copies are released only on Linux; they were left in place"); return; }
     } catch (error) {
       console.warn(`[agents] an older run's knowledge copy was kept (${errorClass(error)}); it is offered again at the next start`);
     }
@@ -182,7 +246,11 @@ export async function prepareRunKnowledge(agent: Pick<AgentRecord, "id" | "defin
   const copied: KnowledgeSource[] = [];
   try {
     await trustedSnapshotDirectory(agent.id, conversationId, true);
-    await fsp.rm(snapshotDir, { recursive: true, force: true });
+    /* The run's earlier copy goes the same way as a released one: never through a link. */
+    const removal = await removeRunCopy(agent.id, conversationId);
+    if (removal === "refused") throw new Error("the run's earlier copy was not a plain folder under the agent home");
+    /* No descriptor paths here: the folders were just checked by name, and the copy is its own run's. */
+    if (removal === "unsupported") await fsp.rm(snapshotDir, { recursive: true, force: true });
     await fsp.mkdir(snapshotDir, { mode: 0o700 });
     for (const source of live) {
       const current = currentVersion(source)!;
