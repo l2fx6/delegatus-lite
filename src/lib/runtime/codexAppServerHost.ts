@@ -234,6 +234,9 @@ export interface CodexAppServerHostOptions {
   /** A user-created Agent's definition (src/lib/agents/block.ts). Not memory:
       a clean-memory launch keeps it, and it follows the learned rules. */
   agentBlock?: string;
+  /** Features an agent run's level starts without (src/lib/agents/levels.ts);
+      they can only be turned off here, never on. */
+  disabledFeatures?: readonly string[];
   mcpServers?: string[];
   validateTelegramGrant?: () => void;
   /** Codex plugins granted to this session (issue #687). Empty or absent
@@ -1543,6 +1546,7 @@ export class CodexAppServerHost implements EngineHost, TierCapableHost {
     if (!options.allowSubagents) subagentFeatures.plugins = granted.length > 0;
     /* Clean launches and the installation's Delegatus choice disable native memory. */
     if (engineMemoryOff(options) || options.nativeMemoryEnabled === false) subagentFeatures.memories = false;
+    for (const feature of options.disabledFeatures ?? []) if (/^[a-z][a-z0-9_]{0,63}$/.test(feature)) subagentFeatures[feature] = false;
     const args = [
       "-c", `agents.enabled=${options.allowSubagents === true}`,
       ...(options.allowSubagents === true ? [] : ["-c", 'approvals_reviewer="user"']),

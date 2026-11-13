@@ -106,6 +106,8 @@ interface CurrentReleaseControllerLoaders {
   loadLinkedBoardSync?: () => Promise<{ startLinkedBoardSync: () => void }>;
   /** Optional for the same reason. */
   loadDoneSweep?: () => Promise<{ startDoneSweep: () => void }>;
+  /** Optional for the same reason. The agent ask pump's watchdog. */
+  loadAgentAskPump?: () => Promise<{ startAgentAskPump: () => void }>;
   loadSeatChannel?: () => Promise<{ startSeatChannel: () => void }>;
   loadPrototypeDelivery?: () => Promise<{ startPrototypeDeliveryWorker: () => void }>;
   loadSelfUpdateAuto?: () => Promise<{ startSelfUpdateAuto: () => Promise<void> | void }>;
@@ -331,6 +333,7 @@ export async function startCurrentReleaseControllers(
     loadAttentionReconcile: () => import("@/lib/attention/reconcileController"),
     loadLinkedBoardSync: () => import("@/lib/links/schedule"),
     loadDoneSweep: () => import("@/lib/done/sweep"),
+    loadAgentAskPump: () => import("@/lib/agents/askPumpRuntime"),
     loadSeatChannel: () => import("@/lib/orchestrator/seatChannel"),
     loadPrototypeDelivery: () => import("@/lib/prototypeReview/deliveryWorker"),
     loadSelfUpdateAuto: () => import("@/lib/selfUpdate/auto"),
@@ -459,6 +462,16 @@ export async function startCurrentReleaseControllers(
     done?.startDoneSweep();
   } catch (error) {
     console.error("[done] sweep start failed", error instanceof Error ? error.name : "unknown");
+  }
+  /* Agent asks (docs/design/agents-entity.md §6.2): a finished ask frees its
+     slot, owes its caller the answer and lets a queued ask start. Lite has no
+     pipeline controller to run the pump on each settled turn, so its watchdog
+     runs here. */
+  try {
+    const asks = await loaders.loadAgentAskPump?.();
+    asks?.startAgentAskPump();
+  } catch (error) {
+    console.error("[agent asks] pump start failed", error instanceof Error ? error.name : "unknown");
   }
   /* The operator's prototype decisions answer as soon as they are saved, and
      their messages go to the seat from here (docs/design/prototype-review-server.md).

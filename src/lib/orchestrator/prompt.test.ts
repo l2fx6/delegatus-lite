@@ -45,8 +45,8 @@ test("the manager draft defaults to the Claude Opus alias on low effort through 
 
 /* Seats record the mandate version they were spawned on; `get_orchestrator` reports
    this constant as defaultPromptVersion, so an older seat reads as stale without a diff. */
-test("the default mandate is at version 65, and a v64 seat reads as stale", () => {
-  expect(ORCHESTRATOR_PROMPT_VERSION).toBe(65);
+test("the default mandate is at version 66, and a v65 seat reads as stale", () => {
+  expect(ORCHESTRATOR_PROMPT_VERSION).toBe(66);
   /* #1720, and again #1760 — a seat already running keeps the mandate it was
      delivered, so the version bump is the only thing that surfaces a changed
      section until its next spawn, adoption or rotation. #1749 is the change
@@ -130,7 +130,8 @@ test("the default mandate is at version 65, and a v64 seat reads as stale", () =
   expect(orchestratorMandateStale(62)).toBe(true);
   expect(orchestratorMandateStale(63)).toBe(true);
   expect(orchestratorMandateStale(64)).toBe(true);
-  expect(orchestratorMandateStale(65)).toBe(false);
+  expect(orchestratorMandateStale(65)).toBe(true);
+  expect(orchestratorMandateStale(66)).toBe(false);
 });
 
 /**

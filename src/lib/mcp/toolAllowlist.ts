@@ -73,7 +73,7 @@ export type McpCallerIdentity =
 
 export type McpToolVerdict =
   | { allowed: true }
-  | { allowed: false; code: "tool_not_permitted" | "maintainer_tool_refused" | "issue_reporter_write_refused" | "curator_write_refused"; error: string };
+  | { allowed: false; code: "tool_not_permitted" | "maintainer_tool_refused" | "issue_reporter_write_refused" | "curator_write_refused" | "agent_tool_refused" | "agent_depth"; error: string; retryable?: true };
 
 const ALLOWED: McpToolVerdict = { allowed: true };
 

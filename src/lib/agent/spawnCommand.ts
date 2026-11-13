@@ -24,6 +24,8 @@ import { accountProbeIdentity, accountProbeSnapshot, AccountAdmissionChangedErro
 import { accountManager, ProjectAccountRefusedError, resolveHealthySpawnAccount, type HealthySpawnAccountResolution } from "@/lib/accounts/manager";
 import { emptyLaunchProfile, validExplicitProject } from "@/lib/accounts/migration/contracts";
 import { agentIdFromHomePath } from "@/lib/agents/key";
+import { askMembershipSlot } from "@/lib/agents/levels";
+import type { AgentLevel } from "@/lib/agents/definition";
 import { isAgentProjectKey } from "@/lib/projects/identity";
 import { copilotBinaryGap, freshSpecFor, type AgentEngine } from "@/lib/agent/cli";
 import { NoCopilotAccountError, UnknownCopilotAccountError } from "@/lib/accounts/copilot";
@@ -172,9 +174,13 @@ export interface SpawnCommandDependencies {
    * dependencies, so no request body, header or query can make a launch an
    * agent run. It adds the durable `agent` membership that every later engine
    * start reads to compose the agent block, and the agent's launch sandbox.
-   * The launch must name the agent's own key as its explicit project.
+   * The launch must name the agent's own key as its explicit project. An ask
+   * (agents-entity.md §6.2) also carries its level and run id, which the
+   * membership slot keeps so every engine start reads the level the ask was
+   * admitted at, never one the run states.
    */
-  agentLaunch?(): { agentId: string; mode: "chat"; sandbox: "restricted" | "full" } | null;
+  agentLaunch?(): { agentId: string; mode: "chat"; sandbox: "restricted" | "full" }
+    | { agentId: string; mode: "ask"; level: Exclude<AgentLevel, "work">; runId: string; sandbox: "restricted" | "full" } | null;
 
   /** Whether an engine's command resolves and it has a signed-in account
       (#1876). A role-shaped launch onto an engine that is not ready is refused
@@ -585,7 +591,7 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
   /* An agent's block (its instructions and shelf) is composed only on the
      structured-host start paths; a tmux start would run the chat without it. */
   if (agentLaunch && transport !== "structured") {
-    return NextResponse.json({ error: "an agent's chat needs the structured transport (a runtime host): the tmux transport would start it without the agent's instructions", code: "agent_needs_structured_transport" }, { status: 409 });
+    return NextResponse.json({ error: "an agent run needs the structured transport (a runtime host): the tmux transport would start it without the agent's instructions", code: "agent_needs_structured_transport" }, { status: 409 });
   }
   if (!agentLaunch && explicitProject && isAgentProjectKey(explicitProject)) {
     /* An agent's key is never borrowed by an ordinary launch: only the agent's
@@ -892,7 +898,7 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
         kind: "agent",
         containerId: agentLaunch.agentId,
         role: agentLaunch.mode,
-        slot: `${agentLaunch.mode}:${requestDigest.slice(0, 24)}`,
+        slot: agentLaunch.mode === "ask" ? askMembershipSlot(agentLaunch.level, agentLaunch.runId) : `${agentLaunch.mode}:${requestDigest.slice(0, 24)}`,
         stageId: null,
         stageOrder: null,
         round: null,

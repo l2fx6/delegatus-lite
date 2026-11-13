@@ -94,6 +94,9 @@ export const MCP_TOOL_NAMES = [
   "role_presets",
   "auto_updates",
   "account_limits",
+  "list_agents",
+  "get_agent",
+  "ask_agent",
 ] as const;
 
 export type McpToolName = typeof MCP_TOOL_NAMES[number];
@@ -162,6 +165,9 @@ export const MUTATING_MCP_TOOL_NAMES = new Set<McpToolName>([
      replayed clientRequestId must answer with what the first call recorded
      rather than switch and record a second time. */
   "auto_updates",
+  /* Starts an agent's Ask run, or queues it. The Viewer keys the ask by its
+     caller and clientRequestId, so a replay answers the same run. */
+  "ask_agent",
 ]);
 
 /** Reads whose private request data is never receipted. None remain since the relay tools were removed. */
@@ -174,6 +180,7 @@ export const OPTIONAL_READ_KEY_TOOLS = new Set<McpToolName>([
   "conversation_deliverability", "conversation_messages", "board_snapshot",
   "list_tasks", "get_task",
   "deployment_status", "resources", "get_orchestrator", "account_limits", "agent_fleet",
+  "list_agents", "get_agent",
 ]);
 
 export const isMutatingMcpTool = (tool: McpToolName): boolean => MUTATING_MCP_TOOL_NAMES.has(tool);
@@ -208,6 +215,10 @@ const INTERRUPTED_RECOVERABLE_TOOLS: ReadonlySet<McpToolName> = new Set<McpToolN
      one it did, whose copies no longer need the source files. A changed
      payload under the same key is refused by the digest check above. */
   "publish_prototype_review",
+  /* The Viewer's ask store keys an ask by its caller and clientRequestId and
+     checks the request's digest in the same transaction, so a re-dispatch
+     admits the ask once or answers the run the first dispatch made. */
+  "ask_agent",
 ]);
 
 function interruptedCallIsRecoverable(toolName: McpToolName, args: McpToolArgs): boolean {
@@ -2753,7 +2764,7 @@ export function createMcpToolService(
       if (RECEIPT_FREE_READ_TOOLS.has(typedTool) || (typedTool === "backfill_worktree_projects" && effectiveArgs.dryRun !== false)
         || (effectiveArgs.clientRequestId === undefined && OPTIONAL_READ_KEY_TOOLS.has(typedTool))) {
         const verdict = permit();
-        if (verdict && !verdict.allowed) return finish(failure(typedTool, null, verdict.code, verdict.error, false), "failure");
+        if (verdict && !verdict.allowed) return finish(failure(typedTool, null, verdict.code, verdict.error, verdict.retryable === true), "failure");
         try {
           await measure("caller", async () => bindings[typedTool].authorizeReceipt?.(effectiveArgs));
           if (context.signal?.aborted) throw context.signal.reason;
@@ -2781,7 +2792,7 @@ export function createMcpToolService(
          grants the tool, and a spent receipt would answer it with a stale no. */
       const verdict = permit();
       if (verdict && !verdict.allowed) {
-        return finish(failure(typedTool, requestId, verdict.code, verdict.error, false), "failure");
+        return finish(failure(typedTool, requestId, verdict.code, verdict.error, verdict.retryable === true), "failure");
       }
       try {
         const authorize = bindings[typedTool].authorizeReceipt;
@@ -3645,6 +3656,13 @@ export const RECOVERY_CONTRACT_DESCRIPTION = [
 ].join(" ");
 
 const TOOL_DESCRIPTIONS: Record<McpToolName, string> = {
+  list_agents: "List the operator's agents: named specialists with their own instructions, knowledge and memory, which any project or orchestrator may ask. Each row: id, name, description (what the agent is for; read it to choose whom to ask), baseRole, runtime, level (work, analyse or answer), askable, state and busy (running and queued asks). query narrows by name or description; includeArchived adds archived agents, which refuse asks. The knowledge summary is null until agents have a knowledge shelf. A read; any caller except a workspace member.",
+  get_agent: "Read one agent by id or name (ignoring case): its definition (description, instructions, base role, runtime, level, sandbox, web, concurrency, askable, feeding, memory), state, definitionRevision and busy. The knowledge index is null until agents have a knowledge shelf. An agent's own run may read only its own agent; another id is refused with agent_tool_refused.",
+  ask_agent: [
+    "Ask an agent a question; it answers in a fresh session of its own, started from its definition in its home, and never sees your conversation. Pass clientRequestId, agent (id or name) and question (up to 32000 bytes); level narrows the ask to answer (read and web search only) or analyse (also commands and files in its run folder) and never widens it. An agent set to work in projects needs level answer or analyse until asks can work in project worktrees; without it the ask is refused with agent_level_unavailable.",
+    "Answers at once with runId, conversationId (once started), state (starting, running or queued), queuePosition (0 when it runs now) and answerDelivery. The agent's answer arrives later as a message in your conversation when its turn ends (notify defaults to true); follow up with send_message to its conversationId. An ask that is admitted but ends without an answer (its run failed or timed out, or the agent became unavailable while it waited) sends one notice naming the code instead. Each agent runs at most its concurrency of asks at once; further asks queue first in, first out.",
+    "Who asks is the server's attribution, never an argument, and is recorded with your project. Refusals launch nothing and name their reason: agent_not_found, agent_archived, agent_not_askable, agent_level_unavailable, agent_busy (its queue is full), agent_ask_quota (you hold too many open asks), agent_depth (an agent's own run cannot ask an agent), agent_caller_unidentified, agent_caller_unknown, agent_scope_refused. A refusal is not remembered: repeat the same clientRequestId once its cause is gone (retryable says whether that can help). Idempotent by clientRequestId.",
+  ].join(" "),
   spawn_agent: [
     "Create a Delegatus-managed agent conversation and return its durable conversation and launch ids.",
     'For role: "deployer", pass top-level confirm: "deploy" and quote the operator\'s approval in the brief. Only the target project\'s designated orchestrator seat or the operator\'s own session may launch a deployer; other callers are refused before any request is claimed. Other roles ignore confirm.',
@@ -3919,6 +3937,27 @@ const taskSummaryInputSchema = z.object({
 });
 
 export const TOOL_INPUT_SCHEMAS: Record<McpToolName, z.ZodObject> = {
+  list_agents: z.object({
+    clientRequestId: clientRequestIdSchema.optional(),
+    query: z.string().trim().max(200).optional().describe("Only agents whose name or description contains this text, ignoring case."),
+    includeArchived: z.boolean().optional().describe("true adds archived agents; they refuse asks."),
+    full: z.unknown().optional(),
+    includeHints: z.boolean().optional(),
+  }).strict(),
+  get_agent: z.object({
+    clientRequestId: clientRequestIdSchema.optional(),
+    agent: z.string().trim().min(1).max(128).describe("The agent's id (agent-…) or its name, ignoring case."),
+    full: z.unknown().optional(),
+    includeHints: z.boolean().optional(),
+  }).strict(),
+  ask_agent: z.object({
+    clientRequestId: clientRequestIdSchema,
+    agent: z.string().trim().min(1).max(128).describe("The agent's id (agent-…) or its name, ignoring case."),
+    question: z.string().min(1).describe("What you ask, complete on its own: the agent does not see your conversation. Up to 32000 bytes."),
+    level: z.enum(["answer", "analyse"]).optional().describe("Narrow this ask: answer (read and web search only) or analyse (also commands and files in its run folder). Never widens the agent's level."),
+    taskId: z.string().trim().min(1).max(64).optional().describe("The board task this ask serves, recorded with the ask."),
+    notify: z.boolean().optional().describe("false: no answer message; read the run with conversation_messages instead. Default true."),
+  }).strict(),
   publish_prototype_review: prototypePublishSchema,
   read_prototype_review: z.object({ clientRequestId: clientRequestIdSchema.optional(), taskId: z.string().min(1).optional() }).strict(),
   spawn_agent: z.object({

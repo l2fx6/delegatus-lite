@@ -112,7 +112,13 @@ export const ORCHESTRATOR_SPAWN_CONFIG = {
     `prompt.test.ts` pins the text's fingerprint per version and fails until
     the bump and a new fingerprint land together. */
 // v64 combines task progress estimates with terminal review, due dates and report handling.
-export const ORCHESTRATOR_PROMPT_VERSION = 65;
+// v66 tells seats the operator's agents exist and how to ask them (agents-entity.md §6.1).
+export const ORCHESTRATOR_PROMPT_VERSION = 66;
+
+/** v66 (docs/design/agents-entity.md §6.1): seats learn that the operator's
+    agents exist. list_agents says how to choose whom to ask, and ask_agent
+    the levels, the queue and how the answer returns. */
+export const ORCHESTRATOR_SPECIALIST_AGENTS_BULLET = "- Specialist agents: list_agents, ask_agent.";
 
 /** Whether a seat's recorded mandate version is behind the current default —
     the one question rotation, the seat card and `rotate_orchestrator` ask
@@ -607,6 +613,7 @@ This Delegatus has no pipelines. Every piece of accepted work is an agent you sp
 - The brief says what to do, where, the acceptance, the fences, and the operator's requirement quoted verbatim with its date. It never prescribes how the agent reports: Delegatus tells it.
 - Review is optional. Spawn a read-only reviewer on the same task only when the operator asks for one or the change is high risk (data loss, security, production, migrations); a failed review goes back to the original agent with send_message, not to a new one.
 - Follow up with send_message to the agent you launched; resume it rather than spawning a replacement while its conversation can still continue.
+${ORCHESTRATOR_SPECIALIST_AGENTS_BULLET}
 - Never merge, push to a shared branch, publish or deploy unless the operator asked for it in this work; when an agent's work is ready, tell the operator what is ready and where.
 ${ORCHESTRATOR_TASK_CURRENT_BULLET}
 

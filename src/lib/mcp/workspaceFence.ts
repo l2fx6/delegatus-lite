@@ -33,6 +33,8 @@ const PROJECT_TOOLS = new Set([
   "conversation_action", "conversation_migration", "agent_fleet", "agent_activity", "lifecycle_events", "bridge_report", "bridge_directive",
   "get_orchestrator", "create_orchestrator", "send_message_to_orchestrator", "ask_orchestrator_in_parallel", "rotate_orchestrator", "seat_tick_settings",
 ]);
+/** The agent tools: refused for every workspace member until agents carry workspace lists. */
+const AGENT_TOOLS = new Set(["list_agents", "get_agent", "ask_agent", "feed_agent"]);
 const COLLECTIONS = new Set(["list_conversations", "search_memory", "board_snapshot", "list_tasks", "agent_fleet", "agent_activity", "lifecycle_events"]);
 const CONVERSATIONS = new Set(["conversationId", "expectedConversationId", "sourceConversationId", "srcConversationId", "seatConversationId", "parentConversationId", "launcherConversationId", "parent", "supersedes", "reviews", "src", "srcPath", "transcriptPath", "path", "paths", "voiceFor"]);
 const TASKS = new Set(["taskId", "taskIds", "parentTaskId", "sourceTaskId", "finishesTask"]);
@@ -68,6 +70,10 @@ export function withWorkspaceMcpFence(service: McpToolService, dependencies: Vie
       });
       const principal = conversationWorkspacePrincipal(lookup, callerId, store);
       if (!principal) return service.callTool(tool, input, context);
+      /* Agents belong to the installation and are in no workspace (ADR 0003,
+         agents-entity.md §6.4): a member reaches them once agents carry
+         workspace lists. Refused before any read, with its own reason. */
+      if (AGENT_TOOLS.has(tool)) return { ...refuse(), code: "agent_scope_refused", error: "agents belong to the installation, not to a workspace; a workspace member cannot list, read or ask them yet" };
       if (!store) denied();
       if (!PROJECT_TOOLS.has(tool)) denied();
       if (tool === "leave_lesson" && (input.rewrite || (input.lesson as { scope?: string } | undefined)?.scope === "machine")) denied();
