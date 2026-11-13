@@ -60,11 +60,20 @@ export function useWaitHint(text: string | null, id: string, ref: RefObject<HTML
     const ink: DOMRect[] = [];
     const chrome = new Set<DOMRect>();
     const board = card.closest(".kb") ?? card;
+    const clips = new Map<Element, { top: number; bottom: number }>();
     const walker = document.createTreeWalker(board, window.NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (!node.textContent?.trim() || node.parentElement?.closest(".sr-only")) continue;
       const range = document.createRange(); range.selectNodeContents(node);
-      const clip = node.parentElement?.closest(".col-body")?.getBoundingClientRect();
+      const body = node.parentElement?.closest(".col-body") ?? null;
+      let clip = body ? clips.get(body) : undefined;
+      if (body && !clip) {
+        /* A column has no scroll of its own: what shows of it is the board page's window, under the head that sticks to the page's top. Read once for each body. */
+        const bodyBox = body.getBoundingClientRect();
+        const page = body.closest(".kb-page")?.getBoundingClientRect();
+        const head = body.closest(".column")?.querySelector(":scope > .col-head")?.getBoundingClientRect();
+        clips.set(body, clip = { top: Math.max(bodyBox.top, head?.bottom ?? -Infinity, page?.top ?? -Infinity), bottom: Math.min(bodyBox.bottom, page?.bottom ?? Infinity) });
+      }
       for (const box of range.getClientRects()) if (box.width > 1 && box.height > 1 && box.bottom > 0 && box.top < window.innerHeight
         && (!clip || box.top >= clip.top && box.bottom <= clip.bottom)) { ink.push(box); if (!clip) chrome.add(box); }
     }
@@ -74,7 +83,7 @@ export function useWaitHint(text: string | null, id: string, ref: RefObject<HTML
     const ys = [anchor.top - size.height, anchor.bottom, anchor.bottom - size.height, ...ink.map(box => box.bottom + 1), ...ink.map(box => box.top - size.height - 1)]
       .filter(y => y >= 8 && y + size.height <= window.innerHeight - 8 && touches(y))
       .sort((a, b) => Math.min(Math.abs(a - anchor.bottom), Math.abs(a + size.height - anchor.top)) - Math.min(Math.abs(b - anchor.bottom), Math.abs(b + size.height - anchor.top)));
-    /* Text outside the columns' scrolling bodies (a column's heading, a toast) counts four times: a bubble that must cross something crosses a neighbour's line before a heading. */
+    /* Text outside the columns' bodies (a column's heading, a toast) counts four times: a bubble that must cross something crosses a neighbour's line before a heading. */
     const covered = (left: number, top: number) => ink.reduce((sum, box) => {
       const w = Math.min(box.right, left + size.width) - Math.max(box.left, left);
       const h = Math.min(box.bottom, top + size.height) - Math.max(box.top, top);

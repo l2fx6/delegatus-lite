@@ -16,7 +16,8 @@ import type { TaskMutationPorts } from "./useTaskMutations";
  * answered by a bounded number of measurements rather than one per frame.
  *
  * Rects are scripted, because happy-dom has no layout: a card is "on screen"
- * exactly when this test says its box overlaps its column's.
+ * exactly when this test says its box overlaps the page's window, the board's
+ * one scroller, below its column's head.
  */
 
 class TestResizeObserver {
@@ -63,6 +64,8 @@ const rect = (top: number, height: number) => ({ top, bottom: top + height, left
     const cards = [...(this.closest(".col-body")?.querySelectorAll(".card") ?? [])];
     return rect((cards.indexOf(this) - scrolledPast) * CARD_HEIGHT, CARD_HEIGHT);
   }
+  /* The page is the board's one scroller, and its window is the view; a column's head sticks to the top of it, so it takes no room here. */
+  if (this.classList.contains("col-head")) return rect(0, 0);
   return rect(0, VIEW_HEIGHT);
 };
 

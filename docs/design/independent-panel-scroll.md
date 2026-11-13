@@ -2,6 +2,8 @@
 
 Status: design, 2026-10-14. One CSS change on the desktop board, no new controls.
 
+**Replaced in part, 2026-11-13.** The operator asked for the columns' own scrolls to go and the board page to be the one scroller (`docs/design/board-single-scroll-brief.md`). The column half of this design no longer holds: a column grows to its cards and the page scrolls it, in both axes. The seat's conversation keeps its contained scroll and the "way back" strip stays; everything below about those two still applies.
+
 ## Requirement
 
 The operator, to the orchestrator in the Delegatus chat, 2026-10-14 09:01Z, verbatim:

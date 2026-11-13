@@ -7,7 +7,7 @@ import { createRoot, type Root } from "react-dom/client";
 import type { BoardTask, TaskStatus } from "@/lib/tasks/types";
 import type { FileEntry } from "@/lib/types";
 
-import { isCardHandle } from "./cardDrag";
+import { EDGE_MAX_STEP_PX, EDGE_ZONE_PX, edgeScrollStep, isCardHandle } from "./cardDrag";
 import { KanbanBoard } from "./KanbanBoard";
 import type { TaskMutationPorts } from "./useTaskMutations";
 import { setKanbanCardsOpenByDefault } from "@/components/kanban/cardOpenDefault";
@@ -46,12 +46,16 @@ const COLUMN_X: Record<BoardColumnKey, number> = { inbox: 0, assigned: 300, read
 const prototype = dom.HTMLElement.prototype as unknown as { getBoundingClientRect: () => DOMRect };
 const originalRect = prototype.getBoundingClientRect;
 let rectReads = 0;
+/* The board's page, the one scroller, as a window the test gives it: a gesture that reads it sees these edges. */
+let pageWindow: { top: number; bottom: number } | null = null;
 beforeEach(() => {
   rectReads = 0;
+  pageWindow = null;
   prototype.getBoundingClientRect = function (this: HTMLElement) {
     rectReads += 1;
     const status = this.classList?.contains("column") ? (this.dataset.status as BoardColumnKey) : null;
     const board = this.classList?.contains("kb");
+    if (pageWindow && this.classList?.contains("kb-page")) return { x: 0, y: pageWindow.top, top: pageWindow.top, left: 0, bottom: pageWindow.bottom, right: 1440, width: 1440, height: pageWindow.bottom - pageWindow.top, toJSON() {} } as DOMRect;
     const x = status ? COLUMN_X[status] : 0;
     const width = board ? 1440 : status ? 290 : 100;
     return { x, y: 0, top: 0, left: x, bottom: 900, right: x + width, width, height: board || status ? 900 : 120, toJSON() {} } as DOMRect;
@@ -389,4 +393,85 @@ test("Ready To Merge takes no drop and writes no status", async () => {
   fire(title, point("pointerup", 700, 90));
   await new Promise(resolve => setTimeout(resolve, 5));
   expect(patches).toEqual([]);
+});
+
+/* The board has one scroller, its page, so a card held near the top or the bottom of the page scrolls it. The
+   steps are pure; the gesture below drives them over the real board, with the page given a window and a scroll
+   position the test reads. */
+test("the edge scroll grows with the depth into a zone, is zero outside both, and never exceeds its cap", () => {
+  expect(edgeScrollStep(400, 100, 700)).toBe(0);
+  expect(edgeScrollStep(100 + EDGE_ZONE_PX, 100, 700)).toBe(0);
+  expect(edgeScrollStep(700 - EDGE_ZONE_PX, 100, 700)).toBe(0);
+  const shallow = edgeScrollStep(700 - 40, 100, 700);
+  const deep = edgeScrollStep(700 - 10, 100, 700);
+  expect(shallow).toBeGreaterThan(0);
+  expect(deep).toBeGreaterThan(shallow);
+  expect(edgeScrollStep(700 + 300, 100, 700)).toBe(EDGE_MAX_STEP_PX);
+  expect(edgeScrollStep(100 + 10, 100, 700)).toBeLessThan(0);
+  expect(edgeScrollStep(100 - 300, 100, 700)).toBe(-EDGE_MAX_STEP_PX);
+  /* A window shorter than two zones splits its height rather than scrolling at every point. */
+  expect(edgeScrollStep(110, 100, 150)).toBeLessThan(0);
+  expect(edgeScrollStep(140, 100, 150)).toBeGreaterThan(0);
+  expect(edgeScrollStep(125, 100, 150)).toBe(0);
+  expect(edgeScrollStep(150, 100, 100)).toBe(0);
+});
+
+test("a card held in the page's bottom or top zone scrolls the page every frame, and stops when it leaves, is released or is cancelled", () => {
+  pageWindow = { top: 100, bottom: 700 };
+  const host = mount();
+  const page = host.querySelector<HTMLElement>(".kb-page")!;
+  let scroll = 500;
+  Object.defineProperty(page, "scrollTop", { configurable: true, get: () => scroll, set: (value: number) => { scroll = Math.max(0, Math.min(1000, value)); } });
+  (page as unknown as { scrollBy: (x: number, y: number) => void }).scrollBy = (_x, y) => { scroll = Math.max(0, Math.min(1000, scroll + y)); };
+  const title = cardOf(host).querySelector<HTMLElement>("[data-rename]")!;
+  nudge(title, [400, 300], [430, 330]);
+  expect(ghost(host)).not.toBeNull();
+  /* The middle of the page: nothing moves. */
+  fire(title, point("pointermove", 430, 400));
+  runFrames();
+  expect(scroll).toBe(500);
+  /* 20 px above the foot: each frame scrolls further, and the frame asks for the next on its own. */
+  fire(title, point("pointermove", 430, 680));
+  const readings: number[] = [];
+  for (let frame = 0; frame < 4; frame += 1) { runFrames(); readings.push(scroll); }
+  expect(readings.every((value, index) => value > (index ? readings[index - 1]! : 500))).toBe(true);
+  expect(frames.length, "the zone keeps asking for frames").toBeGreaterThan(0);
+  /* In the top zone it falls. */
+  fire(title, point("pointermove", 430, 120));
+  const before = scroll;
+  runFrames(); runFrames();
+  expect(scroll).toBeLessThan(before);
+  /* Out of the zone it stops asking. */
+  fire(title, point("pointermove", 430, 400));
+  runFrames();
+  const rest = scroll;
+  runFrames(); runFrames();
+  expect(scroll).toBe(rest);
+  expect(frames.length).toBe(0);
+  /* Escape ends the drag, and the scroll with it. */
+  fire(title, point("pointermove", 430, 680));
+  runFrames();
+  flushSync(() => { document.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }) as unknown as Event); });
+  const cancelled = scroll;
+  runFrames(); runFrames();
+  expect(scroll).toBe(cancelled);
+  expect(ghost(host)).toBeNull();
+  fire(title, point("pointerup", 430, 680));
+});
+
+test("a page at its end asks for no more frames at the edge", () => {
+  pageWindow = { top: 100, bottom: 700 };
+  const host = mount();
+  const page = host.querySelector<HTMLElement>(".kb-page")!;
+  let scroll = 1000;
+  Object.defineProperty(page, "scrollTop", { configurable: true, get: () => scroll, set: (value: number) => { scroll = Math.min(1000, value); } });
+  (page as unknown as { scrollBy: (x: number, y: number) => void }).scrollBy = (_x, y) => { scroll = Math.min(1000, scroll + y); };
+  const title = cardOf(host).querySelector<HTMLElement>("[data-rename]")!;
+  nudge(title, [400, 300], [430, 330]);
+  fire(title, point("pointermove", 430, 690));
+  runFrames();
+  runFrames();
+  expect(scroll).toBe(1000);
+  expect(frames.length).toBe(0);
+  document.dispatchEvent(new dom.PointerEvent("pointercancel", { pointerId: 1, bubbles: true }) as unknown as Event);
 });

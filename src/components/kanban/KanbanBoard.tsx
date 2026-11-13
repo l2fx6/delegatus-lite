@@ -54,7 +54,7 @@ import { isProvisionalTaskId } from "@/components/tasks/useTaskCreateDraft";
 import { drawnTasks, useTaskMutations, type FieldEditOutcome, type StatusMoveOutcome, type TaskMutationPorts } from "./useTaskMutations";
 import { assignmentRefFor, browserAssignmentPorts, dismissUnstartedLaunch, dismissUnstartedLaunches, optimisticAssignment, predictDismissedLaunches, predictLink, predictUnlink, type AssignmentPorts } from "./kanbanAssignments";
 import { SeatActionWires } from "./SeatActionWires";
-import { allCards, cardAnchors, cardOnScreen, conversationOwners, cssEscape, kanbanFocusIndex, readerArrived, readerShown } from "./kanbanFocus";
+import { allCards, cardAnchors, cardOnScreen, conversationOwners, cssEscape, headBottom, kanbanFocusIndex, pageRect, readerArrived, readerShown } from "./kanbanFocus";
 import { closeReader, followPaths, openReader, ReaderMemory, type OpenReader } from "./readerMemory";
 import { ReaderPlacement, ReaderPortals, ReaderSlot, StopHostConfirm, type ReaderOwner, type ReaderStop, type ReaderView } from "./KanbanReaders";
 import { kanbanCardsOpenByDefault } from "./cardOpenDefault";
@@ -1939,8 +1939,10 @@ export function KanbanBoard(props: KanbanBoardProps) {
         const body = column.querySelector<HTMLElement>(".col-body");
         if (!body) return;
         const box = body.getBoundingClientRect();
-        const top = Math.max(box.top, rootRect.top, 0);
-        const bottom = Math.min(box.bottom, rootRect.bottom, window.innerHeight);
+        /* The page is the one scroller: a column's body spans its whole height, so the page's window and the head stuck to its top are the visible region. */
+        const page = pageRect(body);
+        const top = Math.max(box.top, headBottom(column), page?.top ?? rootRect.top, rootRect.top, 0);
+        const bottom = Math.min(box.bottom, page?.bottom ?? rootRect.bottom, rootRect.bottom, window.innerHeight);
         const left = Math.max(box.left, rootRect.left, 0);
         const right = Math.min(box.right, rootRect.right, window.innerWidth);
         if (bottom <= top || right <= left) return;
@@ -2657,7 +2659,7 @@ export function KanbanBoard(props: KanbanBoardProps) {
                   key={status}
                   type="button"
                   aria-label={t("kanban.scrollTo", { column: columnLabel(t, status) })}
-                  onClick={() => rootRef.current?.querySelector(`.column[data-status="${status}"]`)?.scrollIntoView({ inline: "start", block: "nearest", behavior: prefersReducedMotion() ? "auto" : "smooth" })}
+                  onClick={() => scrollToColumn(rootRef.current, status)}
                 >
                   {columnLabel(t, status)}
                   <span className="n num">{model.board[status].cards.length}</span>
@@ -3034,9 +3036,23 @@ class CardFlights extends Component<{ placements: ReadonlyMap<string, BoardColum
   }
 }
 
+/** Brings a column to the page's left edge by scrolling the page sideways only: the page also scrolls vertically, and `scrollIntoView` on a column taller than the window may move that too. */
+function scrollToColumn(root: HTMLElement | null, status: string): void {
+  const column = root?.querySelector<HTMLElement>(`.column[data-status="${status}"]`);
+  const page = column?.closest<HTMLElement>(".kb-page");
+  if (!column || !page) return;
+  const edge = parseFloat(window.getComputedStyle(page).scrollPaddingLeft) || 0;
+  page.scrollTo({ left: page.scrollLeft + column.getBoundingClientRect().left - page.getBoundingClientRect().left - edge, behavior: prefersReducedMotion() ? "auto" : "smooth" });
+}
+
 function fly(element: HTMLElement, from: DOMRect, root: HTMLElement): void {
   const destination = element.getBoundingClientRect();
-  const body = element.closest(".col-body")?.getBoundingClientRect();
+  /* The page is the one scroller, so what a flight may land in is the page's window below the column's head. */
+  const column = element.closest(".column");
+  const pageBox = pageRect(element);
+  const body = pageBox
+    ? { top: Math.max(pageBox.top, column ? headBottom(column) : pageBox.top), bottom: Math.min(pageBox.bottom, window.innerHeight) }
+    : element.closest(".col-body")?.getBoundingClientRect();
   let target = { left: destination.left, top: destination.top, width: destination.width, height: destination.height, offscreen: false };
   if (!destination.width) target = { left: from.left, top: from.top, width: from.width, height: 40, offscreen: true };
   else if (body && destination.top > body.bottom - 20) target = { left: destination.left, top: body.bottom - 40, width: destination.width, height: 40, offscreen: true };

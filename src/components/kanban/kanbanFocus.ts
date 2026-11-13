@@ -92,9 +92,19 @@ export function kanbanFocusIndex(model: KanbanModel, anchors: ReadonlyMap<string
   };
 }
 
-function visibleBox(element: Element, clips: readonly Element[]): { width: number; height: number } {
+/** The board page's window: the one scroller of the columns. Null where the element is outside a page (a bare column in a test). */
+export function pageRect(from: Element): DOMRect | null {
+  return from.closest(".kb-page")?.getBoundingClientRect() ?? null;
+}
+
+/** The bottom edge of a column's head. The head sticks to the page's top while a long column scrolls, and a card above that edge is under it. */
+export function headBottom(column: Element): number {
+  return column.querySelector(":scope > .col-head")?.getBoundingClientRect().bottom ?? Number.NEGATIVE_INFINITY;
+}
+
+function visibleBox(element: Element, clips: readonly Element[], below = Number.NEGATIVE_INFINITY): { width: number; height: number } {
   const rect = element.getBoundingClientRect();
-  let top = Math.max(rect.top, 0);
+  let top = Math.max(rect.top, below, 0);
   let bottom = Math.min(rect.bottom, window.innerHeight);
   let left = Math.max(rect.left, 0);
   let right = Math.min(rect.right, window.innerWidth);
@@ -111,16 +121,18 @@ function visibleBox(element: Element, clips: readonly Element[]): { width: numbe
 function onScreen(element: Element, root: Element): boolean {
   /* The agent window's reader has the window for its box. */
   const clips: Element[] = element.closest("[data-agent-window]") ? [] : [root];
+  let below = Number.NEGATIVE_INFINITY;
   if (clips.length) {
     const body = element.closest(".col-body");
     if (!body) return false;
     const column = body.closest(".column");
     if (column && window.getComputedStyle(column).display === "none") return false;
     clips.push(body);
+    if (column) below = headBottom(column);
     const page = root.querySelector(".kb-page");
     if (page) clips.push(page);
   }
-  const box = visibleBox(element, clips);
+  const box = visibleBox(element, clips, below);
   return box.width > 0 && box.height >= ARRIVAL_MIN_VISIBLE_PX;
 }
 

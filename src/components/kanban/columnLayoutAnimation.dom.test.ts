@@ -24,11 +24,13 @@ afterEach(async () => {
 function mount(reduce = false) {
   const root = document.createElement("div");
   root.className = "kb";
-  root.innerHTML = '<div class="board"><section class="column" data-status="done" data-wide="0"><div class="col-head">Done</div><div class="col-body"><article class="card" data-id="task:sample"><button id="sample">A title that wraps</button></article></div></section></div>';
+  /* The board's page is its one scroller: the columns have none of their own. */
+  root.innerHTML = '<div class="kb-page"><div class="board"><section class="column" data-status="done" data-wide="0"><div class="col-head">Done</div><div class="col-body"><article class="card" data-id="task:sample"><button id="sample">A title that wraps</button></article></div></section></div></div>';
   document.body.append(root);
   const column = root.querySelector<HTMLElement>(".column")!;
   const card = root.querySelector<HTMLElement>(".card")!;
   const body = root.querySelector<HTMLElement>(".col-body")!;
+  const page = root.querySelector<HTMLElement>(".kb-page")!;
   const calls: { node: HTMLElement; frames: Keyframe[]; timing: KeyframeAnimationOptions; cancelled: boolean }[] = [];
   Object.defineProperty(dom, "matchMedia", { configurable: true, value: () => ({ matches: reduce, addEventListener() {}, removeEventListener() {} }) });
   Object.defineProperty(dom.HTMLElement.prototype, "animate", { configurable: true, value(this: HTMLElement, frames: Keyframe[], timing: KeyframeAnimationOptions) {
@@ -40,10 +42,11 @@ function mount(reduce = false) {
   const width = () => parseFloat(column.style.width) || (column.dataset.wide === "0" ? 220 : 420);
   column.getBoundingClientRect = () => rect(column.dataset.wide === "0" ? 800 : 600, 100, width(), 600);
   card.getBoundingClientRect = () => rect(column.dataset.wide === "0" ? 812 : 612, 160, width() - 24, width() < 300 ? 180 : 120);
-  body.getBoundingClientRect = () => rect(600, 150, 420, 550);
+  body.getBoundingClientRect = () => rect(600, 100, 420, 600);
+  page.getBoundingClientRect = () => rect(600, 150, 420, 550);
   const layout = installColumnLayoutAnimation(root);
   disposers.push(layout.dispose);
-  return { root, column, card, body, calls, layout };
+  return { root, column, card, body, page, calls, layout };
 }
 
 const mutations = () => new Promise<void>((resolve) => dom.setTimeout(resolve, 25));
@@ -125,13 +128,13 @@ test("paused inverse effects paint before play without backdating their clock", 
 });
 
 test("width changes FLIP real columns and cards, preserve scroll, then release promotion", async () => {
-  const { root, column, card, body, calls, layout } = mount();
-  body.scrollTop = 75;
+  const { root, column, card, page, calls, layout } = mount();
+  page.scrollTop = 75;
   layout.prepare();
   column.dataset.wide = "1";
-  body.scrollTop = 95;
+  page.scrollTop = 95;
   await mutations();
-  expect(body.scrollTop).toBe(95);
+  expect(page.scrollTop).toBe(95);
   // Reflow happens once; inverse transforms hold the original painted boxes.
   expect(column.style.width).toBe("");
   expect(card.getBoundingClientRect().height).toBe(120);
@@ -157,13 +160,13 @@ test("width changes FLIP real columns and cards, preserve scroll, then release p
 });
 
 test("keyboard navigation keeps a reader reveal before its scroll event arrives", async () => {
-  const { root, column, body, calls } = mount();
-  body.scrollTop = 75;
+  const { root, column, page, calls } = mount();
+  page.scrollTop = 75;
   document.dispatchEvent(new dom.KeyboardEvent("keydown", { altKey: true, code: "KeyJ" }) as unknown as KeyboardEvent);
   column.dataset.wide = "1";
-  body.scrollTop = 125;
+  page.scrollTop = 125;
   await mutations();
-  expect(body.scrollTop).toBe(125);
+  expect(page.scrollTop).toBe(125);
   expect(calls).toHaveLength(0);
   expect(column.style.width).toBe("");
   expect(root.hasAttribute("data-column-layout")).toBe(false);
@@ -212,22 +215,19 @@ test("an unrelated render does not animate; interrupted motion cleans up immedia
   expect(calls.every((call) => call.cancelled)).toBe(true);
 });
 
-test("actual column and ancestor scroll interrupts motion; restored scroll does not", async () => {
-  for (const container of ["body", "outside", "page"]) {
-    const { root, column, body, calls, layout } = mount();
-    const page = document.createElement("div");
-    page.className = "kb-page";
-    page.append(root.querySelector(".board")!);
-    root.append(page);
-    body.scrollTop = 75;
+test("actual page and ancestor scroll interrupts motion; restored scroll does not", async () => {
+  /* The page is the board's one scroller: a column body holds no scroll position, so only the page and what holds the page can interrupt. */
+  for (const container of ["outside", "page"]) {
+    const { root, column, page, calls, layout } = mount();
+    page.scrollTop = 75;
     layout.prepare();
     column.dataset.wide = "1";
-    body.scrollTop = 95;
+    page.scrollTop = 95;
     await mutations();
     // Browsers deliver the helper's own restoration as a later scroll event.
-    body.dispatchEvent(new dom.Event("scroll") as unknown as Event);
+    page.dispatchEvent(new dom.Event("scroll") as unknown as Event);
     expect(root.dataset.columnLayout).toBe("running");
-    const scroller = container === "outside" ? document.body : container === "page" ? page : body;
+    const scroller = container === "outside" ? document.body : page;
     scroller.scrollTop += 80;
     scroller.dispatchEvent(new dom.Event("scroll") as unknown as Event);
     expect(root.querySelector(".kb-layout-copy") === null).toBe(true);
@@ -238,32 +238,32 @@ test("actual column and ancestor scroll interrupts motion; restored scroll does 
 });
 
 test("a scrolled column keeps the first card of its window where it stood", async () => {
-  const { root, column, card, body, calls, layout } = mount();
+  const { root, column, card, page, calls, layout } = mount();
   const rect = (x: number, y: number, width: number, height: number) => ({ x, y, left: x, top: y, right: x + width, bottom: y + height, width, height, toJSON() {} }) as DOMRect;
   // The cards above the window are 60 px shorter in all at the wide width.
   card.getBoundingClientRect = () => column.dataset.wide === "0" ? rect(812, 160, 196, 180) : rect(612, 100, 396, 120);
-  body.scrollTop = 300;
+  page.scrollTop = 300;
   layout.prepare();
   column.dataset.wide = "1";
   await mutations();
-  expect(body.scrollTop).toBe(240);
+  expect(page.scrollTop).toBe(240);
   // The helper's own write arrives as a scroll event and leaves the motion alone.
-  body.dispatchEvent(new dom.Event("scroll") as unknown as Event);
+  page.dispatchEvent(new dom.Event("scroll") as unknown as Event);
   expect(root.dataset.columnLayout).toBe("running");
   expect(calls.some((call) => call.node === column)).toBe(true);
 });
 
 test("a column at its top, and one scrolled since its source was read, keep their scroll position", async () => {
   for (const scrolled of [0, 300]) {
-    const { column, card, body, layout } = mount();
+    const { column, card, page, layout } = mount();
     const rect = (x: number, y: number, width: number, height: number) => ({ x, y, left: x, top: y, right: x + width, bottom: y + height, width, height, toJSON() {} }) as DOMRect;
     card.getBoundingClientRect = () => column.dataset.wide === "0" ? rect(812, 160, 196, 180) : rect(612, 100, 396, 120);
-    body.scrollTop = scrolled;
+    page.scrollTop = scrolled;
     layout.prepare();
     column.dataset.wide = "1";
-    if (scrolled) body.scrollTop = 420;
+    if (scrolled) page.scrollTop = 420;
     await mutations();
-    expect(body.scrollTop).toBe(scrolled ? 420 : 0);
+    expect(page.scrollTop).toBe(scrolled ? 420 : 0);
     layout.dispose();
   }
 });
@@ -384,16 +384,16 @@ test("a neighbour whose width stays fixed slides as one wrapper without text eff
 
 
 test("programmatic scrolling retains its position before the event and then interrupts motion", async () => {
-  const { root, column, body, layout } = mount();
-  body.scrollTop = 75;
+  const { root, column, page, layout } = mount();
+  page.scrollTop = 75;
   layout.prepare();
   column.dataset.wide = "1";
   await mutations();
-  body.scrollTop = 125;
+  page.scrollTop = 125;
   // No scroll event yet: a caller may run earlier in the same RAF batch.
   await new Promise((resolve) => dom.setTimeout(resolve, 140));
-  expect(body.scrollTop).toBe(125);
-  body.dispatchEvent(new dom.Event("scroll") as unknown as Event);
+  expect(page.scrollTop).toBe(125);
+  page.dispatchEvent(new dom.Event("scroll") as unknown as Event);
   expect(root.hasAttribute("data-column-layout")).toBe(false);
   expect(column.style.width).toBe("");
 });

@@ -162,6 +162,8 @@ function countCardMeasures() {
   const measured: string[] = [];
   proto.getBoundingClientRect = function (this: HTMLElement) {
     if (this.classList?.contains("card")) measured.push(this.dataset.id ?? "");
+    /* A column's head sticks to the top of the page, the board's one scroller, and takes no room in this scripted window. */
+    if (this.classList?.contains("col-head")) return { x: 0, y: 10, left: 10, top: 10, right: 110, bottom: 10, width: 100, height: 0, toJSON: () => ({}) };
     return { x: 0, y: 0, left: 10, top: 10, right: 110, bottom: 60, width: 100, height: 50, toJSON: () => ({}) };
   };
   return { measured, restore: () => { proto.getBoundingClientRect = original; } };

@@ -578,7 +578,7 @@ describe("route geometry across the board's layouts", () => {
   /* A desktop board: the seat, the columns (each with its scroller from 46 px under its top), the cards, and the row of column links. */
   /* A seat folded on top: its head's avatar, title and the controls at its right, and the state the title shows. */
   type Strip = { avatar: R; title: R; controls: R[]; state?: "working" | "needs" };
-  function layout(spec: { seat: R; placement: "top" | "side"; columns: Record<string, R>; cards: Record<string, [status: string, box: R]>; links?: R[]; strip?: Strip }) {
+  function layout(spec: { seat: R; placement: "top" | "side"; columns: Record<string, R>; heads?: Record<string, R>; cards: Record<string, [status: string, box: R]>; links?: R[]; strip?: Strip }) {
     const root = document.createElement("div");
     root.className = "kb";
     const links = (spec.links ?? []).map((_, index) => `<button data-link="${index}"></button>`).join("");
@@ -586,7 +586,7 @@ describe("route geometry across the board's layouts", () => {
       spec.strip.controls.map((_, index) => `<button data-control="${index}"></button>`).join("")}</header></div>` : "";
     root.innerHTML = `<section data-kanban-seat="atlas" data-placement="${spec.placement}" data-collapsed="${spec.strip ? 1 : 0}">${head}</section>
       ${links ? `<div class="tabs-nav jump">${links}</div>` : ""}
-      ${Object.keys(spec.columns).map((status) => `<section class="column" data-status="${status}"><div class="col-body">${
+      ${Object.keys(spec.columns).map((status) => `<section class="column" data-status="${status}">${spec.heads?.[status] ? `<div class="col-head"></div>` : ""}<div class="col-body">${
         Object.entries(spec.cards).filter(([, [at]]) => at === status).map(([id]) => `<article class="card" data-id="task:${id}"></article>`).join("")
       }</div></section>`).join("")}`;
     document.body.append(root);
@@ -602,6 +602,7 @@ describe("route geometry across the board's layouts", () => {
       place(root.querySelector(`.column[data-status="${status}"]`), at);
       place(root.querySelector(`.column[data-status="${status}"] .col-body`), [at[0], at[1] + 46, at[2], at[3]]);
     }
+    for (const [status, at] of Object.entries(spec.heads ?? {})) place(root.querySelector(`.column[data-status="${status}"] .col-head`), at);
     for (const [id, [, at]] of Object.entries(spec.cards)) place(root.querySelector(`[data-id="task:${id}"]`), at);
     const layer = createOrchestratorWires({ root, phone: false });
     layers.push(layer);
@@ -609,7 +610,7 @@ describe("route geometry across the board's layouts", () => {
     const wire = (id: string) => root.querySelector(`g[data-wire="${id}"] path.oa-wire`)?.getAttribute("d") ?? null;
     const stub = () => root.querySelector("path.oa-wire[data-stub]")?.getAttribute("d") ?? null;
     const seatPorts = () => [...root.querySelectorAll(".oa-port[data-seat]")].map((port) => `M${port.getAttribute("cx")},${port.getAttribute("cy")}`);
-    return { act, wire, stub, seatPorts, spec };
+    return { act, wire, stub, seatPorts, spec, root };
   }
 
   /* The path's corners as a polyline: every M/H/V end and every Q end point. */
@@ -765,6 +766,29 @@ describe("route geometry across the board's layouts", () => {
     columns: { inbox: [430, 100, 710, 884] as R, assigned: [722, 100, 1202, 884] as R },
     links: [[430, 60, 496, 88], [498, 60, 595, 88], [597, 60, 673, 88], [675, 60, 740, 88]] as R[],
   };
+
+  test("a page scrolled under a side seat: the wire meets the column at its sticky head, not at its top far above the window", () => {
+    /* The column spans the whole page (its top 888 px above the window) and its head sticks at the window's top, level with the seat's. */
+    const spec = { seat: [34, 48, 414, 900] as R, placement: "side" as const, columns: { assigned: [722, -840, 1202, 9000] as R }, heads: { assigned: [722, 48, 1202, 80] as R } };
+    for (const [name, card, stubbed] of [["a card in view", [735, 300, 1189, 560] as R, false], ["a card above the head", [735, -400, 1189, -140] as R, true]] as const) {
+      document.body.innerHTML = "";
+      const { act, wire, stub, root } = layout({ ...spec, cards: { a: ["assigned", card] } });
+      /* The board page is the one scroller: it clips at its top edge, level with the seat's. */
+      const page = document.createElement("div");
+      page.style.setProperty("overflow-y", "auto");
+      page.getBoundingClientRect = () => box([0, 48, 1920, 1080]);
+      root.before(page);
+      page.append(root);
+      act("a");
+      const d = (stubbed ? stub() : wire("a"))!;
+      expect(d, name).toBeTruthy();
+      /* Out of the seat's side, one bus, one drop: two bends, all of it inside the window. */
+      expect(bends(d), name).toBe(2);
+      expect(d.startsWith("M414,"), name).toBe(true);
+      for (const point of points(d)) expect(point.y, name).toBeGreaterThanOrEqual(0);
+      expect(length(d), name).toBeLessThan(900);
+    }
+  });
 
   test("seat at the side, card in the column beside it: a straight wire", () => {
     const { act, wire, spec } = layout({ ...SIDE, placement: "side", cards: { a: ["inbox", [443, 153, 697, 442]] } });

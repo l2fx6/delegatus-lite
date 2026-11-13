@@ -38,13 +38,32 @@ import type { BoardColumnKey } from "@/fork/board/boardColumns";
  *     would restyle the board or a column's subtree per column crossed: the
  *     column under the card carries `data-drop`, only a strip opening carries
  *     `drop-open`, and the pause of the live animations
- *     (`data-card-drag`) waits one frame after the ghost.
+ *     (`data-card-drag`) waits one frame after the ghost;
+ *   - the board has one scroller, the page, so a card held near its top or
+ *     bottom edge scrolls it: `scrollBy` in the frame that already runs for the
+ *     pointer, the existing scroll listener marks the rectangles stale, and the
+ *     frame reschedules itself for as long as the pointer stays in the zone.
  */
 
 export const DRAG_START_PX = 8;
 /** How long a column opening or closing keeps moving its neighbours: the board's
     grid transition (`--motion-base`, 200 ms) and a frame to spare. */
 const SETTLE_MS = 250;
+/** The zone at the page's top and bottom edge that scrolls it under a held card, and the most it moves in one frame. */
+export const EDGE_ZONE_PX = 48;
+export const EDGE_MAX_STEP_PX = 18;
+
+/** How far the page scrolls this frame for a pointer at `pointerY` over a page showing `top` to `bottom`:
+    negative near the top, positive near the bottom, zero outside both zones, growing with the depth into a zone. */
+export function edgeScrollStep(pointerY: number, top: number, bottom: number): number {
+  const zone = Math.min(EDGE_ZONE_PX, Math.max(0, (bottom - top) / 2));
+  if (zone <= 0) return 0;
+  const intoTop = top + zone - pointerY;
+  if (intoTop > 0) return -Math.ceil(Math.min(1, intoTop / zone) * EDGE_MAX_STEP_PX);
+  const intoBottom = pointerY - (bottom - zone);
+  if (intoBottom > 0) return Math.ceil(Math.min(1, intoBottom / zone) * EDGE_MAX_STEP_PX);
+  return 0;
+}
 
 /** What a press on these may never start a drag from: text being edited, and the
     panes that exist to be read and selected. */
@@ -94,6 +113,11 @@ export function startCardGesture(options: CardDragOptions): void {
   let measuredAt = 0;
   let released = false;
   let armFrame: number | null = null;
+  /* The board's one scroller; the card is outside it only in a test that mounts a bare column. */
+  const page = element.closest<HTMLElement>(".kb-page");
+  /* The page's visible top and bottom, read with the columns' rectangles: the page's own box does not move when it scrolls. */
+  let pageTop = 0;
+  let pageBottom = 0;
 
   /* A press is a click in waiting, and a hand that moves is not a text selection. */
   const noSelect = (event: Event) => { event.preventDefault(); };
@@ -105,6 +129,11 @@ export function startCardGesture(options: CardDragOptions): void {
   const measure = () => {
     stale = false;
     measuredAt = performance.now();
+    if (page) {
+      const box = page.getBoundingClientRect();
+      pageTop = box.top;
+      pageBottom = Math.min(box.bottom, window.innerHeight);
+    }
     /* A derived column (Ready To Merge) takes no drop: it is not a target. */
     columns = [...root.querySelectorAll<HTMLElement>(".column[data-status]:not([data-no-drop])")].map((column) => {
       const rect = column.getBoundingClientRect();
@@ -113,9 +142,22 @@ export function startCardGesture(options: CardDragOptions): void {
   };
   const invalidate = () => { stale = true; schedule(); };
 
+  /* Scrolls the page when the pointer rests in its top or bottom zone. Returns whether it moved, so the frame runs again. */
+  const edgeScroll = (): boolean => {
+    if (!page) return false;
+    const step = edgeScrollStep(pointerY, pageTop, pageBottom);
+    if (step === 0) return false;
+    const before = page.scrollTop;
+    page.scrollBy(0, step);
+    return page.scrollTop !== before;
+  };
+
   const apply = () => {
     frame = null;
     if (!ghost) return;
+    /* The page scrolls first: the scroll marks the rectangles stale and the same frame reads them again. */
+    const scrolling = edgeScroll();
+    if (scrolling) stale = true;
     /* The rectangles read before a strip finished opening are not the ones it ends with. */
     if (stale || measuredAt < settleUntil) measure();
     ghost.style.transform = `translate3d(${origin.left + pointerX - startX}px, ${origin.top + pointerY - startY}px, 0) rotate(1.5deg)`;
@@ -133,6 +175,7 @@ export function startCardGesture(options: CardDragOptions): void {
       /* A strip that opens or closes moves the columns beside it, so the rectangles read at the start are stale. */
       if (restyled) settleUntil = performance.now() + SETTLE_MS;
     }
+    if (scrolling) schedule();
   };
   const clearDrop = (column: HTMLElement | undefined) => {
     column?.removeAttribute("data-drop");
@@ -219,6 +262,8 @@ export function startCardGesture(options: CardDragOptions): void {
     element.classList.remove("dragging");
     root.removeAttribute("data-card-drag");
     ghost?.remove();
+    /* A frame already queued finds no card and does nothing, whether or not the platform cancelled it. */
+    ghost = null;
     hint?.remove();
     clearDrop(over?.element);
     options.onActive(false);

@@ -230,7 +230,12 @@
 /* The Overview's `+ Agent`, after its tools. */
 .kb .bar .bar-create { display: flex; align-items: center; gap: 8px; }
 
+/* The page scrolls both ways (docs/design/board-single-scroll-brief.md), so the row of columns has no scroller of its own and the heads can stick to the page. Where the columns can be
+   wider than the page (the scroll mode, a conversation or an agent widening a column), `min-content` keeps the wrapper, and with it the jump strip's sticky box and the board, as wide as the
+   columns' minimum widths; `max-content` would let unwrapped card text widen the page. The plain grid fits its page, to within the few pixels a classic scrollbar takes from the width
+   it was measured at, and those are clipped by the board as before rather than scrolled. */
 .kb .scroll-wrap { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.kb .scroll-wrap:has(> .board:is(.scroll, .reading)) { min-width: min-content; }
 .kb .scroll-wrap .board { flex: 1 1 auto; min-height: 0; }
 .kb .board-loading { flex: 1 1 auto; display: flex; align-items: center; justify-content: center; color: var(--color-muted); font-size: var(--text-ui); }
 
@@ -243,13 +248,20 @@
   grid-template-columns: var(--c-inbox) var(--c-assigned) var(--c-ready) var(--c-done);
   grid-template-areas: "inbox assigned ready done";
 }
+/* The snap is the page's (below): the row has no scroller of its own. */
+.kb .board.scroll { display: flex; gap: 12px; padding: var(--kb-stack) var(--kb-edge) 16px; }
 /* The snap keeps the board's own edge: without the scroll padding a column
    snaps flush to the scroller and the edge padding scrolls away. */
-.kb .board.scroll { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; scroll-padding-inline: var(--kb-edge); gap: 12px; padding: var(--kb-stack) var(--kb-edge) 16px; }
+.kb[data-mode="scroll"] .kb-page { scroll-snap-type: x mandatory; scroll-padding-inline: var(--kb-edge); }
 .kb .board.scroll .column { flex: 0 0 auto; width: var(--kb-column-width, 280px); scroll-snap-align: start; }
 .kb .board.scroll .column[data-status="assigned"] { --kb-column-width: 480px; }
 /* Tabs (640–767 px): one column at a time under a segmented strip. */
-.kb .board.tabs { display: flex; flex-direction: column; padding: 0 12px 12px; overflow: hidden; }
+.kb .board.tabs { display: flex; flex-direction: column; padding: 0 12px 12px; overflow: clip; }
+/* One column shows, so no row of columns can be wider than the page: it scrolls up and down here and never sideways. `overflow: auto` on both axes made the page scroll sideways, with a bar, by what a tab
+   button's label reaches past the strip (a long uk label, a narrow board). The strip clips that itself, which keeps it out of the page's scrollable width (a hidden axis still counts it), and the
+   page's x axis is closed as well; `clip` there computes to hidden beside `overflow-y: auto`, so the heads still stick. */
+.kb[data-mode="tabs"] .kb-page { overflow-x: clip; }
+.kb[data-mode="tabs"] .scroll-wrap > .tabs-nav { overflow-x: clip; }
 .kb .board.tabs .column { display: none; }
 .kb .board.tabs .column.active { display: flex; flex: 1 1 auto; min-height: 0; }
 
@@ -273,20 +285,18 @@
    Assigned the shelf's fill, and the swap animates. */
 /* The layout helper owns the visible width transition. Reflowing tracks on
    every frame repeatedly wraps every card on the board. */
-.kb .board:not(.scroll):not(.tabs) { contain: strict; transition: none; }
-/* Tabs show one column and animate no width. Scroll anchoring stays on there:
-   it holds a draft opened under a launched agent in the window at 1000 px. */
-.kb .board:not(.tabs) { overflow-anchor: none; }
-/* A column keeps the browser's scroll anchoring: a card above the window that
-   grows on a data refresh, or a card arriving above it, would otherwise push
-   what the operator is reading. Only a width change takes it away, because
-   there the layout helper holds the first card in the window itself. */
-.kb[data-column-layout-active] .board:not(.tabs) .col-body { overflow-anchor: none; }
-/* Under the agent window the columns keep their scroll: a card that grows or
+.kb .board:not(.scroll):not(.tabs) { contain: layout paint style; transition: none; }
+/* The page is the one scroller and the browser anchors it to the first column in view, so a card above the window that
+   grows on a data refresh, or a card arriving above it, would push the columns beside that one. Only the column under
+   the pointer keeps its anchoring: the rule below takes it from every other column while a pointer is on the board.
+   A width change takes it from the page, because there the layout helper holds the first card in the window itself. */
+.kb .board:hover > .column:not(:hover) { overflow-anchor: none; }
+.kb[data-column-layout-active] .kb-page { overflow-anchor: none; }
+/* Under the agent window the page keeps its scroll: a card that grows or
    leaves there (a launch's draft) moves nothing the operator comes back to.
    The board says so with an attribute: `.kb:has(> .agent-window-layer)` made
    every node added under the board (the dragged card's ghost) restyle all of it. */
-.kb[data-agent-window-open] .col-body { overflow-anchor: none; }
+.kb[data-agent-window-open] .kb-page { overflow-anchor: none; }
 /* Promotion exists only while these real surfaces are moving. */
 .kb[data-column-layout-active] .column { transition: none; }
 .kb [data-layout-animating="card"], .kb [data-layout-animating="frame"] { transform-origin: top left; will-change: transform; }
@@ -339,6 +349,12 @@
    edge reaches it. The buttons' focus rings fit inside the 12 px padding. */
 .kb .col-head:is([data-layout-animating], [data-column-text-held]) { overflow: clip; }
 .kb .col-head > * { flex-shrink: 0; }
+/* The head sticks to the page, not to a column panel: the page is the one scroller, so a long column's head stays on screen.
+   It paints the column's own fill so the cards that scroll under it do not show through. Under the strip that returns the
+   page to the seat it sticks 32 px lower. */
+.kb .col-head { background: var(--surface-well); border-radius: var(--radius-surface) var(--radius-surface) 0 0; }
+.kb .column[data-status="assigned"]:not(.shelf) > .col-head, .kb .column.wide > .col-head { background: var(--surface-canvas); }
+.kb .kb-page:has(> .seat-return) .col-head { top: 32px; }
 .kb .col-head h2 { margin: 0; font-size: var(--text-body); font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .kb .col-head .n { color: var(--color-muted); font-size: var(--text-ui); }
 .kb .col-head .live { display: inline-flex; align-items: center; gap: 5px; color: var(--color-success); font-size: var(--text-label); font-weight: 600; }
@@ -365,14 +381,17 @@
 .kb .col-head .spacer { flex: 1; }
 /* The bottom padding clears one receipt of two lines (56 px) and the stack's
    16 px foot, so a list scrolled to its end shows its last card above it. */
-.kb .col-body { contain: size layout style; flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 4px 12px 84px; display: flex; flex-direction: column; gap: 12px; scrollbar-width: thin; overscroll-behavior-y: contain; }
+.kb .col-body { contain: layout style; flex: 1 0 auto; overflow-x: clip; padding: 4px 12px 84px; display: flex; flex-direction: column; gap: 12px; }
 /* A card whose contents the browser skips (`content-visibility: auto`, below)
-   has no content to stop a flex item shrinking, and this column always
-   overflows, so each skipped card was squeezed to its padding: 26 px in place
-   of the height it had been drawn at. A card scrolled far enough above the
-   window collapsed there, the cards under the pointer leapt up by its height,
-   and at the end of a long column the scroll position fell back on its own. */
+   has no content to stop a flex item shrinking. When the column was its own
+   scroller it always overflowed, and each skipped card was squeezed to its
+   padding: 26 px in place of the height it had been drawn at, the cards under
+   the pointer leapt up by its height, and at the end of a long column the
+   scroll position fell back on its own. The column is as tall as its cards now
+   and nothing squeezes them; the rule stays so that no later height cap can. */
 .kb .col-body > .card { flex-shrink: 0; }
+/* A card brought into view (a jump to it, focus, a new task's composer) stops under the head that sticks to the page, not behind it. The head is 48 px: its 12 and 8 px of padding and a 28 px line. */
+.kb .col-body > :is(.card, [data-kanban-new-task]) { scroll-margin-top: 48px; }
 .kb .empty { border: 1px dashed var(--border-strong); border-radius: var(--radius-surface); padding: 20px 14px; text-align: center; color: var(--color-muted); font-size: var(--text-ui); }
 .kb .empty strong { display: block; color: var(--color-secondary); font-weight: 600; margin-bottom: 2px; }
 
@@ -391,6 +410,8 @@
 /* The jump tabs repeat the column heads, so they speak quietly: one light
    segmented row instead of four bordered buttons. */
 .kb .tabs-nav.jump { padding: var(--kb-stack) var(--kb-edge) 0; gap: 2px; }
+/* Held still while the page scrolls sideways, at the page's left. */
+.kb .tabs-nav.jump { position: sticky; left: 0; width: max-content; max-width: 100%; }
 .kb .tabs-nav.jump button { height: 28px; border-color: transparent; background: none; font-weight: 500; color: var(--color-muted); }
 .kb .tabs-nav.jump button:hover { background: var(--dc-hover, var(--surface-well)); color: var(--color-primary); }
 /* The tab strip sits above the tabbed board on the board's edge, one gap
@@ -995,15 +1016,15 @@
 /* The board's page, under the one bar (#1801). */
 .kb .kb-body { display: flex; flex: 1 1 auto; min-height: 0; min-width: 0; }
 .kb .kb-pane { position: relative; display: flex; flex-direction: column; flex: 1 1 auto; min-width: 0; min-height: 0; }
-.kb .kb-page { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; container-type: inline-size; }
-/* The frame is the page's own height, 440px at the least. It was sized in
+.kb .kb-page { position: relative; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: auto; display: flex; flex-direction: column; container-type: inline-size; }
+/* The frame is the page's own height, 440px at the least, and as tall as the longest column when that is more. It was sized in
    `cqh` against a size container, and every scroll frame of the page then
    re-resolved its style and laid the whole board out again (about 11 ms on a
    busy board). `container-type: size` also made the page's height independent
    of its content, which a percentage does not need: the page is a flexed item
    of a definite column, so 100% resolves against it. Width queries still
    resolve against the page (`inline-size`). */
-.kb .board-frame { flex: 0 0 auto; height: max(440px, 100%); min-height: 0; display: flex; flex-direction: column; outline: none; }
+.kb .board-frame { flex: 0 0 auto; min-height: max(440px, 100%); display: flex; flex-direction: column; outline: none; }
 /* The board's scrollers scroll on the compositor. At a device pixel ratio
    under 1.5 Chromium keeps a scroller whose background is not opaque on the
    main thread, to keep LCD text in it, and none of these has one of its own:
@@ -1011,7 +1032,7 @@
    re-layerize of the whole page, the board moved on half of its frames, and a
    catalog update landing mid-scroll stopped it outright. Promoting them does
    not change their layout, stacking or clipping. */
-.kb .kb-page, .kb .col-body, .kb .board.scroll, .kb .board.reading { will-change: scroll-position; }
+.kb .kb-page { will-change: scroll-position; }
 /* ── The agent window (AgentWindow.tsx, docs/design/agent-window.md) ────── */
 /* Its box is measured onto the board (agentWindowGeometry.ts): from 1100 px
    wide it covers the board below the header row with even 8 px margins, and
@@ -1107,8 +1128,10 @@
 }
 .kb .skip-board:focus { transform: none; }
 
+/* The page also scrolls sideways when the columns are wider than it, and the seat stays where the operator reads it: sticky at the
+   left its centred box has. */
 .kb .seat {
-  position: relative; z-index: 3; flex: 0 0 auto; width: calc(100% - 2 * var(--kb-edge)); max-width: 1040px; margin: var(--kb-stack) auto 0;
+  position: sticky; left: calc((100% - min(100% - 2 * var(--kb-edge), 1040px)) / 2); z-index: 3; flex: 0 0 auto; width: calc(100% - 2 * var(--kb-edge)); max-width: 1040px; margin: var(--kb-stack) auto 0;
   height: var(--seat-h, var(--seat-default-h));
   border-radius: var(--radius-surface); background: var(--surface-card); border: 1px solid var(--border-default); box-shadow: var(--shadow-1);
   display: flex; flex-direction: column;
@@ -1143,11 +1166,12 @@
 .kb .seat:not(.side) [data-orchestrator-conversation] > [data-composer-yields] { min-height: 72px; }
 .kb .seat:not(.side) [data-orchestrator-conversation] form { max-height: none; flex-shrink: 1; min-height: 0; }
 .kb .seat [data-orchestrator-conversation] :is([data-turn-status], [data-live-tail-pill]) { display: none; }
-/* Each panel keeps its scroll to itself: at its top or end the wheel, a
+/* The conversation keeps its scroll to itself: at its top or end the wheel, a
    trackpad or a key stops there and the page stays between the seat and the
    board. The vertical axis only, since the sideways chain carries the board's
-   columns and the browser's back swipe. The page scrolls from its own bar and
-   from the heads (docs/design/independent-panel-scroll.md). */
+   columns and the browser's back swipe. A column is no panel: it has no scroll
+   of its own, and the page scrolls it (docs/design/independent-panel-scroll.md,
+   docs/design/board-single-scroll-brief.md). */
 .kb .seat [data-orchestrator-conversation] [data-log-feed-scroller] { padding-top: 4px; padding-bottom: 0; overscroll-behavior-y: contain; }
 .kb .seat [data-orchestrator-conversation] [data-feed-state] { padding-bottom: 4px; }
 .kb .seat [data-orchestrator-conversation] [data-agent-control-strip] { padding-top: 2px; padding-bottom: 2px; }
@@ -1205,7 +1229,7 @@
 .kb .seat.folded:not(.side):not(:has(.seat-title .state:is(.needs, .failed), .seat-unread)) > [data-orchestrator-panel] { background: transparent; border-color: transparent; box-shadow: none; }
 :root[data-role-frame] .kb .seat.folded:not(.side):not(:has(.seat-title .state:is(.needs, .failed), .seat-unread))[data-role-host]::after,
 :root[data-role-frame] .kb .seat.folded:not(.side):not(:has(.seat-title .state:is(.needs, .failed), .seat-unread)) .role-mark { display: none; }
-.kb .seat.folded:not(.side):not(:has(.seat-title .state:is(.needs, .failed), .seat-unread)) { max-width: none; }
+.kb .seat.folded:not(.side):not(:has(.seat-title .state:is(.needs, .failed), .seat-unread)) { max-width: none; left: var(--kb-edge); }
 .kb .seat.folded:not(.side):not(:has(.seat-title .state:is(.needs, .failed), .seat-unread)) .seat-head { padding-left: 0; padding-right: 0; }
 .kb .seat.folded:not(.side):not(:has(.seat-title .state:is(.needs, .failed), .seat-unread)) .seat-head .icon-btn.seat-fold { border-color: transparent; background: none; }
 .kb .seat.folded:not(.side):not(:has(.seat-title .state:is(.needs, .failed), .seat-unread)) .seat-head .icon-btn.seat-fold:hover { background: var(--dc-hover, var(--surface-well)); color: var(--color-primary); }
@@ -1227,7 +1251,7 @@
    wheel, a trackpad or a finger over it scrolls the page; the lock between the
    seat and the columns is untouched. It takes no layout (height 0), and the
    board is 32 px shorter so the strip covers none of its rows at the page's end. */
-.kb .kb-page > .seat-return { position: sticky; top: 0; height: 0; z-index: 5; flex: 0 0 auto; }
+.kb .kb-page > .seat-return { position: sticky; top: 0; left: 0; height: 0; z-index: 5; flex: 0 0 auto; }
 .kb .kb-page > .seat-return > button {
   position: absolute; inset: 0 0 auto 0; height: 32px; display: flex; align-items: center; justify-content: center; gap: 8px;
   background: var(--color-accent-soft); color: var(--color-accent); border: 0; border-bottom: 1px solid color-mix(in srgb, var(--color-accent) 45%, transparent);
@@ -1242,7 +1266,7 @@
 /* The scroll padding above keeps a focused row clear of the strip, and it makes the browser treat the pinned
    button itself as sitting inside the padding and scroll the page to reveal it. Tab onto the strip moves nothing. */
 .kb .kb-page > .seat-return > button { scroll-margin-top: -32px; }
-.kb .kb-page:has(> .seat-return) > .board-frame { height: max(440px, 100% - 32px); }
+.kb .kb-page:has(> .seat-return) > .board-frame { min-height: max(440px, 100% - 32px); }
 .kb .seat-grip { position: absolute; left: 0; right: 0; bottom: -7px; height: 14px; z-index: 4; cursor: ns-resize; display: flex; align-items: center; justify-content: center; touch-action: none; }
 .kb .seat-grip::before { content: ""; width: 44px; height: 4px; border-radius: 2px; background: var(--border-strong); }
 .kb .seat-grip:hover::before, .kb .seat-grip:focus-visible::before { background: var(--color-accent); }
@@ -1250,6 +1274,7 @@
    columns, dragged wider or narrower on its right edge. */
 .kb .kb-body { position: relative; }
 .kb .seat.side {
+  position: relative; left: auto;
   width: var(--seat-w, 380px); max-width: none; height: auto; margin: 0; align-self: stretch; flex: 0 0 auto;
   border-radius: 0; border-width: 0 1px 0 0; box-shadow: none;
   transition: width var(--motion-base) var(--ease-standard);
@@ -1418,8 +1443,7 @@
 .kb .reader .rlatest:hover { background: var(--dc-hover, var(--surface-well)); }
 
 /* A shelf column holding an open conversation widens to reading width; the
-   board then scrolls sideways inside itself, never the page. */
-.kb .board.reading { overflow-x: auto; }
+   page then scrolls sideways (the board has no scroller of its own). */
 .kb .board.scroll .column.reading { --kb-column-width: 460px; }
 /* The other cards of a shelf widened for a reader or a draft keep the foot
    they have at the shelf's own width: when the column narrows back (a launch
@@ -1447,7 +1471,7 @@
 .kb .board:has(> .column.strip[data-status="ready"]:is(.open, :focus-within, .drop-open)) { --kb-open-ready: var(--kb-track-ready); }
 .kb .board:has(> .column.strip[data-status="done"]:is(.open, :focus-within, .drop-open)) { --kb-open-done: var(--kb-track-done); }
 .kb .board.scroll .column.strip:not(.open, :focus-within, .drop-open) { --kb-column-width: var(--strip-w); }
-.kb .column.strip:not(.open, :focus-within, .drop-open) { overflow: hidden; }
+.kb .column.strip:not(.open, :focus-within, .drop-open) { overflow: clip; }
 .kb .column.strip:not(.open, :focus-within, .drop-open) > .col-head { flex-direction: column; align-items: center; gap: 8px; padding: 12px 0 8px; }
 .kb .column.strip:not(.open, :focus-within, .drop-open) > .col-head > :not(h2, .n, [data-colmenu], [data-column-stopped], [data-column-no-reason]) { display: none; }
 /* The menu is not drawn on the strip, where the strip opening would move it

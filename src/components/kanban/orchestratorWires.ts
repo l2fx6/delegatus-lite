@@ -40,6 +40,8 @@ const MIN_VIEW = 38;
 const PORT_GAP = 8;
 /** The rounded corner of every bend. */
 const CORNER = 6;
+/** The bus runs this far above the column it serves. */
+const BUS_GAP = 9;
 /** How far a card's box reaches left of the column over the gutter: the hit stroke's half width past the trunk. */
 const GUTTER_REACH = 16;
 /** Half the hit stroke's width (`.oa-hit` in kanbanBoard.css). */
@@ -276,6 +278,17 @@ export function createOrchestratorWires(host: WiresHost): OrchestratorWires {
   /* Which boxes clip the columns, kept as `scrollable` is; and where they stand, read once a pass. */
   const clipping = new Map<Element, { node: Element; x: boolean; y: boolean }[]>();
   const passBounds = new Map<Element, Box>();
+  /* Where a column's head stands, read once a pass: the head sticks to the page's top, and a card above its bottom edge is under it. */
+  const passHeads = new Map<Element, { top: number; bottom: number }>();
+  function headOf(column: HTMLElement): { top: number; bottom: number } {
+    let found = passHeads.get(column);
+    if (!found) {
+      const head = column.querySelector(":scope > .col-head");
+      const box = head ? rect(head) : null;
+      passHeads.set(column, found = box ? { top: box.top, bottom: box.bottom } : { top: Number.NEGATIVE_INFINITY, bottom: Number.NEGATIVE_INFINITY });
+    }
+    return found;
+  }
   /** The part of the board that shows round `column`: the viewport cut by the boxes that clip it. */
   function boundsOf(column: HTMLElement): Box {
     const from = column.parentElement ?? column;
@@ -617,9 +630,12 @@ export function createOrchestratorWires(host: WiresHost): OrchestratorWires {
     /* A column that is not displayed (a narrow board's other tabs) has no box. */
     if (!card.width || !body) return { wire, hidden: "away", status };
     const view = rect(body);
-    const columnRect = phone ? view : rect(column);
     const bounds = boundsOf(column);
-    const top = Math.max(view.top, bounds.top);
+    /* A column spans the whole page, so on a scrolled page its box starts far above the window. Routes meet the column where it shows: at its head, which sticks to the page's top, and the bus above it runs inside the window, a corner and its gap under the window's edge. */
+    const whole = phone ? view : rect(column);
+    const columnRect = phone ? whole : boxOf(whole.left, Math.max(whole.top, headOf(column).top, bounds.top + CORNER + BUS_GAP), whole.right, whole.bottom);
+    /* The page is the one scroller, so a column's body spans the whole column and the visible part is the page's window (`bounds`) under the head that sticks to its top. */
+    const top = Math.max(view.top, bounds.top, phone ? Number.NEGATIVE_INFINITY : headOf(column).bottom);
     const bottom = Math.min(view.bottom, bounds.bottom);
     /* A port the board has scrolled sideways out of view: a wire to it would cross the seat or the sidebar. */
     if (card.left < bounds.left + PORT_CLEARANCE || card.left > bounds.right - 8) return { wire, hidden: "away", status };
@@ -679,7 +695,7 @@ export function createOrchestratorWires(host: WiresHost): OrchestratorWires {
     /* The last corner never runs past the port: on the phone the port is 3.5 px from the gutter. */
     const last = Math.max(1, Math.min(r, into - trunk));
     const turn = `V${y - last} Q${trunk},${y} ${trunk + last},${y} H${into}`;
-    const bus = column.top - 9;
+    const bus = column.top - BUS_GAP;
     if (side) {
       /* The column beside the seat: nothing stands between them. */
       if (column.left - seat.right <= 24 && y >= seat.top + r && y <= seat.bottom - r) return { d: `M${seat.right},${y} H${into}`, exit: { x: seat.right, y } };
@@ -767,13 +783,15 @@ export function createOrchestratorWires(host: WiresHost): OrchestratorWires {
     const tabs = [...root.querySelectorAll<HTMLElement>(phone ? "[data-phone-kanban-tab]" : ".tabs-nav button")].map(rect).filter((box) => box.width > 0);
     const blocks: Box[] = side || phone ? [] : [...tabs, ...(strip?.blocks ?? [])];
     passBounds.clear();
+    passHeads.clear();
     /* The board's visible part round every column a wire or a count runs into. */
     let reach: Box | null = null;
     /* Inside the layer every coordinate is the viewport's, whatever the board's root is placed by. The
        scrollers that hold the seat and the columns both carry everything; a page scrolled under a seat on
        top moves the whole wire. */
     const firstColumn = riding && seatElement ? root.querySelector(phone ? "[data-phone-kanban-column]" : "section.column[data-status]") : null;
-    const common = firstColumn ? scrollersOf(seatElement).filter((scroll) => scroll.source.contains(firstColumn)).reverse() : [];
+    /* The page scrolls the columns sideways while the seat holds its place (sticky), so only its vertical scroll carries the whole wire; the sideways one carries the column's end alone. */
+    const common = firstColumn ? scrollersOf(seatElement).filter((scroll) => scroll.source.contains(firstColumn) && (phone || scroll.axis === "block")).reverse() : [];
     const commonKeys = new Set(common.map((scroll) => rideKey([scroll])));
     /* Where the routes leave the seat: wires to one column leave at one point. */
     const exits = new Map<string, Point>();
