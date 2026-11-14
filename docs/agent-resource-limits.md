@@ -10,6 +10,13 @@ is the operator's view; the designs are
 
 ### Scoped caps
 
+Automatic defaults give mergers, visual critics and Builders in frontend,
+prototype or merge-resolve work 8 GiB. Other roles retain the live-agent-count
+formula. Selection uses the existing role, mode and domain parameters.
+These defaults are below every explicit setting in the precedence below,
+including a lower installation cap. They retain source `automatic` in the
+receipt. See the [measurement and rationale](audits/agent-workload-memory.md).
+
 The launch resolves the cap in this order: installation
 (`DELEGATUS_AGENT_MEMORY_MAX`, with `LLV_AGENT_MEMORY_MAX` as its alias),
 project `agentMemoryMaxBytes`, role config `agentMemoryMaxBytes`, then stage
@@ -66,7 +73,7 @@ installs run agents in separate transient scopes with `MemoryMax`, no swap and
 higher OOM score than the Viewer. No address-space limit is applied.
 
 A heavy command an agent runs through `scripts/gate-slot.sh` leaves the agent's
-ceiling: it runs in its own gate service with `MemoryMax=8G` (`LLV_GATE_MEM`),
+ceiling: it runs in its own gate service with `MemoryMax=14G` (`LLV_GATE_MEM`),
 including from inside an agent's signal domain, where it stays in the agent's
 namespaces. Without a reachable user manager a domain's gate runs under the
 agent's ceiling instead, and says so.

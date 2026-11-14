@@ -8,7 +8,7 @@ export function validAgentMemoryMax(value: unknown): value is number | null | un
 export function assertAgentMemoryMax(value: unknown): asserts value is number | null | undefined {
   if (!validAgentMemoryMax(value)) throw new Error("agentMemoryMaxBytes must be null or integer bytes from 1 GiB through 1 TiB");
 }
-export type AgentMemoryScopes = { project?: number | null; role?: number | null; stage?: number | null };
+export type AgentMemoryScopes = { automatic?: number | null; project?: number | null; role?: number | null; stage?: number | null };
 export type AgentMemoryCap = {
   limitBytes: number | null;
   requestedBytes: number | null;

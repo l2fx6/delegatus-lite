@@ -32,8 +32,10 @@ export function agentMemoryCeiling(totalBytes: number, liveAgents: number, env: 
   const reserveBytes = parseMemorySize(env.LLV_AGENT_MEMORY_RESERVE) ?? Math.max(4 * GIB, Math.ceil(totalBytes * .15 / GIB) * GIB);
   const budgetBytes = Math.max(GIB, totalBytes - reserveBytes);
   const lo = Math.min(4 * GIB, budgetBytes);
-  let requested = parseMemorySize(env.LLV_AGENT_MEMORY_MAX);
-  let source: AgentMemoryCap["source"] = requested === null ? "automatic" : "installation";
+  assertAgentMemoryMax(scopes?.automatic);
+  const installation = parseMemorySize(env.LLV_AGENT_MEMORY_MAX);
+  let requested = installation ?? scopes?.automatic ?? null;
+  let source: AgentMemoryCap["source"] = installation === null ? "automatic" : "installation";
   for (const name of ["project", "role", "stage"] as const) {
     const value = scopes?.[name];
     assertAgentMemoryMax(value);

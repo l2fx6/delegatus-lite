@@ -27,6 +27,25 @@ test("scoped caps resolve installation then project then role then stage and cla
   }
 });
 
+test("workload defaults stay automatic, respect every override and retain the shared-budget clamp", () => {
+  for (const [scopes, env, requestedBytes, source] of [
+    [{ automatic: 8 * GIB }, {}, 8 * GIB, "automatic"],
+    [{ automatic: 8 * GIB }, { LLV_AGENT_MEMORY_MAX: "3G" }, 3 * GIB, "installation"],
+    [{ automatic: 8 * GIB, project: 5 * GIB }, {}, 5 * GIB, "project"],
+    [{ automatic: 8 * GIB, project: 5 * GIB, role: 6 * GIB }, {}, 6 * GIB, "role"],
+    [{ automatic: 8 * GIB, role: 6 * GIB, stage: 10 * GIB }, {}, 10 * GIB, "stage"],
+    [{ automatic: 8 * GIB, project: null, role: null, stage: null }, {}, 8 * GIB, "automatic"],
+  ] as const) {
+    for (const total of [10, 16, 32]) {
+      const cap = agentMemoryCeiling(total * GIB, 20, env, scopes);
+      expect(cap).toMatchObject({ requestedBytes, source, limitBytes: Math.min(cap.budgetBytes, requestedBytes),
+        clamped: requestedBytes > cap.budgetBytes });
+      expect(cap.budgetBytes).toBe(agentMemoryCeiling(total * GIB, 20).budgetBytes);
+    }
+  }
+  expect(() => agentMemoryCeiling(16 * GIB, 1, {}, { automatic: NaN })).toThrow("integer bytes");
+});
+
 import fs from "node:fs";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
