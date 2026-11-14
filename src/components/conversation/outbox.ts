@@ -2177,6 +2177,31 @@ export function visibleOutbox(
   return visible;
 }
 
+/**
+ * An optimistic bubble that outlived the bound on how long one may sit at the
+ * tail (the delivered TTL). The window tail is where a message waits for its
+ * record, and a record lands within moments of the send; a bubble still
+ * unresolved after the bound is not waiting for a record that is about to
+ * land — its record, if the engine ever wrote one, is where its own timestamp
+ * puts it, usually in history the window has not loaded. Such a bubble is
+ * painted at that position instead of after every newer row, where it would
+ * read as a message sent just now.
+ *
+ * Only an entry the wire has seen can be stale: `queued` has not been sent and
+ * `failed` is known not to have been, so both still belong at the tail, and a
+ * launch's prompt belongs to the launch section. A wait the server named is
+ * not an unknown one: a send parked for the turn boundary (`awaitingTurn`) or
+ * by the account-switch fence (`heldForSwitch`) is in flight however long the
+ * turn or the hold lasts, and its record lands at the release, so it stays at
+ * the tail unless its delivery became uncertain.
+ */
+export function outboxEntryIsStale(entry: OutboxEntry, nowMs: number): boolean {
+  if (entry.launchOwned) return false;
+  if (entry.state !== "delivering" && entry.state !== "delivered") return false;
+  if ((entry.awaitingTurn || entry.heldForSwitch) && !entry.deliveryUncertain) return false;
+  return Number.isFinite(entry.at) && nowMs - entry.at >= OUTBOX_DELIVERED_TTL_MS;
+}
+
 /** Submitted texts newest first, for empty-composer ArrowUp/ArrowDown recall:
     queued messages first (they have not been said yet), then what was sent.
     Consecutive duplicates collapse so repeated acknowledgements do not fill

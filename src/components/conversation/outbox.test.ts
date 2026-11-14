@@ -28,6 +28,7 @@ import {
   OUTBOX_LIMIT,
   OUTBOX_MTIME_GRACE_MS,
   outboxCanAdmit,
+  outboxEntryIsStale,
   outboxStateForReceiptStatus,
   outboxReceiptPatch,
   publishTranscriptEchoes,
@@ -189,6 +190,27 @@ test("queued / delivering / launch-owned bubbles stay until their echo lands, ne
   expect(visibleOutbox([queued, delivering, launch], echoes(), far)).toHaveLength(3);
   /* Each retires only on its own echo. */
   expect(visibleOutbox([queued, delivering, launch], echoes("the launch prompt"), far).map((e) => e.id)).toEqual(["k1", "k2"]);
+});
+
+test("only a send the wire has seen can be stale, and only past the tail's bound", () => {
+  const at = 1_000_000;
+  const entry = (state: OutboxEntry["state"], extra: Partial<OutboxEntry> = {}): OutboxEntry => ({ id: "k", text: "m", images: 0, at, state, ...extra });
+  const bound = at + OUTBOX_DELIVERED_TTL_MS;
+  for (const state of ["delivering", "delivered"] as const) {
+    expect(outboxEntryIsStale(entry(state), bound - 1)).toBe(false);
+    expect(outboxEntryIsStale(entry(state), bound)).toBe(true);
+  }
+  expect(outboxEntryIsStale(entry("delivering", { deliveryUncertain: true }), bound)).toBe(true);
+  /* Not yet sent, known not to have been sent, and a launch's own prompt. */
+  expect(outboxEntryIsStale(entry("queued"), bound * 100)).toBe(false);
+  expect(outboxEntryIsStale(entry("failed"), bound * 100)).toBe(false);
+  expect(outboxEntryIsStale(entry("delivering", { launchOwned: true }), bound * 100)).toBe(false);
+  expect(outboxEntryIsStale(entry("delivering", { at: Number.NaN }), bound * 100)).toBe(false);
+  /* A wait the server named — parked for the turn boundary or held by the
+     account-switch fence — is in flight however long it lasts. */
+  expect(outboxEntryIsStale(entry("delivering", { awaitingTurn: true }), bound * 100)).toBe(false);
+  expect(outboxEntryIsStale(entry("delivering", { heldForSwitch: true }), bound * 100)).toBe(false);
+  expect(outboxEntryIsStale(entry("delivering", { awaitingTurn: true, deliveryUncertain: true }), bound)).toBe(true);
 });
 
 test("assistant reply evidence settles and retires its delivering outbox bubble", () => {

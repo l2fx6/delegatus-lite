@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { CONVERSATION_TAIL_ORDER, orderedConversationTail } from "./tailOrder";
+import { CONVERSATION_TAIL_ORDER, orderedConversationTail, slotByInstant } from "./tailOrder";
 
 /*
  * P1#3 (round-1 review), ordering arm — proven with a stable pure helper instead
@@ -29,5 +29,26 @@ describe("orderedConversationTail", () => {
 
   test("the canonical order is launch → outbox → delta", () => {
     expect(CONVERSATION_TAIL_ORDER).toEqual(["launch", "outbox", "delta"]);
+  });
+});
+
+describe("slotByInstant", () => {
+  test("a message takes the slot before the first row written after it", () => {
+    expect(slotByInstant([10, 20, 30], 25)).toBe(2);
+    expect(slotByInstant([10, 20, 30], 5)).toBe(0);
+  });
+
+  test("a row written at the same instant does not push the message above it", () => {
+    expect(slotByInstant([10, 20, 30], 20)).toBe(2);
+  });
+
+  test("rows without a date are skipped, never read as dated at zero", () => {
+    expect(slotByInstant([null, null, 30], 5)).toBe(2);
+    expect(slotByInstant([10, null, null], 15)).toBeNull();
+  });
+
+  test("a message newer than every row has no slot among them: it stays at the tail", () => {
+    expect(slotByInstant([10, 20, 30], 40)).toBeNull();
+    expect(slotByInstant([], 40)).toBeNull();
   });
 });

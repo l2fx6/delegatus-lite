@@ -39,13 +39,14 @@ import {
   useReasoningFeed,
   visibleRuntimeLiveTurnItems,
 } from "./conversation/liveTurnHandoff";
-import { orderedConversationTail } from "./conversation/tailOrder";
+import { orderedConversationTail, slotByInstant } from "./conversation/tailOrder";
 import { DeputyBlock, SeatSpeakerLine } from "./conversation/DeputyBlock";
 import { interleaveDeputyBlocks, placeDeputyBlocks, resumedSeatRows } from "./conversation/deputyPlacement";
 import { useSeatDeputies } from "./orchestrator/seatDeputies";
 import { transcriptInstant } from "./feed/transcriptOrder";
 import type { SeatDeputyView } from "@/lib/orchestrator/deputyView";
 import {
+  outboxEntryIsStale,
   publishTranscriptEchoes,
   retireLaunchOutboxOnAdoption,
   retireLaunchOutboxOnTranscriptTurn,
@@ -1482,6 +1483,13 @@ export function LogFeed({ file, showSvc, lineFilter, onStatus, paused, follow, s
        screen (round-4 P1). The rule is the invariant, not a retirement
        timing. */
     const adopted = new Set<string>();
+    /* Submissions that outlived the tail's bound still unresolved. Each is
+       painted where its own time puts it (below), never after every newer
+       row, so a message sent long ago cannot read as one sent just now. They
+       are not hoisted ahead of a later send either: that is the tail's rule
+       for rows that are still waiting. */
+    const clock = nowMs();
+    const staleIds = new Set(pendingOutbox.filter((entry) => outboxEntryIsStale(entry, clock)).map((entry) => entry.id));
     /* The operator's rows keep the order they were sent in until each one's
        own record says otherwise (#1950 round 3). When a later send's record
        arrives first, the earlier send is still waiting in the tail — and
@@ -1495,7 +1503,7 @@ export function LogFeed({ file, showSvc, lineFilter, onStatus, paused, follow, s
     const answered = new Set<string>([...boundSubmissions, ...messageRowKeys.current.values()]);
     const hoisted = new Set<string>();
     const earlierWaiting = (submission: OutboxEntry): ConversationRow[] => pendingOutbox.flatMap((entry) => {
-      if (entry.id === submission.id || entry.at >= submission.at) return [];
+      if (entry.id === submission.id || entry.at >= submission.at || staleIds.has(entry.id)) return [];
       if (answered.has(entry.id) || adopted.has(entry.id) || hoisted.has(entry.id)) return [];
       hoisted.add(entry.id);
       return [{ kind: "message", key: `msg:${entry.id}`, entry, canonical: null } as ConversationRow];
@@ -1615,17 +1623,29 @@ export function LogFeed({ file, showSvc, lineFilter, onStatus, paused, follow, s
        before its start (docs/design/ghost-seat.md §6.1), then the tail as
        always, so the seat's own live turn stays the last section. With no
        deputies the list is exactly what it was. */
+    const instantByKey = new Map<string, number | null>();
+    for (const visible of visibleItems) {
+      const instant = transcriptInstant(visible.item);
+      instantByKey.set(visible.key, instant);
+      if (visible.anchorKey) instantByKey.set(visible.anchorKey, instant);
+    }
+    const instantsOfRows = () => rows.map((row) => {
+      if (row.kind !== "item" && row.kind !== "message") return null;
+      return (row.anchorKey ? instantByKey.get(row.anchorKey) : undefined) ?? instantByKey.get(row.key) ?? null;
+    });
+    /* A stale submission takes the slot its own time gives it among the
+       transcript rows, before the deputies read the rows' instants. Rows the
+       transcript adopted are not stale: their record places them. */
+    const placedStale = new Set<string>();
+    for (const entry of pendingOutbox.filter((candidate) => staleIds.has(candidate.id) && !adopted.has(candidate.id))) {
+      const slot = slotByInstant(instantsOfRows(), entry.at);
+      if (slot === null) continue;
+      placedStale.add(entry.id);
+      rows.splice(slot, 0, { kind: "message", key: `msg:${entry.id}`, entry, canonical: null } as ConversationRow);
+      instantByKey.set(`msg:${entry.id}`, entry.at);
+    }
     if (deputies.length) {
-      const instantByKey = new Map<string, number | null>();
-      for (const visible of visibleItems) {
-        const instant = transcriptInstant(visible.item);
-        instantByKey.set(visible.key, instant);
-        if (visible.anchorKey) instantByKey.set(visible.anchorKey, instant);
-      }
-      const instants = rows.map((row) => {
-        if (row.kind !== "item" && row.kind !== "message") return null;
-        return (row.anchorKey ? instantByKey.get(row.anchorKey) : undefined) ?? instantByKey.get(row.key) ?? null;
-      });
+      const instants = instantsOfRows();
       const byId = new Map(deputies.map((deputy) => [deputy.askId, deputy] as const));
       const placements = placeDeputyBlocks(instants, deputies.flatMap((deputy) => {
         const startedAt = Date.parse(deputy.startedAt);
@@ -1640,7 +1660,7 @@ export function LogFeed({ file, showSvc, lineFilter, onStatus, paused, follow, s
        the row once it lands, so the hand-off moves nothing. */
     const launchPrompt = (entry: OutboxEntry) => Boolean(launch && entry.launchOwned);
     const tailMessage = (entry: OutboxEntry): ConversationRow[] => (
-      adopted.has(entry.id) || hoisted.has(entry.id) ? [] : [{ kind: "message", key: `msg:${entry.id}`, entry, canonical: null }]
+      adopted.has(entry.id) || hoisted.has(entry.id) || placedStale.has(entry.id) ? [] : [{ kind: "message", key: `msg:${entry.id}`, entry, canonical: null }]
     );
     /* With launch facts retired and the tail still unread, the conversation
        keeps its first card instead of showing an empty window. */
