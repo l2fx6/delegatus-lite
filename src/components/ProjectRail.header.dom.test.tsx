@@ -126,7 +126,7 @@ test("the desktop header carries no counters — only the product name, the hide
   expect(rows).toMatch(/\d/);
 });
 
-test("the menu leads with two places as icon cells, then Settings and Help; language and notifications are on Settings, each said in words", async () => {
+test("the menu leads with three places as icon cells, then Settings and Help; language and notifications are on Settings, each said in words", async () => {
   const host = await renderRail();
   const trigger = headerIn(host).querySelector("[data-rail-menu]") as HTMLButtonElement;
   expect(trigger.getAttribute("aria-expanded")).toBe("false");
@@ -137,7 +137,7 @@ test("the menu leads with two places as icon cells, then Settings and Help; lang
   const panel = host.querySelector("[data-rail-menu-panel]") as HTMLElement;
   expect(panel).not.toBeNull();
   const cells = [...panel.querySelectorAll("[data-header-menu-cells] > *")].map((cell) => (cell.textContent ?? "").trim());
-  expect(cells).toEqual(["headerMenu.cell.team", "headerMenu.cell.update"].map((key) => translate("en", key as never)));
+  expect(cells).toEqual(["headerMenu.cell.team", "fork.reports.menu", "headerMenu.cell.update"].map((key) => translate("en", key as never)));
   const text = panel.textContent ?? "";
   /* The lite build has no phone UI, so the menu offers no way to open it. */
   expect(text).not.toContain(translate("en", "headerMenu.openOnPhone"));

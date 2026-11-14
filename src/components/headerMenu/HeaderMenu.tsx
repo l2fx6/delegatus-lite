@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  Bell, Brain, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleArrowUp, Compass, KeyRound, Languages, LifeBuoy, Link2,
+  Bell, Brain, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleArrowUp, Compass, FileText, KeyRound, Languages, LifeBuoy, Link2,
   LogOut, Power, Route, Settings, ShieldCheck, SlidersHorizontal, Users, type LucideIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
@@ -280,9 +280,11 @@ export function HeaderMenuPanel({ project, onClose }: { project: string | null; 
           </div>
         ) : (
           <>
-            <div role="group" aria-label={t("headerMenu.cells")} data-header-menu-cells="" className="grid grid-cols-2 gap-0.5 pb-1">
+            <div role="group" aria-label={t("headerMenu.cells")} data-header-menu-cells="" className="grid grid-cols-3 gap-0.5 pb-1">
               {/* Members, who did what, sessions and invitations (sign-in-and-team §6.9). */}
               <ClientNavLink href="/team" data-rail-menu-team="" title={t("team.menu")} className={CELL}><Users className="h-4 w-4 shrink-0" aria-hidden /><span className="max-w-full truncate">{t("headerMenu.cell.team")}</span></ClientNavLink>
+              {/* Every project's HTML and Markdown reports, opened in the artifact preview. */}
+              <ClientNavLink href="/reports" data-rail-menu-reports="" title={t("fork.reports.menu")} className={CELL}><FileText className="h-4 w-4 shrink-0" aria-hidden /><span className="max-w-full truncate">{t("fork.reports.menu")}</span></ClientNavLink>
               {/* #2007: how this install updates itself. */}
               <button type="button" data-rail-menu-update="" title={t("selfUpdate.menu")} className={CELL} onClick={act(openSelfUpdate)}><CircleArrowUp className="h-4 w-4 shrink-0" aria-hidden /><span className="max-w-full truncate">{t("headerMenu.cell.update")}</span></button>
             </div>

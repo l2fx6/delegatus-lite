@@ -11,7 +11,7 @@ const placements = (surface: HeaderSurface): HeaderItem[] => {
 };
 /* Variant 3's presses from the closed menu: its first level is two, Settings and Help are three. */
 const VARIANT_3_PRESSES: Record<HeaderItem, number> = {
-  team: 2, qr: 2, update: 2, signOut: 2,
+  team: 2, reports: 2, qr: 2, update: 2, signOut: 2,
   language: 3, push: 3, sound: 3, awake: 3, memory: 3, memorySource: 3, key: 3, mapping: 3, workers: 3, linked: 3, ping: 3, guide: 3, walk: 3,
   /* New with `delegatus stop --all`: two presses at rest on the desktop, three in the phone's Settings. */
   stop: 3,
@@ -35,7 +35,7 @@ for (const surface of ["desktop", "phone"] as const) {
   });
 
   test(`${surface}: the icon cells are variant 2's, and variant 3's rows for the same places are gone`, () => {
-    expect(HEADER_LAYOUTS[surface].cells).toEqual(["team", "update"]);
+    expect(HEADER_LAYOUTS[surface].cells).toEqual(["team", "reports", "update"]);
     expect(HEADER_LAYOUTS[surface].rows.filter((row) => row.kind === "item").map((row) => row.kind === "item" && row.item)).not.toContain("team");
     expect(headerHome(surface, "memory")!.where).toBe("settings");
     expect(headerHome(surface, "key")!.where).toBe("settings");
