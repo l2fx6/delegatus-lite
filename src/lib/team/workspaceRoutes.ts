@@ -65,6 +65,7 @@ export const WORKSPACE_ROUTES = {
   "/api/files": "collection",
   "/api/image": "project",
   "/api/inbox": "owner",
+  "/api/reports": "collection",
   "/api/keys": "owner",
   "/api/keys/[id]": "owner",
   "/api/keys/[id]/reveal": "owner",
