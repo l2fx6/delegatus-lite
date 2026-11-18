@@ -28,3 +28,9 @@ test("no fork string is empty", () => {
     for (const value of Object.values(dict)) expect(String(value).trim().length).toBeGreaterThan(0);
   }
 });
+
+
+test("Reports file counts interpolate in both languages", () => {
+  expect(translate("en", "fork.reports.files", { count: 3 })).toBe("Files · 3");
+  expect(translate("uk", "fork.reports.files", { count: 3 })).toBe("Файли · 3");
+});

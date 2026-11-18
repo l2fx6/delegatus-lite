@@ -679,3 +679,27 @@ test("the mobile sheet is a labelled full-height dialog", async () => {
   expect(sheet.getAttribute("aria-label")).toContain("build.log");
   expect(sheet.className).toContain("inset-0");
 });
+
+test("optional owner notifications follow normalized paths, fragment changes, reload and close", async () => {
+  const paths: (string | null)[] = [];
+  const bounds: unknown[] = [];
+  const onPath = (path: string | null) => paths.push(path);
+  const onBounds = (rect: unknown) => bounds.push(rect);
+  await act(async () => root!.render(<ArtifactPreviewHost mobile={false} onOpenPathChange={onPath} onSheetBoundsChange={onBounds} />));
+  expect(paths).toEqual([null]);
+  await act(async () => openArtifactPreview("/work/report.md#summary")); await flush();
+  expect(paths.at(-1)).toBe("/work/report.md");
+  expect(bounds.some(value => value !== null)).toBe(true);
+  const notifications = paths.length;
+  await act(async () => openArtifactPreview("/work/report.md#other")); await flush();
+  expect(paths).toHaveLength(notifications);
+  await act(async () => { dom.history.replaceState(null, "", formatArtifactFragment("/work/second.html")); dom.dispatchEvent(new dom.Event("hashchange")); }); await flush();
+  expect(paths.at(-1)).toBe("/work/second.html");
+  await act(async () => dom.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))); await flush();
+  expect(paths.at(-1)).toBeNull();
+  expect(bounds.at(-1)).toBeNull();
+  await act(async () => openArtifactPreview("/work/final.md")); await flush();
+  await act(async () => root!.unmount()); root = null;
+  expect(paths.at(-1)).toBeNull();
+  expect(bounds.at(-1)).toBeNull();
+});
