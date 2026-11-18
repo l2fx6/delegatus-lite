@@ -7,6 +7,9 @@ import { setLocale } from "@/lib/i18n";
 import type { ReportEntry } from "@/lib/reports/listReports";
 import { installActEnv } from "@/test-helpers/actEnv";
 
+import { openArtifactPreview } from "../preview/previewBus";
+import { formatArtifactFragment } from "@/lib/artifact/fragment";
+
 import { groupReports, ReportsPage } from "./ReportsPage";
 
 installActEnv();
@@ -28,7 +31,9 @@ Object.assign(globalThis, {
 const DAY = 86_400_000;
 const T0 = Date.UTC(2026, 10, 1, 9, 30);
 const report = (project: string, file: string, kind: "html" | "md", title: string, days: number): ReportEntry => ({
+  id: JSON.stringify([project, file]), category: "research",
   project, path: `/work/${project}/${file}`, file, kind, title, modifiedMs: T0 + days * DAY,
+  files: [{ path: `/work/${project}/${file}`, file, kind, modifiedMs: T0 + days * DAY }],
 });
 const ENTRIES: ReportEntry[] = [
   report("weekly-digest", "reports/2026-W45.md", "md", "Week 45 summary", 1),
@@ -46,11 +51,15 @@ let fetchLog: string[] = [];
   return new Response("", { status: 404 });
 };
 
+ENTRIES[1]!.files.push({ path: "/work/weekly-digest/reports/2026-W46.md", file: "reports/2026-W46.md", kind: "md", modifiedMs: T0 });
+let scrolls: string[] = [];
+(dom.HTMLElement.prototype as unknown as HTMLElement).scrollIntoView = function () { scrolls.push(this.getAttribute("data-report-kind") ?? ""); };
 let root: Root | null = null;
 let host: HTMLElement;
 beforeEach(() => {
   setLocale("en");
   fetchLog = [];
+  scrolls = [];
   answer = () => Response.json({ ok: true, reports: ENTRIES, truncated: false, names: { "weekly-digest": "Weekly Digest" } });
   host = dom.document.createElement("div") as unknown as HTMLElement;
   dom.document.body.appendChild(host as never);
@@ -59,6 +68,8 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root?.unmount());
   dom.document.body.replaceChildren();
+  dom.history.replaceState(null, "", "/reports");
+  await settle();
 });
 
 const settle = async () => {
@@ -117,4 +128,64 @@ test("a failed read shows an error with Try again, and the retry loads the list"
   expect(host.querySelector("[data-reports-failed]")).toBeNull();
   expect(host.querySelectorAll("[data-report-row]")).toHaveLength(3);
   expect(host.querySelector("[data-reports-truncated]")).not.toBeNull();
+});
+
+const click = async (selector: string) => { await act(async () => (dom.document.querySelector(selector) as unknown as HTMLElement).click()); await settle(); };
+const escape = async () => { await act(async () => dom.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true }))); await settle(); };
+
+test("tabs count entries, support roving keyboard focus, and distinguish a named empty category", async () => {
+  await mount();
+  const tabs = [...host.querySelectorAll<HTMLButtonElement>("[role=tab]")];
+  expect(tabs.map(tab => tab.textContent)).toEqual(["Researches3", "Tasks0", "Other0"]);
+  expect(tabs.map(tab => tab.tabIndex)).toEqual([0, -1, -1]);
+  await act(async () => tabs[0]!.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }) as unknown as Event));
+  expect(tabs[1]!.getAttribute("aria-selected")).toBe("true");
+  expect(dom.document.activeElement).toBe(tabs[1] as never);
+  expect(host.querySelector("[data-reports-empty]")!.textContent).toContain("No tasks yet");
+  await act(async () => tabs[1]!.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "End", bubbles: true }) as unknown as Event));
+  expect(tabs[2]!.tabIndex).toBe(0);
+  await act(async () => tabs[2]!.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Home", bubbles: true }) as unknown as Event));
+  expect(tabs[0]!.tabIndex).toBe(0);
+  expect(host.querySelectorAll("[data-report-row]")).toHaveLength(3);
+});
+
+test("Files expands without preview; companion opens select exactly one report and actual file, then Escape clears and returns focus", async () => {
+  await mount();
+  await click("[data-report-files-toggle]");
+  expect(dom.document.querySelector("[data-artifact-preview]")).toBeNull();
+  const companion = host.querySelector<HTMLButtonElement>('[data-report-file="reports/2026-W46.md"]')!;
+  companion.focus();
+  await click('[data-report-file="reports/2026-W46.md"]');
+  expect(host.querySelectorAll("[data-report-selected]")).toHaveLength(1);
+  expect(host.querySelectorAll('[data-report-row][aria-current="true"]')).toHaveLength(1);
+  expect(host.querySelectorAll('[data-report-file][aria-current="true"]')).toHaveLength(1);
+  expect(companion.getAttribute("aria-current")).toBe("true");
+  expect(host.querySelector("[data-report-reading]")!.textContent).toBe("Reading");
+  expect((host.querySelector("[data-reports-page]") as HTMLElement).inert).toBe(true);
+  expect(scrolls).toHaveLength(1);
+  await act(async () => openArtifactPreview(ENTRIES[0]!.path)); await settle();
+  expect(host.querySelectorAll("[data-report-selected]")).toHaveLength(1);
+  expect(host.querySelector('[data-report-row][aria-current="true"]')!.textContent).toContain("Week 45 summary");
+  expect(scrolls).toHaveLength(2);
+  await escape();
+  expect(host.querySelector("[aria-current]")).toBeNull();
+  expect(host.querySelector("[data-report-reading]")).toBeNull();
+  expect((host.querySelector("[data-reports-page]") as HTMLElement).inert).toBe(false);
+  expect(dom.document.activeElement).toBe(companion as never);
+});
+
+test("initial fragment reveals its category and companion; fragment close clears while an unknown path selects nothing", async () => {
+  const task = { ...ENTRIES[1]!, category: "task" as const };
+  answer = () => Response.json({ reports: [task], truncated: false, names: {} });
+  dom.history.replaceState(null, "", `/reports${formatArtifactFragment(task.files[1]!.path)}`);
+  await mount();
+  expect(host.querySelector('[data-reports-tab="task"]')!.getAttribute("aria-selected")).toBe("true");
+  expect(host.querySelector("[data-report-files-toggle]")!.getAttribute("aria-expanded")).toBe("true");
+  expect(host.querySelector('[data-report-file][aria-current="true"]')!.getAttribute("data-report-file")).toBe("reports/2026-W46.md");
+  expect(scrolls).toHaveLength(1);
+  await act(async () => { dom.history.replaceState(null, "", "/reports"); dom.dispatchEvent(new dom.Event("hashchange")); }); await settle();
+  expect(host.querySelector("[aria-current]")).toBeNull();
+  await act(async () => openArtifactPreview("/work/unknown.md")); await settle();
+  expect(host.querySelector("[aria-current]")).toBeNull();
+  await escape();
 });

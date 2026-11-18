@@ -10,7 +10,8 @@ export const dynamic = "force-dynamic";
 
 /**
  * The Reports tab's list: the HTML and Markdown reports in each known
- * project's top-level `reports/` folder (src/lib/reports/listReports.ts).
+ * project's top-level `reports/` folder, grouped into logical reports with
+ * retained primary/companion files (src/lib/reports/listReports.ts).
  * Read only. Opening one is the artifact route's job, which admits the same
  * roots, so this list names nothing that route would refuse.
  */

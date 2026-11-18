@@ -156,7 +156,14 @@ function storedWidth(): number {
  * fragment in place (replaceState, never push) so Back keeps the browser's
  * semantics and a reload does not resurrect the preview.
  */
-export function ArtifactPreviewHost({ mobile }: { mobile: boolean }) {
+export interface PreviewSheetBounds { left: number; right: number; top: number; bottom: number }
+export interface ArtifactPreviewHostProps {
+  mobile: boolean;
+  onOpenPathChange?: (path: string | null) => void;
+  onSheetBoundsChange?: (bounds: PreviewSheetBounds | null) => void;
+}
+
+export function ArtifactPreviewHost({ mobile, onOpenPathChange, onSheetBoundsChange }: ArtifactPreviewHostProps) {
   const [open, setOpen] = useState<OpenRequest | null>(null);
   useEffect(
     () =>
@@ -195,8 +202,12 @@ export function ArtifactPreviewHost({ mobile }: { mobile: boolean }) {
       window.history.replaceState(window.history.state, "", window.location.pathname + window.location.search);
     }
   }, []);
+  // Layout notification lets a modal's owner release inertness before the
+  // shared focus trap restores its opener during passive-effect cleanup.
+  useLayoutEffect(() => { onOpenPathChange?.(open?.target.path ?? null); }, [open?.target.path, onOpenPathChange]);
+  useLayoutEffect(() => () => { onOpenPathChange?.(null); }, [onOpenPathChange]);
   if (!open) return null;
-  return <PreviewSheet key="sheet" open={open} mobile={mobile} onClose={close} onReload={setOpen} />;
+  return <PreviewSheet key="sheet" open={open} mobile={mobile} onClose={close} onReload={setOpen} onBoundsChange={onSheetBoundsChange} />;
 }
 
 /** The viewport width, live while `active`; the CSS-only width of the board
@@ -218,11 +229,13 @@ function PreviewSheet({
   mobile,
   onClose,
   onReload,
+  onBoundsChange,
 }: {
   open: OpenRequest;
   mobile: boolean;
   onClose: () => void;
   onReload: (next: OpenRequest) => void;
+  onBoundsChange?: (bounds: PreviewSheetBounds | null) => void;
 }) {
   const { t } = useLocale();
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -250,6 +263,18 @@ function PreviewSheet({
     setHostedSheetLeft(hosted ? viewportWidth - hostedWidth : 0);
   }, [hosted, viewportWidth, hostedWidth]);
   useLayoutEffect(() => () => setHostedSheetLeft(0), []);
+  useLayoutEffect(() => {
+    if (!onBoundsChange) return;
+    const measure = () => {
+      const rect = containerRef.current?.getBoundingClientRect();
+      if (rect) onBoundsChange({ left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom });
+    };
+    measure();
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
+    if (containerRef.current) observer?.observe(containerRef.current);
+    window.addEventListener("resize", measure);
+    return () => { observer?.disconnect(); window.removeEventListener("resize", measure); onBoundsChange(null); };
+  }, [onBoundsChange, mobile, width, hostedWidth]);
   const isTopLayer = useModalLayer({ containerRef, onClose });
   /* Opened over a full-screen conversation, the preview takes Escape before the
      window under it does — but only while no modal dialog sits above it. */
