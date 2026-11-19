@@ -1257,37 +1257,54 @@ export async function runStructuredHostRetirementSweep(
   const terminate = dependencies.terminate ?? ((ref: StructuredHostKillRef) => {
     const observed = snapshot().entries[`${ref.engine}:${ref.sessionId}`];
     const scope = recordedAgentScope(observed?.structuredHost);
+    const root = { pid: ref.pid, startIdentity: ref.startIdentity, bootEpoch: ref.bootEpoch };
+    let captured = false;
+    let terminationStarted = false;
+    const sameTarget = (entry: RegistryFile["entries"][string] | undefined): boolean => {
+      const process = recordedScopeProcess(entry?.structuredHost);
+      // Stopping the binding releases its writer. The capture still fences
+      // takeover, so that release spends no custody of this exact tree.
+      const releasedWriter = terminationStarted && captured && entry?.claimOwner === null
+        && entry.structuredTerminationSurvivors?.some(identity => sameRecordedProcessIdentity(identity, root));
+      return !!entry && !!process && sameRecordedProcessIdentity(process, root)
+        && entry.claimEpoch === observed?.claimEpoch
+        && (entry.claimOwner === observed?.claimOwner || !!releasedWriter)
+        && entry.structuredHost?.writerClaimEpoch === observed?.structuredHost?.writerClaimEpoch
+        && sameAgentScope(recordedAgentScope(entry.structuredHost), scope);
+    };
     return terminateStructuredHostTree(ref, {
-    ...(scope ? { authorize: () => {
-      if (publicationState() !== "ready") return { status: 409 as const, error: "scope retirement publication changed" };
-      const inputs = retirementInputs(sources, now(), [`${ref.engine}:${ref.sessionId}`]);
-      const entry = inputs.file.entries[`${ref.engine}:${ref.sessionId}`];
-      if (!entry || !recordedScopeProcess(entry.structuredHost) || entry.claimEpoch !== observed?.claimEpoch || entry.claimOwner !== observed?.claimOwner
-        || entry.structuredHost?.writerClaimEpoch !== observed?.structuredHost?.writerClaimEpoch
-        || !sameAgentScope(recordedAgentScope(entry.structuredHost), scope)
-        || !structuredHostRetirementVerdict(retirementSubject(entry, inputs, readers), { now: now(), idleMs }).retire) {
-        return { status: 409 as const, error: "scope retirement target changed" };
-      }
-      return null;
-    } } : {}),
-    stopOrigin: { path: "idle-retirement-sweep", operationId: `${startedAtMs}:${ref.sessionId}` },
-    graceMs,
-    deadlineMs: graceMs + TERMINATION_DEADLINE_MARGIN_MS,
-    persistCapturedTree: identities => ref.sessionId !== null
-      && agentRegistry().deliveryWriteOrBusy({ label: "registry.idle-stop-capture" }, () => {
-        if (publicationState() !== "ready") return false;
+      ...(scope ? { authorize: () => {
+        if (publicationState() !== "ready") return { status: 409 as const, error: "scope retirement publication changed" };
         const inputs = retirementInputs(sources, now(), [`${ref.engine}:${ref.sessionId}`]);
         const entry = inputs.file.entries[`${ref.engine}:${ref.sessionId}`];
-        if (!entry?.structuredHost || !recordedScopeProcess(entry.structuredHost) || entry.claimOwner !== observed?.claimOwner || entry.claimEpoch !== observed?.claimEpoch
-          || entry.structuredHost.writerClaimEpoch !== observed?.structuredHost?.writerClaimEpoch) return false;
-        const subject = retirementSubject(entry, inputs, readers);
-        if (!structuredHostRetirementVerdict(subject, { now: now(), idleMs }).retire) return false;
-        return agentRegistry().recordStructuredTerminationSurvivors(
-          { engine: ref.engine, sessionId: ref.sessionId! },
-          { pid: ref.pid, startIdentity: ref.startIdentity, bootEpoch: ref.bootEpoch },
-          identities,
-        );
-      }),
+        if (!sameTarget(entry)
+          || !structuredHostRetirementVerdict(retirementSubject(entry, inputs, readers), { now: now(), idleMs }).retire) {
+          return { status: 409 as const, error: "scope retirement target changed" };
+        }
+        return null;
+      } } : {}),
+      stopOrigin: { path: "idle-retirement-sweep", operationId: `${startedAtMs}:${ref.sessionId}` },
+      graceMs,
+      deadlineMs: graceMs + TERMINATION_DEADLINE_MARGIN_MS,
+      onFirstEffect: () => { terminationStarted = true; },
+      persistCapturedTree: async identities => {
+        const persisted = ref.sessionId !== null
+          && await agentRegistry().deliveryWriteOrBusy({ label: "registry.idle-stop-capture" }, () => {
+            if (publicationState() !== "ready") return false;
+            const inputs = retirementInputs(sources, now(), [`${ref.engine}:${ref.sessionId}`]);
+            const entry = inputs.file.entries[`${ref.engine}:${ref.sessionId}`];
+            if (!sameTarget(entry)) return false;
+            const subject = retirementSubject(entry, inputs, readers);
+            if (!structuredHostRetirementVerdict(subject, { now: now(), idleMs }).retire) return false;
+            return agentRegistry().recordStructuredTerminationSurvivors(
+              { engine: ref.engine, sessionId: ref.sessionId! },
+              root,
+              identities,
+            );
+          });
+        if (persisted) captured = true;
+        return persisted;
+      },
     });
   });
   const record = dependencies.record ?? recordRetirementReport;
