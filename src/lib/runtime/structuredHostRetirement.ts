@@ -1260,26 +1260,30 @@ export async function runStructuredHostRetirementSweep(
     const root = { pid: ref.pid, startIdentity: ref.startIdentity, bootEpoch: ref.bootEpoch };
     let captured = false;
     let terminationStarted = false;
-    const sameTarget = (entry: RegistryFile["entries"][string] | undefined): boolean => {
+    const targetChange = (entry: RegistryFile["entries"][string] | undefined): string | null => {
       const process = recordedScopeProcess(entry?.structuredHost);
       // Stopping the binding releases its writer. The capture still fences
       // takeover, so that release spends no custody of this exact tree.
       const releasedWriter = terminationStarted && captured && entry?.claimOwner === null
         && entry.structuredTerminationSurvivors?.some(identity => sameRecordedProcessIdentity(identity, root));
-      return !!entry && !!process && sameRecordedProcessIdentity(process, root)
-        && entry.claimEpoch === observed?.claimEpoch
-        && (entry.claimOwner === observed?.claimOwner || !!releasedWriter)
-        && entry.structuredHost?.writerClaimEpoch === observed?.structuredHost?.writerClaimEpoch
-        && sameAgentScope(recordedAgentScope(entry.structuredHost), scope);
+      if (!entry) return "registry entry missing";
+      if (!process || !sameRecordedProcessIdentity(process, root)) return "retained root/process identity";
+      if (entry.claimEpoch !== observed?.claimEpoch) return "claim epoch";
+      if (entry.claimOwner !== observed?.claimOwner && !releasedWriter) return "claim owner";
+      if (entry.structuredHost?.writerClaimEpoch !== observed?.structuredHost?.writerClaimEpoch) return "writer epoch";
+      if (!sameAgentScope(recordedAgentScope(entry.structuredHost), scope)) return "scope";
+      return null;
     };
     return terminateStructuredHostTree(ref, {
       ...(scope ? { authorize: () => {
         if (publicationState() !== "ready") return { status: 409 as const, error: "scope retirement publication changed" };
         const inputs = retirementInputs(sources, now(), [`${ref.engine}:${ref.sessionId}`]);
         const entry = inputs.file.entries[`${ref.engine}:${ref.sessionId}`];
-        if (!sameTarget(entry)
-          || !structuredHostRetirementVerdict(retirementSubject(entry, inputs, readers), { now: now(), idleMs }).retire) {
-          return { status: 409 as const, error: "scope retirement target changed" };
+        const changed = targetChange(entry);
+        if (changed) return { status: 409 as const, error: `scope retirement target changed: ${changed}` };
+        const verdict = structuredHostRetirementVerdict(retirementSubject(entry!, inputs, readers), { now: now(), idleMs });
+        if (!verdict.retire) {
+          return { status: 409 as const, error: `scope retirement verdict refused: ${verdict.clause}: ${verdict.reason}` };
         }
         return null;
       } } : {}),
@@ -1293,7 +1297,7 @@ export async function runStructuredHostRetirementSweep(
             if (publicationState() !== "ready") return false;
             const inputs = retirementInputs(sources, now(), [`${ref.engine}:${ref.sessionId}`]);
             const entry = inputs.file.entries[`${ref.engine}:${ref.sessionId}`];
-            if (!sameTarget(entry)) return false;
+            if (targetChange(entry)) return false;
             const subject = retirementSubject(entry, inputs, readers);
             if (!structuredHostRetirementVerdict(subject, { now: now(), idleMs }).retire) return false;
             return agentRegistry().recordStructuredTerminationSurvivors(
