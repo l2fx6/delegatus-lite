@@ -43,12 +43,12 @@ async function composed(sandboxMode: "restricted" | "full") {
   return options;
 }
 
-test("a default Work ask's composed start is restricted without Bash, in dontAsk, with its knowledge copy reachable", async () => {
+test("a default Work ask's composed start is restricted without Bash, in dontAsk, with its own run folder reachable", async () => {
   const options = await composed("restricted");
   expect(options.restricted).toBe(true);
   expect(options.agentRun).toBe(true);
   expect(options.tools).toEqual(["Read", "Grep", "Glob", "ToolSearch", "Edit", "Write"]);
-  expect(options.addDirs).toEqual([path.join(agentHomeDirectory(AGENT), "runs", CONVERSATION, "knowledge")]);
+  expect(options.addDirs).toEqual([path.join(agentHomeDirectory(AGENT), "runs", CONVERSATION)]);
   /* The launch profile asks for bypassPermissions, which the CLI refuses under --restricted. */
   expect(options.permissionMode).toBe("bypassPermissions");
   expect(restrictedAgentPermissionMode(options.permissionMode, options.restricted && options.agentRun === true)).toBe("dontAsk");

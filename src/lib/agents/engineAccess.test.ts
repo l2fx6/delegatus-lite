@@ -65,13 +65,13 @@ test("a run whose agent was deleted starts at Answer only without web search, ne
   expect(agentEngineAccessForConversation(registry(unknown), CONVERSATION)?.level).toBe("answer");
 });
 
-test("a restricted Work ask starts without Bash on a fresh start and on every resume, with its knowledge copy as an extra folder; sandbox full keeps commands", () => {
+test("a restricted Work ask starts without Bash on a fresh start and on every resume, with its own run folder as an extra folder; sandbox full keeps commands", () => {
   createAgent({ fields: { name: "Builder", level: "work", web: false, sandbox: "restricted" }, now: T0, mintId: () => AGENT });
   const rows = [{ kind: "agent", containerId: AGENT, role: "ask", slot: askMembershipSlot("work", "ask_0123456789abcdef01234567") }];
   const fresh = claudeAgentRunOptions(registry(rows), CONVERSATION, "restricted");
   expect(fresh.tools).toEqual(["Read", "Grep", "Glob", "ToolSearch", "Edit", "Write"]);
   expect(fresh.agentRun).toBe(true);
-  expect(fresh.addDirs).toEqual([path.join(agentHomeDirectory(AGENT), "runs", CONVERSATION, "knowledge")]);
+  expect(fresh.addDirs).toEqual([path.join(agentHomeDirectory(AGENT), "runs", CONVERSATION)]);
   /* A resume, startup adoption and a migration successor read the same durable rows, so none of them can add a shell back. */
   expect(claudeAgentRunOptions(registry(rows), CONVERSATION, "restricted")).toEqual(fresh);
   expect(claudeAgentRunOptions(registry(rows), CONVERSATION, undefined).tools).not.toContain("Bash");

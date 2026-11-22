@@ -233,6 +233,40 @@ function assertSnapshotDirectory(directory: SnapshotDirectory): void {
   } finally { fs.closeSync(fd); }
 }
 
+/** Descriptor-anchored access for private run attachments. No repair or path
+ * fallback: links in any component refuse the operation. The trusted root is
+ * outside run scratch; all descendants remain pinned across asynchronous IO. */
+export async function withPrivateDirectory<T>(root: string, parts: readonly string[], work: (directory: {
+  file: string;
+  verify(): void;
+  open(name: string, flags: number, mode?: number): number;
+  unlink(name: string): void;
+}) => Promise<T>): Promise<T> {
+  snapshotPrimitives();
+  const handles: number[] = [];
+  try {
+    const fd = fs.openSync(root, OPEN_DIRECTORY);
+    handles.push(fd);
+    let directory: SnapshotDirectory = { fd, file: root, stat: fs.fstatSync(fd, { bigint: true }), parent: null };
+    for (const part of parts) directory = await openSnapshotChild(directory, component(part), handles);
+    const pinned = directory;
+    const verify = () => {
+      const current = fs.lstatSync(root, { bigint: true });
+      const original = fs.fstatSync(fd, { bigint: true });
+      if (!current.isDirectory() || current.dev !== original.dev || current.ino !== original.ino) throw new SnapshotPathChangedError();
+      assertSnapshotDirectory(pinned);
+    };
+    verify();
+    const result = await work({
+      file: pinned.file, verify,
+      open: (name, flags, mode) => { verify(); return snapshotPrimitives().open(pinned.fd, component(name), flags | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK, mode); },
+      unlink: name => { verify(); snapshotPrimitives().unlink(pinned.fd, component(name)); },
+    });
+    verify();
+    return result;
+  } finally { for (const fd of handles.reverse()) fs.closeSync(fd); }
+}
+
 /** Open, creating it first if needed, the folder `name` inside `parent`.
  * `repair`: a link or file in the way is unlinked itself and replaced by a
  * private folder (the run's own folders). `exclusive`: the folder must be

@@ -6,8 +6,8 @@ import { assertStructuredTextEnvelope, MAX_STRUCTURED_TEXT_BYTES } from "./runti
 
 /** Plans the whole envelope before any bytes are written. The generated file
  * is additional to the operator's admitted batch, including a full five files. */
-export function prepareMessageFiles(text: string, files: readonly InboxFileUpload[], batch: string) {
-  const payload = inboxFileText(text, inboxFilePaths(files, batch));
+export function prepareMessageFiles(text: string, files: readonly InboxFileUpload[], batch: string, paths = inboxFilePaths) {
+  const payload = inboxFileText(text, paths(files, batch));
   if (Buffer.byteLength(payload.trim(), "utf8") <= MAX_STRUCTURED_TEXT_BYTES) {
     return { files, payload, textAttachment: undefined };
   }
@@ -17,13 +17,13 @@ export function prepareMessageFiles(text: string, files: readonly InboxFileUploa
     throw new Error("message text is too large to convert automatically; attach a text file within the attachment size limit");
   }
   const expanded = [...files, { name: "message.txt", data }];
-  const paths = inboxFilePaths(expanded, batch);
-  const filePath = paths.at(-1)!;
+  const expandedPaths = paths(expanded, batch);
+  const filePath = expandedPaths.at(-1)!;
   const name = path.basename(filePath);
   const excerpt = messageTextExcerpt(text);
   const converted = inboxFileText(
     [`The full message is attached as ${name}. Read the file in full before responding.`, excerpt].filter(Boolean).join("\n"),
-    paths,
+    expandedPaths,
   );
   assertStructuredTextEnvelope(converted);
   return { files: expanded, payload: converted, textAttachment: { name, path: filePath, text: converted } };

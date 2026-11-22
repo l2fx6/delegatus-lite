@@ -36,6 +36,8 @@ import { admitRuntimeImagePayload } from "./runtimeImageAdmission";
 import type { RuntimeImageUpload } from "./runtimeImageStore";
 import type { StructuredImageRef } from "./structuredContent";
 import { prepareMessageFiles } from "@/lib/longMessageFile";
+import { inboxMessageFileStorage, messageFileStorage, type MessageFileStorage } from "@/lib/agents/messageFiles";
+import { MAX_STRUCTURED_TEXT_BYTES } from "./structuredContent";
 
 export interface RuntimeHttpDependencies {
   enabled(): boolean;
@@ -177,6 +179,7 @@ function refusedBeforeDispatch(error: string, extra?: { retryable: true }): Next
  * response's status cannot tell a refusal apart from an uncertain delivery.
  */
 interface CommandAttachments {
+  storage?: MessageFileStorage;
   /** Admitted, and written only once the command they ride is valid. */
   files: InboxFileUpload[];
   batch: string;
@@ -247,7 +250,7 @@ async function dispatchRuntimeCommand(
          paths are folded into the text the agent receives, so a document needs
          no engine image capability at all. Folded BEFORE the command is parsed,
          because an attachment-only send has no text of its own to validate. */
-      const { admitInboxFilePayloadAsync, inboxFileBatchToken, inboxFileText, inboxFilePaths } = await import("@/lib/inboxFiles");
+      const { admitInboxFilePayloadAsync, inboxFileBatchToken, inboxFileText } = await import("@/lib/inboxFiles");
       const admittedFiles = await admitInboxFilePayloadAsync({ files: body.files }, person);
       if (admittedFiles.error) {
         return NextResponse.json({ error: admittedFiles.error.error }, { status: admittedFiles.error.status });
@@ -257,9 +260,12 @@ async function dispatchRuntimeCommand(
       const clientMessageKey = body.idempotencyKey ?? body.operationId;
       attachments.batch = inboxFileBatchToken(typeof clientMessageKey === "string" ? clientMessageKey : null);
       const text = typeof parsed.text === "string" ? parsed.text : "";
+      const storage = admittedFiles.files.length || Buffer.byteLength(text.trim(), "utf8") > MAX_STRUCTURED_TEXT_BYTES
+        ? messageFileStorage((dependencies.registry ?? agentRegistry)(), { conversationId: body.conversationId }) : inboxMessageFileStorage;
+      attachments.storage = storage;
       const prepared = kind === "inject"
-        ? { files: admittedFiles.files, payload: inboxFileText(text, inboxFilePaths(admittedFiles.files, attachments.batch)), textAttachment: undefined }
-        : prepareMessageFiles(text, admittedFiles.files, attachments.batch);
+        ? { files: admittedFiles.files, payload: inboxFileText(text, storage.paths(admittedFiles.files, attachments.batch)), textAttachment: undefined }
+        : prepareMessageFiles(text, admittedFiles.files, attachments.batch, storage.paths);
       attachments.files = [...prepared.files];
       attachments.textAttachment = prepared.textAttachment;
       parsed.text = prepared.payload;
@@ -283,10 +289,10 @@ async function dispatchRuntimeCommand(
      over a file already there — and staging, delivery and the release below
      take one turn per batch with every other request under the key. */
   if (attachments.files.length) {
-    const { enterInboxBatch, InboxFileConflictError, stageInboxFilesAsync } = await import("@/lib/inboxFiles");
+    const { enterInboxBatch, InboxFileConflictError } = await import("@/lib/inboxFiles");
     attachments.leave = await enterInboxBatch(attachments.batch);
     try {
-      attachments.staged = await stageInboxFilesAsync(attachments.files, attachments.batch);
+      attachments.staged = await attachments.storage!.stage(attachments.files, attachments.batch);
     } catch (error) {
       if (error instanceof InboxFileConflictError) {
         return NextResponse.json({ error: error.message, recovery: "query or replay the original Viewer idempotency key" }, { status: 409 });
@@ -490,7 +496,7 @@ export async function handleRuntimeCommand(
     /* Only what this request created, and only while no other request has
        staged it since, is released; the turn ends after that. */
     try {
-      if (attachments.staged) (await import("@/lib/inboxFiles")).settleInboxFiles(attachments.staged, attachments.outcome);
+      if (attachments.staged) await attachments.storage!.settle(attachments.staged, attachments.outcome);
     } finally {
       try {
         attachments.leave?.();

@@ -59,6 +59,9 @@ import {
 } from "./dependencies";
 import { recordDeliveryIngress } from "@/lib/runtime/deliveryProgress";
 import { admitConversationMember } from "@/lib/team/authorship";
+import { inboxMessageFileStorage, messageFileStorage, type MessageFileStorage } from "@/lib/agents/messageFiles";
+import { MAX_STRUCTURED_TEXT_BYTES } from "@/lib/runtime/structuredContent";
+import type { StagedInboxFiles } from "@/lib/inboxFiles";
 
 interface TargetResponse {
   target: string | null;
@@ -589,15 +592,23 @@ export async function conversationHostPOST(req: NextRequest, options?: { actor: 
   let payloadText = text;
   let filePaths: string[] = [];
   let textAttachment: MessageTextAttachment | undefined;
+  let storage: MessageFileStorage;
+  let staged: StagedInboxFiles;
+  let leaveBatch: (() => void) | undefined;
   {
-    const { stageInboxFilesAsync, inboxFileBatchToken, withInboxBatch } = await import("@/lib/inboxFiles");
+    const { inboxFileBatchToken, enterInboxBatch } = await import("@/lib/inboxFiles");
     try {
+      storage = fileAdmission.files.length || Buffer.byteLength(text.trim(), "utf8") > MAX_STRUCTURED_TEXT_BYTES
+        ? messageFileStorage(agentRegistry(), { conversationId: authoredConversation, path: filePath }) : inboxMessageFileStorage;
       const batch = inboxFileBatchToken(clientMessageId);
-      const prepared = prepareMessageFiles(text, fileAdmission.files, batch);
+      const prepared = prepareMessageFiles(text, fileAdmission.files, batch, storage.paths);
       textAttachment = prepared.textAttachment;
       payloadText = prepared.payload;
-      filePaths = (await withInboxBatch(batch, () => stageInboxFilesAsync(prepared.files, batch))).filePaths;
+      leaveBatch = await enterInboxBatch(batch);
+      staged = await storage.stage(prepared.files, batch);
+      filePaths = staged.filePaths;
     } catch (error) {
+      leaveBatch?.();
       return NextResponse.json({
         error: error instanceof Error ? error.message : "attachments could not be saved",
       }, { status: 500 });
@@ -609,70 +620,73 @@ export async function conversationHostPOST(req: NextRequest, options?: { actor: 
      fate could not be established: see `attachmentRetention.ts` for why "not
      ok" is the wrong key to hang a deletion on. */
   const releaseAttachments = async (outcome: AttachmentDeliveryOutcome): Promise<void> => {
-    if (!filePaths.length || !attachmentsAreOrphaned(outcome)) return;
-    (await import("@/lib/inboxFiles")).deleteInboxFiles(filePaths);
-    filePaths = [];
+    if (!filePaths.length) return;
+    await storage.settle(staged, outcome);
+    if (attachmentsAreOrphaned(outcome)) filePaths = [];
   };
   const attachmentField = () => (filePaths.length ? { filePaths, ...(textAttachment ? { textAttachment } : {}) } : {});
 
-  const structuredEnabled = structuredHostsEnabled();
-  if (structuredEnabled) {
-    const revoked = actorRejection(); if (revoked) return revoked;
-  }
-  try { admitConversationMember(sender, authoredConversation, filePath); }
-  catch {
-    await releaseAttachments("refused");
-    return NextResponse.json({ error: "conversation authority could not be recorded" }, { status: 503 });
-  }
-  const selected = await dispatchConversationMessage({
-    path: filePath,
-    ...(conversationId ? { conversationId } : {}),
-    ...(typeof body.clientMessageId === "string" ? { clientMessageId: body.clientMessageId.slice(0, 128) } : {}),
-    // Only admission's authenticated durable send can choose a relay replay
-    // operation; caller-supplied operation IDs grant no such authority.
-    ...(relay?.operationId ? { operationId: relay.operationId } : {}),
-    text: payloadText.trim(),
-    ...(policy ? { policy } : {}),
-    images,
-    ...(origin ? { origin } : {}),
-  } satisfies StructuredMessageRequest, {
-    pid: hasPid ? pid : null,
-    path: filePath,
-    ...(conversationId ? { conversationId } : {}),
-    ...(typeof body.clientMessageId === "string" ? { clientMessageId: body.clientMessageId.slice(0, 128) } : {}),
-    text: payloadText,
-    ...(policy ? { policy } : {}),
-    images,
-    ...(origin ? { origin } : {}),
-    // The "on resume" profile (issue #241 §4): honored only when this send
-    // reopens a finished conversation; a live pane ignores it.
-    ...(typeof body.model === "string" ? { resumeModel: body.model } : {}),
-    ...(typeof body.effort === "string" ? { resumeEffort: body.effort } : {}),
-    ...(typeof body.fast === "boolean" ? { resumeFast: body.fast } : {}),
-  } satisfies ConversationMessage, {
-    structured: request => structuredEnabled ? dependencies.enqueueStructuredMessage(request) : Promise.resolve(null),
-    legacy: async (request): Promise<DeliveryOutcome | NextResponse<ApiError>> => {
+  try {
+    const structuredEnabled = structuredHostsEnabled();
+    if (structuredEnabled) {
       const revoked = actorRejection();
-      return revoked ?? dependencies.deliverConversationMessage(request);
-    },
-  });
-  if (selected.transport === "structured") {
-    const structured = selected.result;
-    recordDeliveryIngress(structured.operationId, ingressAt);
-    await releaseAttachments(structuredAttachmentOutcome(structured));
-    if (structured.ok) settleMessageAuthor(authorClaim);
-    const { status, ...response } = structured.ok ? { ...structured, status: 200 } : structured;
-    return NextResponse.json({ ...response, ...attachmentField() }, { status });
-  }
-  const outcome = selected.result;
-  if (outcome instanceof NextResponse) return outcome;
-  recordDeliveryIngress(outcome.operationId, ingressAt);
-  /* `started` actuation is the uncertain case the image path also keeps: the
-     agent may already hold the message, so its attachments stay readable. */
-  await releaseAttachments(outcome.ok
-    ? "accepted"
-    : outcome.actuation === "started" ? "uncertain" : "refused");
-  if (!outcome.ok) return respond(outcome);
-  settleMessageAuthor(authorClaim);
-  return NextResponse.json({ ...outcome, ...attachmentField() });
+      if (revoked) { await releaseAttachments("refused"); return revoked; }
+    }
+    try { admitConversationMember(sender, authoredConversation, filePath); }
+    catch {
+      await releaseAttachments("refused");
+      return NextResponse.json({ error: "conversation authority could not be recorded" }, { status: 503 });
+    }
+    const selected = await dispatchConversationMessage({
+      path: filePath,
+      ...(conversationId ? { conversationId } : {}),
+      ...(typeof body.clientMessageId === "string" ? { clientMessageId: body.clientMessageId.slice(0, 128) } : {}),
+      // Only admission's authenticated durable send can choose a relay replay
+      // operation; caller-supplied operation IDs grant no such authority.
+      ...(relay?.operationId ? { operationId: relay.operationId } : {}),
+      text: payloadText.trim(),
+      ...(policy ? { policy } : {}),
+      images,
+      ...(origin ? { origin } : {}),
+    } satisfies StructuredMessageRequest, {
+      pid: hasPid ? pid : null,
+      path: filePath,
+      ...(conversationId ? { conversationId } : {}),
+      ...(typeof body.clientMessageId === "string" ? { clientMessageId: body.clientMessageId.slice(0, 128) } : {}),
+      text: payloadText,
+      ...(policy ? { policy } : {}),
+      images,
+      ...(origin ? { origin } : {}),
+      // The "on resume" profile (issue #241 §4): honored only when this send
+      // reopens a finished conversation; a live pane ignores it.
+      ...(typeof body.model === "string" ? { resumeModel: body.model } : {}),
+      ...(typeof body.effort === "string" ? { resumeEffort: body.effort } : {}),
+      ...(typeof body.fast === "boolean" ? { resumeFast: body.fast } : {}),
+    } satisfies ConversationMessage, {
+      structured: request => structuredEnabled ? dependencies.enqueueStructuredMessage(request) : Promise.resolve(null),
+      legacy: async (request): Promise<DeliveryOutcome | NextResponse<ApiError>> => {
+        const revoked = actorRejection();
+        return revoked ?? dependencies.deliverConversationMessage(request);
+      },
+    });
+    if (selected.transport === "structured") {
+      const structured = selected.result;
+      recordDeliveryIngress(structured.operationId, ingressAt);
+      await releaseAttachments(structuredAttachmentOutcome(structured));
+      if (structured.ok) settleMessageAuthor(authorClaim);
+      const { status, ...response } = structured.ok ? { ...structured, status: 200 } : structured;
+      return NextResponse.json({ ...response, ...attachmentField() }, { status });
+    }
+    const outcome = selected.result;
+    if (outcome instanceof NextResponse) { await releaseAttachments("refused"); return outcome; }
+    recordDeliveryIngress(outcome.operationId, ingressAt);
+    /* `started` actuation is the uncertain case the image path also keeps: the
+       agent may already hold the message, so its attachments stay readable. */
+    await releaseAttachments(outcome.ok
+      ? "accepted"
+      : outcome.actuation === "started" ? "uncertain" : "refused");
+    if (!outcome.ok) return respond(outcome);
+    settleMessageAuthor(authorClaim);
+    return NextResponse.json({ ...outcome, ...attachmentField() });
+  } finally { leaveBatch?.(); }
 }

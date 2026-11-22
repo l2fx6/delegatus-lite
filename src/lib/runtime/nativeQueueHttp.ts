@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import type { AttachmentDeliveryOutcome } from "@/lib/attachmentRetention";
 import {
-  admitInboxFilePayloadAsync, InboxFileConflictError, inboxFileBatchToken, inboxFilePaths, inboxFileText,
-  settleInboxFiles, stageInboxFilesAsync, withInboxBatch, type InboxFileUpload, type StagedInboxFiles,
+  admitInboxFilePayloadAsync, InboxFileConflictError, inboxFileBatchToken, inboxFileText,
+  withInboxBatch, type InboxFileUpload, type StagedInboxFiles,
 } from "@/lib/inboxFiles";
 import { operatorBrowserRequest } from "@/lib/agent/operatorAuthority";
 import { agentRegistry, DeliveryReservationConflictError, type AgentRegistry, type DeliveryOperationOwner, type DirectAdmissionIdentity } from "@/lib/agent/registry";
@@ -27,6 +27,7 @@ import { admitRuntimeImagePayload, type RuntimeImageAdmissionResult } from "./ru
 import { runtimeImageStore, type RuntimeImageUpload } from "./runtimeImageStore";
 import type { StructuredImageRef } from "./structuredContent";
 import { kickStructuredDeliveryQueue } from "./structuredDeliverySignal";
+import { messageFileStorage, type MessageFileStorage } from "@/lib/agents/messageFiles";
 
 interface Dependencies {
   client(): RuntimeHostClient | null;
@@ -98,6 +99,7 @@ export async function handleNativeQueue(request: NextRequest, dependencies: Depe
   catch { return NextResponse.json({ error: "invalid JSON" }, { status: 400 }); }
   let files: InboxFileUpload[] = [];
   let batch = "";
+  let storage: MessageFileStorage | undefined;
   /* #1629: the composer stages attachments as bytes, exactly as it does for an
      ordinary send, so a queued message must be able to carry them. The bytes are
      admitted and content-addressed HERE and the command carries refs — the same
@@ -141,7 +143,9 @@ export async function handleNativeQueue(request: NextRequest, dependencies: Depe
         files = admitted.files;
         const key = payload.idempotencyKey ?? payload.operationId;
         batch = inboxFileBatchToken(typeof key === "string" ? key : null);
-        body = { ...rest, text: inboxFileText(typeof rest.text === "string" ? rest.text : "", inboxFilePaths(files, batch)) };
+        try { storage = messageFileStorage((dependencies.registry ?? agentRegistry)(), { conversationId: payload.conversationId }); }
+        catch { return NextResponse.json({ error: "attachment recipient is unavailable" }, { status: 503 }); }
+        body = { ...rest, text: inboxFileText(typeof rest.text === "string" ? rest.text : "", storage.paths(files, batch)) };
       }
     }
   }
@@ -282,7 +286,7 @@ export async function handleNativeQueue(request: NextRequest, dependencies: Depe
       }
       return NextResponse.json({ error: message, recovery: "query or replay the original Viewer idempotency key" }, { status: conflict ? 409 : 503 });
     } finally {
-      if (staged) settleInboxFiles(staged, outcome);
+      if (staged) await storage!.settle(staged, outcome);
     }
   };
   if (!files.length) return admit(null);
@@ -293,7 +297,7 @@ export async function handleNativeQueue(request: NextRequest, dependencies: Depe
      can reuse a file while this one may still delete it. */
   return withInboxBatch(batch, async () => {
     let staged: StagedInboxFiles;
-    try { staged = await stageInboxFilesAsync(files, batch); }
+    try { staged = await storage!.stage(files, batch); }
     catch (error) {
       if (error instanceof InboxFileConflictError) {
         return NextResponse.json({ error: error.message, recovery: "query or replay the original Viewer idempotency key" }, { status: 409 });

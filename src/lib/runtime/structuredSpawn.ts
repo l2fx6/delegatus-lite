@@ -25,6 +25,8 @@ import { explicitLaunchProfileSandbox, launchProfileEngineReadOnly, type LaunchP
 import { learnedRulesForLaunchProfile, memoryStartIdentity } from "@/lib/memory/roleLaunch";
 import { agentBlockForConversation } from "@/lib/agents/block";
 import { agentEngineAccessForConversation, claudeAgentRunOptions, codexAgentAccessOptions } from "@/lib/agents/engineAccess";
+import { agentRunFromMemberships } from "@/lib/agents/levels";
+import { runScratchDirectory } from "@/lib/agents/knowledgeSnapshot";
 import { withAgentMemorySelector } from "@/lib/agents/memory";
 import { codexNativeMemoryEnabled } from "@/lib/agent/codexSpawnPolicy";
 import type { SpawnAccountAdmission } from "@/lib/agent/accountLiveness";
@@ -2170,9 +2172,20 @@ export async function claudeStructuredHostOptions(
   agentRole?: string | null,
 ) {
   const profile = input.spec.launchProfile ?? {} as LaunchProfile;
+  const conversationId = input.receipt?.conversationId;
+  const agentRun = conversationId && input.registry
+    ? agentRunFromMemberships(input.registry.conversationMemberships(conversationId as ViewerConversationId))
+    : null;
+  // Chat previously used the shared agent home as cwd. Claude grants its cwd
+  // to restricted file tools, which exposed every sibling conversation's run.
+  // A chat now starts and resumes inside its own run folder. Ask Work keeps its
+  // project worktree cwd and receives only its own scratch through addDirs.
+  const cwd = agentRun?.mode === "chat" && conversationId
+    ? runScratchDirectory(agentRun.agentId, conversationId)
+    : input.spec.cwd;
   const launchPaths = claudeHostLaunchPaths(input.account);
   return {
-    cwd: input.spec.cwd,
+    cwd,
     claudeProjectsDir: input.account.transcriptRoot,
     ...launchPaths,
     providerAccount: Boolean(input.account.claudeProvider),

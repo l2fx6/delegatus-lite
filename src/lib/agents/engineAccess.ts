@@ -4,7 +4,6 @@ import { agentEngineAccess, agentRunFromMemberships, effectiveRunLevel, type Age
 import { RUN_CONVERSATION_ID } from "./knowledgeStore";
 import { runScratchDirectory } from "./knowledgeSnapshot";
 import { getAgent } from "./store";
-import path from "node:path";
 
 /**
  * The engine tool list one engine start of an agent run gets
@@ -34,9 +33,11 @@ export function agentEngineAccessForConversation(
 /**
  * The Claude host options of an agent run, empty for an ordinary conversation:
  * the tool list, the mark that makes the host start a restricted run in a
- * permission mode the CLI accepts (`agentRun`), and the run's knowledge copy as
+ * permission mode the CLI accepts (`agentRun`), and the run's scratch as
  * an additional folder, because a restricted run's file tools reach only its
  * working directories and a Work ask's working directory is its worktree.
+ * This one run folder holds its knowledge copy and operator attachments; no
+ * agent home, inbox or sibling run is added to the allowed directories.
  * `sandbox` is the launch profile's: the restricted boundary does not confine a
  * shell, so a restricted Work run starts without one (levels.ts).
  */
@@ -51,7 +52,7 @@ export function claudeAgentRunOptions(
   return {
     ...(access.claudeTools ? { tools: access.claudeTools } : {}),
     agentRun: true,
-    ...(run && RUN_CONVERSATION_ID.test(conversationId!) ? { addDirs: [path.join(runScratchDirectory(run.agentId, conversationId!), "knowledge")] } : {}),
+    ...(run && RUN_CONVERSATION_ID.test(conversationId!) ? { addDirs: [runScratchDirectory(run.agentId, conversationId!)] } : {}),
   };
 }
 
