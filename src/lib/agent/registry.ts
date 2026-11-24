@@ -9035,6 +9035,33 @@ export class AgentRegistry {
     });
   }
 
+  /** A stopped binding hands its captured tree back to the termination that
+      owns it. Its final events are already in the ledger, but a full terminal
+      checkpoint must not erase the captured root or scope. Acknowledge only
+      that cursor and release the same writer, atomically. */
+  releaseCapturedStructuredHostClaim(
+    key: SessionKey,
+    owner: string,
+    claimEpoch: number,
+    expectedRoot: Readonly<ProcessIdentity>,
+    eventCursor: number,
+  ): AgentRegistryEntry | null {
+    if (!Number.isSafeInteger(eventCursor) || eventCursor < 0) throw new Error("structured host event cursor is invalid");
+    return this.mutate(file => {
+      const entry = file.entries[sessionKeyId(key)];
+      const host = entry?.structuredHost;
+      if (!entry || !host || entry.claimOwner !== owner || entry.claimEpoch !== claimEpoch
+        || host.writerClaimEpoch !== claimEpoch || !host.process
+        || !sameRecordedProcessIdentity(host.process, expectedRoot)
+        || !entry.structuredTerminationSurvivors?.some(identity => sameRecordedProcessIdentity(identity, expectedRoot))
+        || eventCursor < host.eventCursor) return null;
+      host.eventCursor = eventCursor;
+      entry.claimOwner = null;
+      entry.updatedAt = now();
+      return clone(entry);
+    });
+  }
+
   /** Cross-process operation lock. Stale owners include their process start
       identity and may be recovered by an explicit caller after verification. */
   async withOperationLock<T>(key: SessionKey, owner: ProcessIdentity, fn: () => Promise<T>, options?: { waitMs: number }): Promise<T> {

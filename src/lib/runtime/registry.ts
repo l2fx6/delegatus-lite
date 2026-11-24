@@ -242,7 +242,7 @@ async function bindStructuredHostPersistence(
   const checkpointRetryCapMs = Math.max(checkpointRetryMs,
     Math.min(cursorDebounceMs || DEFAULT_CURSOR_DEBOUNCE_MS, DEFAULT_CURSOR_DEBOUNCE_MS));
   let checkpointRetryDelayMs = 0;
-  const persist = async (state: HostState, terminal = false): Promise<AgentRegistryEntry> => {
+  const persist = async (state: HostState, terminal = false, finalFlush = false): Promise<AgentRegistryEntry> => {
     try {
       const columns = columnsFromState(state, writerClaimEpoch);
       const persisted = await registry.deliveryWriteOrBusy({ label: "registry.host-checkpoint" }, () => registry.setStructuredHostClaimed(
@@ -258,8 +258,17 @@ async function bindStructuredHostPersistence(
       if (!persisted) {
         /* Two refusals share one null. A captured termination tree holds the row
            while this writer still owns it; a lost claim means another writer does. */
-        if ((!terminal || ownCapture) && registry.structuredHostWriteHeldByTermination(key, claimOwner, writerClaimEpoch)) {
-          throw new StructuredHostWriteHeld();
+        if (registry.structuredHostWriteHeldByTermination(key, claimOwner, writerClaimEpoch)) {
+          if (terminal && !ownCapture) {
+            // Dead can precede more shutdown events, and Codex health stays
+            // dead even after its unhosted event. Release's explicit flush
+            // acknowledges that final snapshot; keep listening until then.
+            if (state.status !== "unhosted" && !finalFlush) throw new StructuredHostWriteHeld();
+            const root = columnsFromState(initialState, writerClaimEpoch).process;
+            const released = root && await registry.deliveryWriteOrBusy({ label: "registry.host-captured-release" },
+              () => registry.releaseCapturedStructuredHostClaim(key, claimOwner, writerClaimEpoch, root, state.eventCursor));
+            if (released) return released;
+          } else throw new StructuredHostWriteHeld();
         }
         throw new StructuredHostClaimLost();
       }
@@ -283,6 +292,7 @@ async function bindStructuredHostPersistence(
   let claimReleased = false;
   let pendingState: HostState | null = null;
   let pendingMaterial = false;
+  let pendingFinalFlush = false;
   let lastQueuedState = initialState;
   let cursorTimer: ReturnType<typeof setTimeout> | null = null;
   let unsubscribe = () => {};
@@ -366,17 +376,19 @@ async function bindStructuredHostPersistence(
       void withHostStopOrigin({ path: "host-checkpoint-failure", operationId: sessionKeyId(key) }, () => host.release()).catch(() => undefined);
     }
   };
-  const persistPending = async () => {
+  const persistPending = async (finalFlush = false) => {
     if (failed || stopped) return;
     const state = pendingState;
     const material = pendingMaterial;
+    finalFlush ||= pendingFinalFlush;
     pendingState = null;
     pendingMaterial = false;
+    pendingFinalFlush = false;
     clearCursorTimer();
     if (!state) return;
     const terminal = state.status === "unhosted" || (state.status === "dead" && state.pid === null);
     try {
-      await persist(state, terminal);
+      await persist(state, terminal, finalFlush);
       if (terminal) {
         claimReleased = true;
         stopped = true;
@@ -387,7 +399,7 @@ async function bindStructuredHostPersistence(
       // for the paced retry, without releasing a host whose claim is unproven.
       if (error instanceof StructuredHostClaimLost) {
         await fail();
-      } else if (terminal && error instanceof StructuredHostWriteHeld) {
+      } else if (terminal && ownCapture && error instanceof StructuredHostWriteHeld) {
         heldTerminal = pendingState ?? state;
         pendingState = null;
         clearCursorTimer();
@@ -398,6 +410,7 @@ async function bindStructuredHostPersistence(
       } else {
         pendingState ??= state;
         pendingMaterial ||= material;
+        pendingFinalFlush ||= finalFlush;
         clearCursorTimer();
         schedulePending(error instanceof StructuredHostWriteHeld ? cursorDebounceMs : checkpointRetryDelayMs);
       }
@@ -483,7 +496,7 @@ async function bindStructuredHostPersistence(
       return;
     }
     try {
-      await persistPending();
+      await persistPending(true);
     } catch (error) {
       /* A held final checkpoint is dropped; the caller stopping this binding
          keeps deciding about the host. */
@@ -556,7 +569,7 @@ async function bindStructuredHostPersistence(
   }
   if (stopped) unsubscribe();
   const binding = Object.assign(stop, {
-    flush: () => withoutOperationLease(() => enqueue(() => withoutOperationLease(persistPending))),
+    flush: () => withoutOperationLease(() => enqueue(() => withoutOperationLease(() => persistPending(true)))),
   });
   hostPersistence.set(host, binding);
   host.setPersistenceFlush?.(binding.flush);

@@ -9,8 +9,9 @@ import { AgentRegistry, RegistryWriterBusyError, type AgentRegistryEntry, type P
 
 import type { ClaudeStreamBrokerHost } from "./claudeStreamBrokerHost";
 import type { CodexAppServerHost } from "./codexAppServerHost";
+import type { CopilotAcpHost } from "./copilotAcpHost";
 import type { HostState } from "./engineHost";
-import { bindClaudeHostPersistence, bindCodexHostPersistence, DEFAULT_CURSOR_DEBOUNCE_MS, type StructuredHostPersistenceOptions, type StructuredHostPersistenceStop } from "./registry";
+import { bindClaudeHostPersistence, bindCodexHostPersistence, bindCopilotHostPersistence, DEFAULT_CURSOR_DEBOUNCE_MS, type StructuredHostPersistenceOptions, type StructuredHostPersistenceStop } from "./registry";
 import { beginLegacySpawnReceiptFixture } from "@/lib/agent/registryTestFixtures";
 import { captureProcessIdentity } from "@/lib/processIdentity";
 import { OperationLease } from "@/lib/operationLease";
@@ -78,6 +79,7 @@ class RecordingRegistry {
 
   readonly writes: Array<{ columns: StructuredHostColumns; status: string; releaseClaim: boolean }> = [];
   readonly releases: number[] = [];
+  readonly capturedReleases: number[] = [];
   acceptWrites = true;
   /** A refused write whose row is held by a captured termination tree. */
   heldByTermination = false;
@@ -100,6 +102,14 @@ class RecordingRegistry {
 
   releaseStructuredHostClaim(_key: unknown, _owner: string, epoch: number): void {
     this.releases.push(epoch);
+  }
+
+  releaseCapturedStructuredHostClaim(
+    _key: unknown, _owner: string, epoch: number, _root: ProcessIdentity, eventCursor: number,
+  ): AgentRegistryEntry | null {
+    if (!this.heldByTermination) return null;
+    this.capturedReleases.push(eventCursor);
+    return { claimOwner: null, claimEpoch: epoch, structuredHost: { eventCursor } } as AgentRegistryEntry;
   }
 }
 
@@ -154,6 +164,100 @@ const binders: Array<[string, Binder]> = [
 ];
 
 const drainCheckpoints = () => new Promise<void>(resolve => setImmediate(resolve));
+
+for (const engine of ["codex", "claude", "copilot"] as const) {
+  test(`${engine} captured shutdown retries its final cursor without surrendering custody on a busy write`, async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "captured-cursor-"));
+    const filename = path.join(directory, "registry.json");
+    const registry = new AgentRegistry(filename, undefined, undefined, { sqliteMode: "sqlite" });
+    const key = { engine, sessionId: "captured-cursor" };
+    const root = captureProcessIdentity(4242, undefined, "4242:100");
+    const scope = { unit: "delegatus-agent-cursor-fixture.scope", bootEpoch: root.bootEpoch! };
+    const host = new RecordingHost();
+    host.emit({ eventCursor: 1548, scope });
+    registry.upsert({ key, artifactPath: "/sessions/captured-cursor.jsonl", cwd: "/repo", accountId: null,
+      status: "idle", host: null, claimOwner: "writer", claimEpoch: 7, pendingAction: null,
+      structuredHost: { kind: engine === "codex" ? "codex-app-server" : engine === "claude" ? "claude-broker" : "copilot-acp",
+        endpoint: "stdio:4242", process: root, eventCursor: 1548, writerClaimEpoch: 7,
+        protocolVersion: "1", activeTurnRef: null, pendingAttention: [], activeFlags: [], scope } });
+    const options = { checkpointRetryMs: 10 };
+    const stop = engine === "codex"
+      ? await bindCodexHostPersistence(registry, key, host as unknown as CodexAppServerHost, "writer", 7, "unhosted", options)
+      : engine === "claude"
+        ? await bindClaudeHostPersistence(registry, key, host as unknown as ClaudeStreamBrokerHost, "writer", 7, "unhosted", options)
+        : await bindCopilotHostPersistence(registry, key, host as unknown as CopilotAcpHost, "writer", 7, "unhosted", options);
+    const original = registry.releaseCapturedStructuredHostClaim.bind(registry);
+    let busy = true;
+    const release = spyOn(registry, "releaseCapturedStructuredHostClaim").mockImplementation((...args) => {
+      if (busy) throw new RegistryWriterBusyError("registry.host-captured-release");
+      return original(...args);
+    });
+    const clock = checkpointClock();
+    try {
+      registry.captureStructuredTerminationSurvivors(key, root, [root], "idle-retirement");
+      const captured = registry.readOnlySnapshot().entries[`${engine}:${key.sessionId}`]!;
+      host.emit({ eventCursor: 1549, status: "dead", pid: null, processStartIdentity: null });
+      await drainCheckpoints();
+      expect(release).not.toHaveBeenCalled();
+      expect(registry.readOnlySnapshot().entries[`${engine}:${key.sessionId}`]).toEqual(captured);
+      // Codex retains dead in health after appending its unhosted event.
+      host.emit({ eventCursor: 1550, status: engine === "codex" ? "dead" : "unhosted", endpoint: "stdio:released" });
+      await expect(stop.flush()).rejects.toThrow(RegistryWriterBusyError);
+      expect(registry.readOnlySnapshot().entries[`${engine}:${key.sessionId}`]).toEqual(captured);
+      expect(host.releaseCalls).toBe(0);
+      busy = false;
+      await clock.advance(30_000);
+      const expected = { ...captured, claimOwner: null, structuredHost: { ...captured.structuredHost!, eventCursor: 1550 } };
+      const updated = registry.readOnlySnapshot().entries[`${engine}:${key.sessionId}`]!;
+      expect(updated).toEqual({ ...expected, updatedAt: updated.updatedAt });
+      registry.close();
+      // Read the actual writer output from a new process, beyond binding memory.
+      const child = Bun.spawn([process.execPath, "--eval", `import { AgentRegistry } from ${JSON.stringify(path.join(import.meta.dir, "../agent/registry.ts"))};
+        const registry = new AgentRegistry(${JSON.stringify(filename)}, undefined, undefined, { sqliteMode: "sqlite" });
+        console.log(JSON.stringify(registry.readOnlySnapshot().entries[${JSON.stringify(`${engine}:${key.sessionId}`)}])); registry.close();`],
+      { stdout: "pipe", stderr: "pipe" });
+      const [output, error, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+      expect(code, error).toBe(0);
+      expect(JSON.parse(output)).toEqual(updated);
+    } finally {
+      busy = false;
+      release.mockRestore();
+      await stop();
+      clock.restore();
+      registry.close();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
+}
+
+test("captured cursor acknowledgement refuses changed fences and never invents progress", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "captured-cursor-fences-"));
+  const registry = new AgentRegistry(path.join(directory, "registry.json"), undefined, undefined, { sqliteMode: "sqlite" });
+  const root = captureProcessIdentity(4242, undefined, "4242:100");
+  const row = () => registry.readOnlySnapshot().entries[`codex:${KEY.sessionId}`]!;
+  try {
+    registry.upsert({ key: KEY, artifactPath: "/sessions/cursor.jsonl", cwd: "/repo", accountId: null,
+      status: "idle", host: null, claimOwner: "writer", claimEpoch: 7, pendingAction: null,
+      structuredHost: { kind: "codex-app-server", endpoint: "stdio:4242", process: root,
+        eventCursor: 1548, writerClaimEpoch: 7, protocolVersion: "1", activeTurnRef: null, pendingAttention: [], activeFlags: [] } });
+    expect(registry.releaseCapturedStructuredHostClaim(KEY, "writer", 7, root, 1550)).toBeNull();
+    registry.captureStructuredTerminationSurvivors(KEY, root, [root], "idle-retirement");
+    const captured = row();
+    for (const cursor of [-1, NaN, Infinity, 1.5]) {
+      expect(() => registry.releaseCapturedStructuredHostClaim(KEY, "writer", 7, root, cursor)).toThrow("cursor is invalid");
+      expect(row()).toEqual(captured);
+    }
+    expect(registry.releaseCapturedStructuredHostClaim(KEY, "other-writer", 7, root, 1550)).toBeNull();
+    expect(registry.releaseCapturedStructuredHostClaim(KEY, "writer", 8, root, 1550)).toBeNull();
+    expect(registry.releaseCapturedStructuredHostClaim(KEY, "writer", 7, { ...root, startIdentity: "replacement" }, 1550)).toBeNull();
+    expect(registry.releaseCapturedStructuredHostClaim(KEY, "writer", 7, root, 1547)).toBeNull();
+    expect(row()).toEqual(captured);
+    registry.upsert({ ...captured, structuredHost: { ...captured.structuredHost!, writerClaimEpoch: 8 } });
+    const changed = row();
+    expect(registry.releaseCapturedStructuredHostClaim(KEY, "writer", 7, root, 1550)).toBeNull();
+    expect(row()).toEqual(changed);
+  } finally { registry.close(); fs.rmSync(directory, { recursive: true, force: true }); }
+});
 
 /** Advance checkpoint timers without coupling retry gaps to machine load. */
 function checkpointClock() {
@@ -860,11 +964,12 @@ for (const [engine, bind] of binders) {
       registry.heldByTermination = true;
       host.emit({ eventCursor: 3, status: "unhosted", endpoint: "stdio:released", pid: null, processStartIdentity: null });
 
-      // The guard keeps the row's process and survivors; the writer gives up its claim as before.
+      // Only the cursor and writer claim change; the captured tree stays fenced.
       await stop.flush();
       expect(registry.writes.at(-1)).toMatchObject({ status: "unhosted", releaseClaim: true });
-      expect(registry.releases).toEqual([7]);
-      expect(host.releaseCalls).toBe(1);
+      expect(registry.capturedReleases).toEqual([3]);
+      expect(registry.releases).toEqual([]);
+      expect(host.releaseCalls).toBe(0);
     });
   });
 }
