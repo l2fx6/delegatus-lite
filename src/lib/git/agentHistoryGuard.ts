@@ -188,7 +188,7 @@ fi
   const hash = crypto.createHash("sha256").update(body).update(stageGitCommandScript()).digest("hex").slice(0, 24);
   // CLI shims enter the host namespace. Only HOME is mounted at the same
   // writable path there; container /tmp is private and /var/tmp is read-only.
-  const parent = path.resolve(source.HOME?.trim() || process.env.HOME?.trim() || os.homedir(), ".cache", "delegatus", "agent-git-hooks");
+  const parent = path.resolve(source.HOME?.trim() || process.env.HOME?.trim() || os.homedir(), ".cache", "delegatus-lite", "agent-git-hooks");
   let root = roots.get(parent);
   // A successor process may inherit a generated directory from its launcher.
   // Only reuse our exact layout and expected digest under this launch's HOME;

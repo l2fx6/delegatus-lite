@@ -23,7 +23,7 @@ function readTarget(filename: string): ViewerReleaseIdentity | null {
 const UNAVAILABLE = "HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
 
 /** Each accepted connection reads one atomically replaced release target. */
-export function serveViewerDeploymentProxy(targetFile: string, port = 8898, host = "127.0.0.1", options: { deferListen?: boolean } = {}): net.Server {
+export function serveViewerDeploymentProxy(targetFile: string, port = 8890, host = "127.0.0.1", options: { deferListen?: boolean } = {}): net.Server {
   const server = net.createServer({ pauseOnConnect: true }, (downstream) => {
     /* #1254: this listener is the stable endpoint, so a connection failure
        here must never reach the process. Bun 1.3.3 dropped a failed socket

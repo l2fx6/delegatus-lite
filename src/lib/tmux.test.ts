@@ -691,7 +691,7 @@ test("a refused tmux command delivery removes its private host-visible file", as
   const previousHome = process.env.HOME;
   const previousShim = process.env.LLV_DOCKER_NSENTER_SHIMS;
   Object.assign(process.env, { HOME: root, LLV_DOCKER_NSENTER_SHIMS: "1" });
-  const directory = path.join(root, ".cache", "delegatus", "tmux-commands");
+  const directory = path.join(root, ".cache", "delegatus-lite", "tmux-commands");
   const command = `printf '%s' '${"x".repeat(5000)}'`;
   try {
     for (const failAt of [1, 2, 3, 4]) {
@@ -727,7 +727,7 @@ test("file-backed Docker tmux delivery applies the adapter's host CLI paths befo
   fs.mkdirSync(path.dirname(hostBinary), { recursive: true });
   fs.writeFileSync(hostBinary, `#!/bin/sh\nexec '${process.execPath}' -e 'require("fs").writeFileSync(${JSON.stringify(output)}, JSON.stringify(process.argv.slice(1)))' -- "$@"\n`, { mode: 0o700 });
   Object.assign(process.env, { HOME: root, LLV_DOCKER_NSENTER_SHIMS: "1" });
-  const directory = path.join(root, ".cache", "delegatus", "tmux-commands");
+  const directory = path.join(root, ".cache", "delegatus-lite", "tmux-commands");
   const translate = (command: string) => {
     const result = spawnSync("sh", [wrapper, "delegatus-host-command-text", command], { encoding: "utf8" });
     return { code: result.status, stdout: result.stdout, stderr: result.stderr };

@@ -5,7 +5,7 @@ import path from "node:path";
 import { appDirIn } from "../../../bin/appDir.mjs";
 import { viewerComposeSnapshotPath } from "@/runtime-host/deploymentArtifacts";
 
-const DEFAULT_VIEWER_CONTROL_URL = "http://127.0.0.1:8898";
+const DEFAULT_VIEWER_CONTROL_URL = "http://127.0.0.1:8890";
 
 type ControlEnvironment = Readonly<Record<string, string | undefined>>;
 

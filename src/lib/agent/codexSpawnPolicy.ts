@@ -80,7 +80,7 @@ export function readCodexFeatures(binary: string, source: NodeJS.ProcessEnv = pr
   // namespace. Its probe files must live on that shared mount as well.
   const hostShim = source.LLV_DOCKER_NSENTER_SHIMS === "1";
   const sharedHome = source.HOME ?? os.homedir();
-  const base = hostShim ? path.join(sharedHome, ".cache", "delegatus", "codex-feature-probes") : os.tmpdir();
+  const base = hostShim ? path.join(sharedHome, ".cache", "delegatus-lite", "codex-feature-probes") : os.tmpdir();
   fs.mkdirSync(base, { recursive: true, mode: 0o700 });
   const root = fs.mkdtempSync(path.join(base, "delegatus-codex-features-"));
   try {

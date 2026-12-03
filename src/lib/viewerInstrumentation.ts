@@ -641,7 +641,7 @@ export async function initializeOperatorSpawnCapabilityAtStartup(
   /* Under the CLI launcher its own banner names the URL, with the key when
      one gates this start. */
   if (startupDiagnosticsQuiet(env)) return;
-  const port = env.PORT?.trim() || "8898";
+  const port = env.PORT?.trim() || "8890";
   log(`[viewer] Open http://127.0.0.1:${port}.`);
 }
 

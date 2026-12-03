@@ -154,7 +154,7 @@ export class CodexSocketTransport extends EventEmitter implements CodexTransport
     launch?: (command: string, args: string[], options: SpawnOptionsWithoutStdio,
       base: (command: string, args: string[], options: SpawnOptionsWithoutStdio) => ChildProcessWithoutNullStreams) => Promise<ChildProcessWithoutNullStreams>,
   ): Promise<CodexSocketTransport> {
-    const root = path.join(process.env.HOME ?? os.homedir(), ".cache", "delegatus", "s");
+    const root = path.join(process.env.HOME ?? os.homedir(), ".cache", "delegatus-lite", "s");
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     if (Buffer.byteLength(root) > 72) throw new Error("Codex callback socket directory exceeds the native socket path limit");
     const directory = fs.mkdtempSync(path.join(root, "dlg-codex-"));

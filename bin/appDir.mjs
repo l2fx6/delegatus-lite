@@ -18,13 +18,13 @@ import { join } from "node:path";
  *
  * Nothing here moves or copies data.
  */
-export const APP_DIR = "delegatus";
+export const APP_DIR = "delegatus-lite";
 /** The app dir every install before the rename used. */
-export const LEGACY_APP_DIR = "agent-log-viewer";
+export const LEGACY_APP_DIR = APP_DIR; // delegatus-lite: never read a Delegatus install
 /** The app dir before that one, still read as a fallback for config files. */
-export const FORMER_APP_DIR = "live-log-viewer";
+export const FORMER_APP_DIR = APP_DIR;
 /** Every name the app dir has had, newest first. */
-export const APP_DIR_NAMES = [APP_DIR, LEGACY_APP_DIR, FORMER_APP_DIR];
+export const APP_DIR_NAMES = [APP_DIR];
 
 function isRealDirectory(candidate) {
   try { return lstatSync(candidate).isDirectory(); } catch { return false; }

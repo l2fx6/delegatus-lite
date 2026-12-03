@@ -26,7 +26,7 @@ import { INTERNAL_SERVICE_HEADER, internalServiceTagFor, OPERATOR_SPAWN_CAPABILI
 import { generatePassphrase, isSealedBundle, sealBundle, TransferSealError, unsealBundle } from "./transferSeal.mjs";
 import { viewerBootGateKey } from "./viewerGateKey.mjs";
 
-const DEFAULT_PORT = 8898;
+const DEFAULT_PORT = 8890;
 
 function detectLang(env) {
   const explicit = (env.LLV_LANG || env.DELEGATUS_LANG || "").toLowerCase();

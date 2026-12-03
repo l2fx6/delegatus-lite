@@ -13,7 +13,7 @@ import path from "node:path";
 export const VIEWER_ENTRIES_FILE = "viewer-entries.json";
 
 export interface ViewerEntries {
-  /** The stable port, 8898 unless `LLV_VIEWER_PORT` moved it. */
+  /** The stable port, 8890 unless `LLV_VIEWER_PORT` moved it. */
   stablePort: number;
   /** `local-entry` when a gateway file made the stable port the local entry
       at boot (whether it vouches is re-read per request); `pipe` otherwise. */

@@ -79,3 +79,4 @@ evidence/**/*.png
 # carry no privacy-manifest provenance and stay out of the commit. Its one-shot
 # driver was deleted in #1761.
 /.artifacts/
+tsconfig.lite.tsbuildinfo

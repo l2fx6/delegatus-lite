@@ -43,7 +43,7 @@ let stopStartedProcesses;
    state is read so the claim is never late. */
 if (!process.env.LLV_STATE_OWNER) process.env.LLV_STATE_OWNER = "launcher";
 
-const DEFAULT_PORT = 8898;
+const DEFAULT_PORT = 8890;
 const DEFAULT_HOSTNAME = "127.0.0.1";
 const READINESS_TIMEOUT_MS = 90_000;
 const READINESS_INTERVAL_MS = 200;
@@ -1632,10 +1632,7 @@ function isDirectory(dir) {
 function stateDirectory() {
   if (process.env.LLV_STATE_DIR?.trim()) return process.env.LLV_STATE_DIR.trim();
   const config = process.env.XDG_CONFIG_HOME?.trim() || join(homedir(), ".config");
-  const preferred = join(config, "delegatus");
-  const legacy = join(config, "agent-log-viewer");
-  const app = isRealDirectory(preferred) ? preferred : isDirectory(legacy) ? legacy : preferred;
-  return join(app, "state");
+  return join(config, "delegatus-lite", "state");
 }
 
 function releaseLauncher() {

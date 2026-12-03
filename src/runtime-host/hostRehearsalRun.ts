@@ -7,7 +7,7 @@
    singleton-fence succession between them, and holds the stable listener the
    succession handed over. Everything it touches is created here and removed
    here: a private state directory, a private socket, an ephemeral loopback
-   port. It never reads the operator's state directory and never binds 8898.
+   port. It never reads the operator's state directory and never binds 8890.
 
    The succession is a rollback across the two Docker spellings
    (docs/design/rename-delegatus.md §6.6). The first generation is a release

@@ -95,7 +95,7 @@ export async function runTeamCommand(args, context) {
       new Date(now + RECOVERY_TTL_MS).toISOString(),
     );
     const owner = db.get("SELECT name FROM members WHERE role = 'owner' AND status = 'active' LIMIT 1");
-    const origin = (option(args, "--origin") ?? env.LLV_TS_URL?.replace(/\/?(\?.*)?$/, "") ?? `http://127.0.0.1:${context.port ?? 8898}`).replace(/\/+$/, "");
+    const origin = (option(args, "--origin") ?? env.LLV_TS_URL?.replace(/\/?(\?.*)?$/, "") ?? `http://127.0.0.1:${context.port ?? 8890}`).replace(/\/+$/, "");
     const url = new URL(`/join/${code}`, `${origin}/`);
     if (env.LLV_TOKEN) url.searchParams.set("k", env.LLV_TOKEN);
     log(owner ? `Open this link to sign in as ${owner.name} (the owner). It works once, for 15 minutes:` : "Open this link to become the owner. It works once, for 15 minutes:");

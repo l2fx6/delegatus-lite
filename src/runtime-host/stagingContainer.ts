@@ -15,7 +15,7 @@ import { DOCKER_NAMES } from "./dockerNames";
 /**
  * Staging deployment target (#659). One fixed pair of containers serves the
  * `stage` branch beside prod: same image build path, simple replace (no
- * blue-green), own state dir. Front ports on this host: 8898 prod front
+ * blue-green), own state dir. Front ports on this host: 8890 prod front
  * proxy, 8899 staging viewer (this constant), 8901 test compose default,
  * 18000–19999 prod blue-green candidates.
  */
@@ -105,7 +105,7 @@ function assertIsolatedStateDir(context: StagingContainerContext): void {
    release-bearing knob is repinned into the staging state dir and port. The
    compose snapshot names prod's viewer-release.json, prod's journal and the
    prod front port; stripping the release pair (#659) was not enough, because
-   the Viewer MCP server an agent runs falls back to 127.0.0.1:8898 when it has
+   the Viewer MCP server an agent runs falls back to 127.0.0.1:8890 when it has
    no port, so a staging stage agent's control calls reached production (#1683).
    The structured hosts forward exactly LLV_STATE_DIR, LLV_VIEWER_DEPLOY_TARGET
    and LLV_VIEWER_PORT to the agents they launch, which is what makes these the

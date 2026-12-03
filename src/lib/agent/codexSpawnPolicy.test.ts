@@ -256,7 +256,7 @@ test("host-namespace discovery keeps shim HOME and isolates config on the shared
     const binary = path.join(root, "fixture-cli");
     fs.writeFileSync(binary, '#!/bin/sh\n[ "$PWD" = "$HOME" ] || exit 1\n[ -d "$CODEX_HOME" ] || exit 2\ncase "$CODEX_HOME" in "$HOME"/.cache/delegatus/codex-feature-probes/*) ;; *) exit 3 ;; esac\nprintf "multi_agent stable true\\n"\n', { mode: 0o700 });
     expect(readCodexFeatures(binary, { ...process.env, HOME: root, LLV_DOCKER_NSENTER_SHIMS: "1" })).toEqual([{ name: "multi_agent", stage: "stable", enabled: true }]);
-    expect(fs.readdirSync(path.join(root, ".cache", "delegatus", "codex-feature-probes"))).toEqual([]);
+    expect(fs.readdirSync(path.join(root, ".cache", "delegatus-lite", "codex-feature-probes"))).toEqual([]);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 

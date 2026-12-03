@@ -66,7 +66,7 @@ export function formatDoctor(report, lang = "en") {
 export async function runDoctorCommand(args, { lang = "en", run = runDoctor, log = console.log } = {}) {
   const copy = COPY[lang];
   let json = false;
-  let port = 8898;
+  let port = 8890;
   let seenPort = false;
   for (let i = 0; i < args.length; i++) {
     if (["--help", "-h"].includes(args[i]) && args.length === 1) { log(copy.usage); return 0; }

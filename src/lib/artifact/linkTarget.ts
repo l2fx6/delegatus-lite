@@ -145,7 +145,7 @@ function transcriptTarget(path: string, question = false): ViewerHashTarget {
  *
  * `viewerHosts` names the hosts (with port) the viewer itself is served on;
  * loopback hosts on any port always count, because agents write
- * `http://127.0.0.1:8898/#f=…` whichever address the operator opened.
+ * `http://127.0.0.1:8890/#f=…` whichever address the operator opened.
  */
 export function resolveLink(raw: string, options: { viewerHosts?: readonly string[] } = {}): LinkTarget | null {
   const value = raw.trim().replace(/\\([()])/g, "$1");

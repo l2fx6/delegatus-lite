@@ -16,7 +16,7 @@ export function publicEntry(): { port: number; publishable: boolean; localVouche
   const bound = readViewerEntries(statePath(VIEWER_ENTRIES_FILE));
   if (bound?.stableEntry === "pipe") return { port: bound.stablePort, publishable: true, localVouches: false };
   const configured = Number(process.env.LLV_VIEWER_PORT);
-  const stable = bound?.stablePort ?? (Number.isInteger(configured) && configured > 0 ? configured : 8898);
+  const stable = bound?.stablePort ?? (Number.isInteger(configured) && configured > 0 ? configured : 8890);
   const gateway = readViewerGatewayConfig(statePath(VIEWER_GATEWAY_FILE), stable);
   // A gateway file with a problem is read as the default, authenticated entry.
   const localVouches = gateway.problem === null && gateway.config.localEntry === "trusted";

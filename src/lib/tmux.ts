@@ -1160,7 +1160,7 @@ export async function sendShellCommandToPane(
   if (Buffer.byteLength(command) > 2048) {
     // The host tmux shell must see the same file as the containerized Viewer.
     const base = process.env.LLV_DOCKER_NSENTER_SHIMS === "1"
-      ? path.join(process.env.HOME ?? os.homedir(), ".cache", "delegatus", "tmux-commands")
+      ? path.join(process.env.HOME ?? os.homedir(), ".cache", "delegatus-lite", "tmux-commands")
       : os.tmpdir();
     fs.mkdirSync(base, { recursive: true, mode: 0o700 });
     script = path.join(base, `delegatus-command-${crypto.randomUUID()}.sh`);

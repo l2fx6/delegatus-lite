@@ -177,7 +177,7 @@ if (deploymentsEnabled && !deploymentAdapterPath) {
   throw new Error("LLV_VIEWER_DEPLOY_ADAPTER is required when Viewer deployments are enabled");
 }
 const viewerReleaseTarget = process.env.LLV_VIEWER_DEPLOY_TARGET || statePath("viewer-release.json");
-const viewerFrontPort = Number(process.env.LLV_VIEWER_PORT || 8898);
+const viewerFrontPort = Number(process.env.LLV_VIEWER_PORT || 8890);
 /* #1547: a gateway file in the state directory makes the stable port the
    local entry and binds the authenticated remote entry beside it. Which kind
    of listener the stable port is gets decided here, once; whether the local

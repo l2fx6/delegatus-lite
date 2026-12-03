@@ -27,9 +27,9 @@ function fakeHost(platform: NodeJS.Platform = "linux") {
     entries.set(path.join(home, `.${engine}`, engine === "claude" ? "projects" : "sessions"), "present");
   }
   entries.set(path.join(home, ".codex", "auth.json"), "present");
-  entries.set(path.join(home, ".cache", "delegatus"), "present");
-  entries.set(path.join(home, ".cache", "delegatus", "whisper-venv"), "present");
-  entries.set(path.join(home, ".cache", "delegatus", "whisper-venv", "bin", "python"), "present");
+  entries.set(path.join(home, ".cache", "delegatus-lite"), "present");
+  entries.set(path.join(home, ".cache", "delegatus-lite", "whisper-venv"), "present");
+  entries.set(path.join(home, ".cache", "delegatus-lite", "whisper-venv", "bin", "python"), "present");
   return { host, entries, inspected };
 }
 
@@ -120,7 +120,7 @@ describe("read-only diagnostics registry", () => {
   for (const [id, source] of [
     ["auth.codex", [".codex", "auth.json"]],
     ["transcripts.claude", [".claude", "projects"]],
-    ["transcription.local", [".cache", "delegatus", "whisper-venv", "bin", "python"]],
+    ["transcription.local", [".cache", "delegatus-lite", "whisper-venv", "bin", "python"]],
   ] as const) test(`${id} unreadable source is unknown and reveals no error text`, async () => {
     const { host, entries } = fakeHost();
     entries.set(path.join(host.home, ...source), "unreadable");
@@ -226,7 +226,7 @@ describe("read-only diagnostics registry", () => {
 
   test("Whisper unreadable cache does not turn into an absent interpreter", async () => {
     const { host, entries } = fakeHost();
-    entries.set(path.join(host.home, ".cache", "delegatus"), "unreadable");
+    entries.set(path.join(host.home, ".cache", "delegatus-lite"), "unreadable");
     expect(capability(await runDoctor({ host }), "transcription.local").reason).toBe("PROBE_ERROR");
   });
 });

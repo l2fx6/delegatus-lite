@@ -54,7 +54,7 @@ export const NATIVE_MULTI_AGENT_TOOLS: readonly string[] = Object.freeze([
 ]);
 export const NATIVE_MULTI_AGENT_HOOK_MATCHER = NATIVE_MULTI_AGENT_TOOLS.join("|");
 
-export const VIEWER_SPAWN_ENDPOINT = "http://127.0.0.1:8898/api/spawn";
+export const VIEWER_SPAWN_ENDPOINT = "http://127.0.0.1:8890/api/spawn";
 export const VIEWER_SPAWN_CAPABILITY_ENV = "LLV_SPAWN_CAPABILITY";
 /* Defined in an import-free module so client bundles can use it too; re-exported
    here so every existing importer is unaffected. */
@@ -194,7 +194,7 @@ export function viewerMcpTransportForLaunch(
 
 function stableViewerPort(source: McpEnvironment): string {
   const port = source.LLV_VIEWER_PORT?.trim();
-  return port && /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65_535 ? port : "8898";
+  return port && /^\d+$/.test(port) && Number(port) >= 1 && Number(port) <= 65_535 ? port : "8890";
 }
 
 /**
@@ -212,7 +212,7 @@ function viewerMcpHttpAdmitted(source: McpEnvironment): boolean {
 const LOOPBACK_MCP_HOSTS = new Set(["127.0.0.1", "localhost", "[::1]"]);
 
 /** The shared endpoint's URL: `LLV_MCP_HTTP_URL` when it names a loopback
-    http URL, else the stable listener (`LLV_VIEWER_PORT`, default 8898) that
+    http URL, else the stable listener (`LLV_VIEWER_PORT`, default 8890) that
     stays put across deploys while the release behind it changes. */
 export function viewerMcpHttpUrl(source: McpEnvironment = process.env): string {
   const configured = source.LLV_MCP_HTTP_URL?.trim();

@@ -18,7 +18,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     return NextResponse.json(viewerLoopMonitor.memorySamples(), { headers: { "cache-control": "no-store" } });
   }
   try {
-    const report = await runDoctor({ port: Number(process.env.PORT || "8898") });
+    const report = await runDoctor({ port: Number(process.env.PORT || "8890") });
     return NextResponse.json(report, { headers: { "cache-control": "no-store" } });
   } catch {
     return NextResponse.json({ error: "Diagnostics could not complete." }, { status: 500, headers: { "cache-control": "no-store" } });

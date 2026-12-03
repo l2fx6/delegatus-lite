@@ -76,7 +76,7 @@ export async function doctorWhisperPython(host, signal) {
   signal?.throwIfAborted();
   if (host.env.LLV_WHISPER_VENV) return path.join(host.env.LLV_WHISPER_VENV, "bin", "python");
   const root = host.env.XDG_CACHE_HOME || path.join(host.home, ".cache");
-  const current = path.join(root, "delegatus");
+  const current = path.join(root, "delegatus-lite");
   const legacy = path.join(root, "agent-log-viewer");
   const currentState = await host.inspect(current, "real-directory", signal);
   signal?.throwIfAborted();
@@ -127,7 +127,7 @@ export function validDoctorPort(port) { return Number.isInteger(port) && port >=
  * @param {import('../src/lib/doctor/contracts').DoctorOptions} [options]
  * @returns {Promise<CapabilityReport>}
  */
-export async function runDoctor({ host = doctorHost(), port = 8898 } = {}) {
+export async function runDoctor({ host = doctorHost(), port = 8890 } = {}) {
   if (!validDoctorPort(port)) throw new Error("invalid diagnostic port");
   const generatedAt = new Date(host.now()).toISOString();
   /** @param {'claude' | 'codex'} engine @returns {Probe} */

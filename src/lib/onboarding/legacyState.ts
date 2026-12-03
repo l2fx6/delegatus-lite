@@ -12,7 +12,7 @@ export function usesLinkedLegacyState(
   activeState = statePath(),
 ): boolean {
   try {
-    const preferred = path.join(root, "delegatus");
+    const preferred = path.join(root, "delegatus-lite");
     const legacy = path.join(root, "agent-log-viewer");
     return fs.lstatSync(preferred).isSymbolicLink()
       && fs.realpathSync(preferred) === fs.realpathSync(legacy)
