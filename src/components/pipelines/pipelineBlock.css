@@ -1,0 +1,510 @@
+/* One pipeline block (#2072 slice 3; docs/design/phone-kanban.md §3.13,
+   docs/design/desktop-flat-cards.md §4, variant B). The desktop card and the
+   phone draw the same block, so none of this is scoped to `.kb`.
+
+   ── One tone map ──────────────────────────────────────────────────────────
+   The colour of a stage state is named once, on the `STAGE_TONE` class the
+   component writes (`tone-idle` … `tone-needs`), and the colour of a pipeline
+   state once, on `data-pstate`. The card's dot, the graph's node, the block's
+   mark and every state word read these variables, so the phone and the
+   desktop cannot disagree about what a state looks like. */
+
+.tone-idle { --stage-tone: var(--color-muted); }
+.tone-active { --stage-tone: var(--color-success); }
+.tone-review { --stage-tone: var(--color-info); }
+.tone-ok { --stage-tone: var(--color-success); }
+.tone-bad { --stage-tone: var(--color-danger); }
+.tone-needs { --stage-tone: var(--color-warning); }
+
+[data-pstate] { --pstate-ink: var(--color-muted); }
+[data-pstate="running"] { --pstate-ink: var(--color-success); }
+[data-pstate="needs_decision"], [data-pstate="needs_review"] { --pstate-ink: var(--color-warning); }
+[data-pstate="provisioning"] { --pstate-ink: var(--color-accent); }
+[data-pstate="completed"] { --pstate-ink: var(--color-secondary); }
+
+/* A pipeline state said as a word, in its tone. */
+.pstate-word { color: var(--pstate-ink); font-weight: 600; white-space: nowrap; }
+/* The same state as a chip, where it stands alone (the Stages sheet's head).
+   Both states that wait on the operator take the warning chip (#2080). */
+.pstate-chip {
+  flex-shrink: 0; height: 18px; padding: 0 7px; display: inline-flex; align-items: center; border-radius: 999px;
+  font-size: var(--text-caption); font-weight: 700; background: var(--surface-card); color: var(--pstate-ink); border: 1px solid var(--border-default);
+}
+.pstate-chip[data-pstate="running"] { border-color: color-mix(in srgb, var(--pstate-ink) 40%, var(--border-default)); }
+.pstate-chip:is([data-pstate="needs_decision"], [data-pstate="needs_review"]) { border-color: color-mix(in srgb, var(--pstate-ink) 45%, var(--border-default)); background: var(--color-warning-soft); }
+.pstate-chip[data-pstate="provisioning"] { border-style: dashed; }
+
+/* ── The mark: shape carries the state, colour repeats it ───────────────── */
+.pmark {
+  position: relative; flex: none; display: inline-grid; place-items: center;
+  width: 12px; height: 12px; color: var(--stage-tone, var(--color-muted));
+}
+.pmark svg { width: 12px; height: 12px; }
+.pmark[data-mark="dot"]::before,
+.pmark[data-mark="ring"]::before { content: ""; width: 7px; height: 7px; border-radius: 50%; }
+.pmark[data-mark="dot"]::before { background: currentColor; box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 24%, transparent); }
+.pmark[data-mark="ring"]::before { box-shadow: inset 0 0 0 1.5px currentColor; }
+.pmark[data-mark="alert"] { border-radius: 50%; background: currentColor; }
+.pmark .pmark-bang { color: var(--surface-card); font-size: 9px; font-weight: 800; line-height: 1; }
+.pmark[data-live="1"]::before { animation: pb-live 1.8s var(--ease-standard, ease-in-out) infinite; }
+/* A passed stage whose conversation works again (#1744) pulses its check the same way. */
+.pmark[data-mark="check"][data-live="1"] { border-radius: 50%; animation: pb-live 1.8s var(--ease-standard, ease-in-out) infinite; }
+@keyframes pb-live { 50% { box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 10%, transparent); } }
+
+/* ── The block ───────────────────────────────────────────────────────────── */
+.pblock { display: flex; flex-direction: column; gap: 4px; min-width: 0; flex-shrink: 0; }
+/* Grouped by space, not a rule: 12 px from the description (the card's 6 px
+   gap plus this margin), and the chain row is the lane's head. */
+.pblock[data-density="task"] { padding: 0 0 2px; margin-top: 6px; }
+.pblock .pb-grow { flex: 1 1 0; min-width: 0; }
+.pblock .pb-sep { color: var(--color-muted); opacity: 0.8; }
+
+/* The pill: the phone's outline with no fill, a mark and the stage's name. */
+.pblock .pb-pill {
+  position: relative; display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px;
+  min-width: 0; max-width: 100%; border-radius: 999px; border: 1px solid var(--border-default); background: transparent;
+  font-size: var(--text-label); font-weight: 600; line-height: 1; white-space: nowrap; color: var(--color-primary);
+}
+/* The name clips only sideways: a line box of 1 would cut its descenders. */
+.pblock .pb-pill .pb-name { min-width: 3ch; overflow: hidden; text-overflow: ellipsis; line-height: 16px; }
+.pblock .pb-pill.tone-active { border-color: color-mix(in srgb, var(--stage-tone) 55%, var(--border-default)); }
+/* A review at work moves like a running stage, so it takes the full review
+   tone on its border where running keeps the softened green. */
+.pblock .pb-pill.tone-review { border-color: var(--stage-tone); }
+.pblock .pb-pill.tone-needs { border-color: var(--stage-tone); color: var(--stage-tone); }
+.pblock .pb-pill.rework { border-color: color-mix(in srgb, var(--color-success) 55%, var(--border-default)); }
+.pblock .pb-pill.tone-bad { border-color: color-mix(in srgb, var(--stage-tone) 45%, var(--border-default)); }
+.pblock .pb-pill.tone-idle .pb-name { color: var(--color-secondary); }
+/* No conversation yet: dashed, as a configured edge is. */
+.pblock .pb-pill.waiting, .pblock .pb-pill.more { border-style: dashed; }
+.pblock .pb-pill.more .pb-name, .pblock .pb-pill.fold .pb-name { color: var(--color-secondary); }
+.pblock .pb-pill.selected { box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 35%, transparent); }
+.pblock button.pb-pill:hover { border-color: var(--border-strong); }
+.pblock button.pb-pill:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+/* On the closed card the chain clips to its line, so the ring sits inside the pill. */
+.pblock .pb-pills.fold button.pb-pill:focus-visible { outline-offset: -2px; }
+/* The phone card's pills are not buttons (the face is one): a press says which one it reached, as a hover does on the desktop. */
+.pblock .pb-pill[data-stage-open]:active { border-color: var(--border-strong); }
+.pblock .pb-pill .ccircle { min-width: 14px; height: 14px; }
+
+/* The fail edge on the failing pill: fired is warning, spent is danger, and a
+   lane that waits on the operator keeps one status hue, amber (§3.13). */
+.pblock .pret { display: inline-flex; align-items: center; gap: 1px; flex-shrink: 0; font-size: var(--text-caption); font-weight: 700; font-variant-numeric: tabular-nums; color: var(--color-warning); }
+.pblock .pret[data-arc-state="exhausted"] { color: var(--color-danger); }
+.pblock[data-needs="1"] .pret { color: var(--color-warning); }
+.pblock .pret[data-arc-live="1"] { padding: 0 3px; border-radius: 999px; background: var(--color-accent-soft); }
+
+.pblock .pb-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.pblock .pb-step { display: inline-flex; align-items: center; gap: 4px; min-width: 0; max-width: 100%; }
+.pblock .pb-arrow { flex: none; color: var(--color-muted); font-size: var(--text-label); }
+/* A stage and the fail branches that return to it. The narrow lane and the card lay the steps out flat; the wide lane stacks them (below). */
+.pblock .pb-unit { display: contents; }
+
+/* ── Task density: the lane row ──────────────────────────────────────────── */
+.pblock .pb-head { display: flex; align-items: center; gap: 2px; min-height: 28px; min-width: 0; }
+.pblock .pb-open {
+  display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; flex: 0 1 auto;
+  padding: 3px 4px; margin-left: -4px; border-radius: 6px; text-align: left; color: inherit;
+}
+.pblock .pb-open:not(:disabled):hover { background: var(--dc-hover, var(--surface-well)); }
+.pblock .pb-open:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 0; }
+.pblock .pb-open > svg { width: 12px; height: 12px; flex: none; align-self: center; color: var(--color-muted); }
+.pblock .pb-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--text-ui); font-weight: 600; color: var(--color-primary); }
+.pblock .pb-meta { display: inline-flex; align-items: baseline; gap: 4px; flex: none; font-size: var(--text-label); color: var(--color-muted); white-space: nowrap; }
+.pblock .pb-acting { flex: none; font-size: var(--text-label); font-weight: 600; color: var(--color-accent); white-space: nowrap; }
+.pblock .pb-icon {
+  flex: none; width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: var(--radius-control); color: var(--color-muted);
+}
+.pblock .pb-icon:hover { background: var(--dc-hover, var(--surface-well)); color: var(--color-primary); }
+.pblock .pb-icon:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 0; }
+.pblock .pb-icon svg { width: 14px; height: 14px; }
+/* The graph is one hover away on a fine pointer; ⋯ always shows. A touch
+   screen has no hover, so there it stays in view. */
+@media (hover: hover) and (pointer: fine) {
+  .pblock .pb-graph-toggle { opacity: 0; transition: opacity var(--motion-fast); }
+  .pblock:hover .pb-graph-toggle,
+  .pblock:focus-within .pb-graph-toggle { opacity: 1; }
+}
+
+.pblock .pb-chain { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+/* #2187 §6: a chain row carrying the finish flag wraps rather than squeeze
+   its pills under it; the flag, the PR chip and the tail move on together. */
+.pblock .pb-chain.has-finish { flex-wrap: wrap; row-gap: 4px; }
+.pblock .pb-chain > .pb-pills { flex: 1 1 auto; }
+/* The chips end the chain line; they wrap under each other rather than
+   squeeze the pills, and never take more than half the row. They keep at
+   least their widest chip's width: squeezed under it, a chip ran into the
+   tail's graph toggle. */
+.pblock .pb-links { flex: 0 1 auto; justify-content: flex-end; margin-top: 2px; max-width: 50%; min-width: min-content; }
+.pblock .pb-links.end { max-width: none; }
+/* The head's tail on the chain row: the graph toggle, then the age and the
+   way into the stages, whose chevron ends the row at the card's edge. */
+.pblock .pb-tail { flex: none; display: inline-flex; align-items: center; gap: 2px; margin-left: auto; min-height: 22px; }
+.pblock .pb-tail .pb-open { margin-left: 0; margin-right: -4px; }
+/* A 220 px shelf (the narrow layout) cannot hold a long state word, its age
+   and the chevron on one line: the uk «потребує рішення · 60 хв тому» ran
+   and the chevron past the card's edge (#2184), and the en chevron too.
+   There the tail may shrink and its age wraps under the word; the chevron's
+   4 px reach into the card's padding moves from the opener to the tail, so
+   the tail keeps the width the row always gave it. */
+.kb .board.narrow .card.shelf .pblock .pb-tail { flex-shrink: 1; min-width: 0; margin-right: -4px; }
+.kb .board.narrow .card.shelf .pblock .pb-tail .pb-open { margin-right: 0; }
+/* Word over age, one line each and no separator: a wrapped «word ·» left the
+   dot at the end of the first line and the age alone on the next. */
+.kb .board.narrow .card.shelf .pblock .pb-meta { flex-shrink: 1; min-width: 0; flex-direction: column; align-items: flex-end; gap: 0; }
+.kb .board.narrow .card.shelf .pblock .pb-meta .pb-sep { display: none; }
+
+.pblock .stage-report { margin: 2px 0 0; font-size: var(--text-label); color: var(--color-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pblock .stage-findings { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; }
+.pblock .stage-findings li { display: flex; gap: 6px; align-items: baseline; min-width: 0; font-size: var(--text-label); color: var(--color-secondary); }
+.pblock .stage-findings .sev { flex: none; padding: 0 4px; border-radius: 4px; background: var(--surface-well); color: var(--color-secondary); font-weight: 700; font-size: var(--text-caption); font-variant-numeric: tabular-nums; }
+.pblock .stage-findings li[data-severity="P0"] .sev, .pblock .stage-findings li[data-severity="P1"] .sev { background: var(--color-danger-soft); color: var(--color-danger); }
+.pblock .stage-findings .text { min-width: 0; overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
+.pblock .stage-findings .more { color: var(--color-muted); }
+/* Role memory (docs/design/role-memory.md §3.1): what a stage left, one coloured block under its report that opens the rules window. */
+.pblock .stage-lesson { display: flex; flex-direction: column; gap: 1px; width: 100%; min-width: 0; margin: 2px 0 0; padding: 4px 8px; border: 0; border-left: 3px solid var(--color-accent); border-radius: 6px; background: var(--color-accent-soft); color: var(--color-accent); font: inherit; font-size: var(--text-label); line-height: 1.35; text-align: left; cursor: pointer; }
+.pblock .stage-lesson:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 40%, transparent); outline-offset: 1px; }
+.pblock .stage-lesson .head { display: flex; align-items: center; gap: 5px; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pblock .stage-lesson .rule { min-width: 0; color: var(--color-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pblock p.stage-lesson[data-stage-lesson="none"] { padding: 0 8px; border-left-color: var(--color-border); background: none; color: var(--color-muted); cursor: default; }
+.pblock .graph-edit { margin: 0; font-size: var(--text-caption); color: var(--color-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pblock .review-heads { margin: 2px 0 0; font-size: var(--text-label); font-weight: 600; color: var(--color-warning); overflow-wrap: anywhere; }
+
+/* The answer in place: what stopped the lane, and the two ways on. */
+.pblock .pb-answer, .pblock .pb-note { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.pblock .pb-answer .stage-report { color: var(--color-warning); font-weight: 600; }
+.pblock .pb-unreviewed { margin: 0; font-size: var(--text-label); color: var(--color-muted); overflow-wrap: anywhere; }
+/* #2187 §6: a completed lane's merge. The word rides after "done" in its ink;
+   the note sits on its own line under the chain, muted. */
+.pblock .pb-merge { color: var(--color-muted); white-space: nowrap; }
+.pblock .pb-merge[data-merge-state="merged"] { color: var(--color-success); font-weight: 600; }
+.pblock .pb-merge[data-merge-state="stopped"] { color: var(--color-warning); font-weight: 600; }
+.pblock .pb-merge-note { margin: 0; font-size: var(--text-label); color: var(--color-muted); overflow-wrap: anywhere; }
+/* #2187 §6: the lane that finishes its task. The flag rides at the end of
+   the chain row, before the PR chip, muted, and in success ink once it has;
+   a finished lane whose task's move waits says so on its own line. */
+.pblock .pb-finish { display: inline-flex; align-items: center; gap: 3px; flex: none; font-size: var(--text-label); font-weight: 600; color: var(--color-muted); white-space: nowrap; }
+.pblock .pb-finish[data-pipeline-finish="finished"] { color: var(--color-success); }
+.pblock .pb-finish-icon { width: 12px; height: 12px; flex: none; }
+.pblock .pb-finish-wait { margin: 0; display: flex; align-items: flex-start; gap: 4px; font-size: var(--text-label); color: var(--color-muted); overflow-wrap: anywhere; }
+.pblock .pb-finish-wait .pb-finish-icon { margin-top: 2px; }
+.pblock .pb-merge-note[data-merge-note="merged"] { color: var(--color-success); }
+.pblock .pb-answer .stage-report[data-merge-stop] { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+/* The one line on why a lane stopped on a review (#2187 §3.4) is a sentence, and wraps whole. */
+.pblock .pb-answer .stage-report[data-provider-wait] { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+.pblock .pb-answer .stage-report[data-review-stop] { white-space: normal; overflow: visible; overflow-wrap: anywhere; }
+/* The buttons share a line when they fit and wrap when they do not; their
+   words are never cut. */
+.pblock .pb-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.pblock .pb-act {
+  flex: 1 1 auto; min-height: 28px; padding: 4px 12px; border-radius: var(--radius-control);
+  border: 1px solid var(--border-default); background: var(--surface-card);
+  font-size: var(--text-ui); font-weight: 600; line-height: 1.25; color: var(--color-primary); text-align: center;
+}
+.pblock .pb-act:hover:not(:disabled) { border-color: var(--border-strong); }
+/* Retry and Skip answer a press (#2148, make-interfaces-feel-better #12),
+   where motion is welcome. While held, an invisible layer keeps the whole
+   unpressed box, so a press that began near the edge still ends on the
+   button (kanbanBoard.css, "Press and open/close"). */
+@media (prefers-reduced-motion: no-preference) {
+  .pblock .pb-act { transition: border-color var(--motion-fast), scale var(--motion-fast) ease-out; }
+  .pblock .pb-act:active:not(:disabled) { scale: 0.96; position: relative; }
+  .pblock .pb-act:active:not(:disabled)::after { content: ""; position: absolute; inset: calc(-2.5% - 2px); }
+}
+.pblock .pb-act:focus-visible { outline: 2px solid var(--color-accent); outline-offset: 1px; }
+.pblock .pb-act.primary { background: var(--color-brand); border-color: var(--color-brand); color: var(--color-on-brand); }
+.pblock .pb-act:disabled { opacity: 0.5; }
+.pblock .pb-actions.large .pb-act { min-height: 44px; font-size: var(--text-body, 13px); }
+
+@media (pointer: coarse) {
+  /* A 30 px pill whose target reaches 44 px without growing the row. */
+  .pblock[data-density="task"] .pb-pill { height: 30px; }
+  .pblock[data-density="task"] button.pb-pill::after { content: ""; position: absolute; inset: -7px -2px; }
+  .pblock .pb-open { min-height: 44px; align-items: center; }
+  .pblock .pb-icon { width: 44px; height: 44px; }
+  .pblock .pb-act { min-height: 44px; }
+}
+
+/* ── Task density: a narrow lane draws the chain vertically ─────────────────
+   Under 380 px (every shelf card, the phone's 342 px lane) the stages stand
+   one under another, joined by a 1 px rail, and a fail branch hangs off its
+   reviewer on a dashed elbow. The wide lane keeps its row and its arrows; the
+   data-step / --pb-order the chain writes are read here and by the wide form
+   below (docs/design/narrow-card-stage-chain.md). */
+.pblock[data-density="task"] {
+  container: pb-lane / inline-size;
+  --pb-chain-gap: 8px;
+  --pb-rail-x: 15px;
+  --pb-branch-indent: 28px;
+  /* 4 px flex gap + the next arrow's 12 px and 4 px margin + the next unit's rail, less an 8 px gap:
+     an earlier fix stops 8 px short of the next unit's elbow. */
+  --pb-branch-reach: calc(4px + 16px + var(--pb-rail-x) - 8px);
+  --pb-rail: var(--border-strong);
+}
+@container pb-lane (max-width: 379.98px) {
+  .pblock .pb-chain { flex-wrap: wrap; row-gap: 4px; }
+  .pblock .pb-chain > .pb-pills { flex-direction: column; align-items: flex-start; flex-wrap: nowrap; gap: var(--pb-chain-gap); }
+  .pblock .pb-chain .pb-arrow { display: none; }
+  .pblock .pb-chain .pb-step { position: relative; order: var(--pb-order, 0); max-width: 100%; }
+  /* The rail runs from the row above's bottom border to this pill's top
+     border: none before the first step, none after the last. */
+  .pblock .pb-chain .pb-step[data-step="next"]::before,
+  .pblock .pb-chain .pb-step[data-step="branch"][data-through]::before {
+    content: ""; position: absolute; pointer-events: none;
+    left: var(--pb-rail-x); top: calc(-1 * var(--pb-chain-gap));
+    width: 1px; background: var(--pb-rail);
+  }
+  .pblock .pb-chain .pb-step[data-step="next"]::before { height: var(--pb-chain-gap); }
+  /* The main line passes beside a branch to the stage after its reviewer. */
+  .pblock .pb-chain .pb-step[data-step="branch"][data-through]::before { height: calc(100% + var(--pb-chain-gap)); }
+  .pblock .pb-chain .pb-step[data-step="branch"] { padding-left: var(--pb-branch-indent); }
+  /* The elbow leaves the reviewer's rail and lands on the branch pill's middle. */
+  .pblock .pb-chain .pb-step[data-step="branch"]::after {
+    content: ""; position: absolute; pointer-events: none; box-sizing: border-box;
+    left: var(--pb-rail-x); top: calc(-1 * var(--pb-chain-gap));
+    width: calc(var(--pb-branch-indent) - var(--pb-rail-x)); height: calc(var(--pb-chain-gap) + 50%);
+    border-left: 1px dashed var(--pb-rail); border-bottom: 1px dashed var(--pb-rail);
+  }
+  /* A name wraps inside its pill; nothing ellipsizes in the vertical chain. */
+  .pblock .pb-chain .pb-pill { height: auto; min-height: 22px; padding-block: 2px; }
+  .pblock .pb-chain .pb-pill .pb-name { white-space: normal; overflow-wrap: anywhere; }
+  .pblock .pb-chain .pb-pill .pret, .pblock .pb-chain .pb-pill .ccircle { flex-shrink: 0; }
+  @media (pointer: coarse) {
+    .pblock[data-density="task"] .pb-chain .pb-pill { min-height: 30px; }
+  }
+}
+
+/* ── Task density: a wide lane draws a fail branch under its stage ──────────
+   From 380 px each stage and the branches that return to it form one unit:
+   the arrow and the stage on the first row, its branches indented under the
+   stage on a dashed elbow, the narrow elbow's values. The pass row stays one
+   line; a unit wraps whole, so a stage never leaves its fix behind. The word
+   "branch" is left to the elbow. */
+@container pb-lane (min-width: 380px) {
+  .pblock .pb-chain > .pb-pills { align-items: flex-start; }
+  .pblock .pb-chain > .pb-pills[data-branches] { row-gap: var(--pb-chain-gap); }
+  .pblock .pb-chain .pb-unit {
+    display: inline-grid; grid-template-columns: auto minmax(0, auto); row-gap: var(--pb-chain-gap);
+    align-items: center; justify-items: start; min-width: 0; max-width: 100%;
+  }
+  .pblock .pb-chain .pb-unit > .pb-step:not([data-step="branch"]) { display: contents; }
+  .pblock .pb-chain .pb-unit > .pb-step > .pb-arrow { grid-column: var(--pb-gc, 1); grid-row: 1; margin-inline-end: 4px; }
+  .pblock .pb-chain .pb-unit > .pb-step:not([data-step="branch"]) > .pb-pill { grid-column: calc(var(--pb-gc, 1) + 1); grid-row: 1; }
+  /* The last gate with a branch and the stages after it are one unit (--pb-gc is a late stage's arrow column):
+     the unit takes the row's free room and its last column, so the branch may reach the lane's right edge. */
+  .pblock .pb-chain .pb-unit[data-tail] { grid-template-columns: var(--pb-columns); flex: 1 1 auto; }
+  .pblock .pb-chain .pb-unit > .pb-step[data-late] > .pb-arrow { margin-inline-start: 4px; }
+  .pblock .pb-chain .pb-unit > .pb-step[data-step="branch"] {
+    grid-column: 2 / -1; position: relative; box-sizing: border-box; max-width: 100%; padding-left: var(--pb-branch-indent);
+  }
+  .pblock .pb-chain .pb-unit > .pb-step[data-step="branch"]::after {
+    content: ""; position: absolute; pointer-events: none; box-sizing: border-box;
+    left: var(--pb-rail-x); top: calc(-1 * var(--pb-chain-gap));
+    width: calc(var(--pb-branch-indent) - var(--pb-rail-x)); height: calc(var(--pb-chain-gap) + 50%);
+    border-left: 1px dashed var(--pb-rail); border-bottom: 1px dashed var(--pb-rail);
+  }
+  /* A second branch of the same stage: the rail runs on past the first one's elbow. */
+  .pblock .pb-chain .pb-unit > .pb-step[data-step="branch"]:has(+ .pb-step[data-step="branch"])::before {
+    content: ""; position: absolute; pointer-events: none; box-sizing: border-box;
+    left: var(--pb-rail-x); top: 50%; height: calc(50% + var(--pb-chain-gap));
+    border-left: 1px dashed var(--pb-rail);
+  }
+  /* A branch adds nothing to its unit's width, so a long fix never moves its gate
+     or a later pass stage to a new line: the pill takes its gate's width (at
+     least 8rem) and the name wraps inside it, at spaces. A gate with a later branch
+     of its own may use the room up to that branch instead: its gate's column plus
+     the flex gap, the next arrow and the next indent, less the 8 px that keeps the
+     two branches apart (--pb-branch-reach). */
+  .pblock .pb-chain .pb-unit > .pb-step[data-step="branch"] { contain: inline-size; justify-self: stretch; }
+  .pblock .pb-chain .pb-unit > .pb-step[data-step="branch"] > .pb-pill {
+    flex: none; width: max-content; max-width: max(100%, 8rem); height: auto; min-height: 22px; padding-block: 2px;
+  }
+  /* An earlier gate's fix counts its longest word toward its unit's width (a cyclic percentage is 0 there),
+     so the unit grows by those few pixels rather than break a word or reach the next elbow; with room it
+     takes its one line, else it wraps at spaces inside the reach. */
+  .pblock .pb-chain .pb-unit:has(~ .pb-unit > .pb-step[data-step="branch"]) > .pb-step[data-step="branch"] {
+    contain: none; margin-inline-end: calc(-1 * var(--pb-branch-reach)); max-width: calc(100% + var(--pb-branch-reach));
+  }
+  .pblock .pb-chain .pb-unit:has(~ .pb-unit > .pb-step[data-step="branch"]) > .pb-step[data-step="branch"] > .pb-pill {
+    width: min(min-content, 9rem); min-width: min(max-content, 100%); max-width: none;
+  }
+  .pblock .pb-chain .pb-unit:has(~ .pb-unit > .pb-step[data-step="branch"]) > .pb-step[data-step="branch"] .pb-name { overflow-wrap: break-word; }
+  .pblock .pb-chain .pb-unit > .pb-step[data-step="branch"] .pb-name { white-space: normal; overflow-wrap: anywhere; }
+  /* The tail's pass stages keep their width: a tail wider than the row overflows rather than ellipsize a stage. */
+  .pblock .pb-chain .pb-unit[data-tail] > .pb-step:not([data-step="branch"]) > .pb-pill { min-width: max-content; }
+  .pblock .pb-chain .pb-unit > .pb-step[data-step="branch"] .pb-pill .pret,
+  .pblock .pb-chain .pb-unit > .pb-step[data-step="branch"] .pb-pill .ccircle { flex-shrink: 0; }
+  @media (pointer: coarse) {
+    .pblock[data-density="task"] .pb-chain .pb-unit > .pb-step[data-step="branch"] > .pb-pill { height: auto; min-height: 30px; }
+  }
+  .pblock .pb-chain .pb-branch-word { display: none; }
+}
+
+/* ── Card density: one line, passive ─────────────────────────────────────── */
+.pblock[data-density="card"] { gap: 2px; }
+.pblock .pb-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.pblock .pb-line.sub { font-size: var(--text-label); }
+.pblock .pb-pills.fold { flex: 0 1 auto; flex-wrap: nowrap; overflow: hidden; }
+/* No pill in the fold ellipsizes: a name that does not fit overflows the chain,
+   and the overflow is what moves the card to the next fold. */
+.pblock .pb-pills.fold .pb-step, .pblock .pb-pills.fold .pb-pill { flex: none; max-width: none; }
+/* The last fold: the current stage alone on its own line, its name still too
+   long for it, wraps inside its pill rather than lose a word. */
+.pblock .pb-line[data-wrap="1"] .pb-pills.fold .pb-step, .pblock .pb-line[data-wrap="1"] .pb-pills.fold .pb-pill { flex: 0 1 auto; max-width: 100%; }
+.pblock .pb-line[data-wrap="1"] .pb-pills.fold .pb-pill { height: auto; min-height: 22px; padding-block: 2px; }
+.pblock .pb-line[data-wrap="1"] .pb-pills.fold .pb-name { white-space: normal; overflow-wrap: anywhere; }
+.pblock .pb-age, .pblock .pb-ended { flex: none; font-size: var(--text-label); color: var(--color-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pblock .pb-ended { display: inline-flex; align-items: center; gap: 5px; color: var(--color-secondary); }
+.pblock .pb-ended .pmark { color: var(--color-muted); }
+/* A finished lane's state words wrap beside the PR badge instead of pushing it out of a narrow card. */
+.pblock .pb-line.ended { align-items: flex-start; flex-wrap: wrap; }
+.pblock .pb-line.ended .pb-pr { margin-left: auto; }
+.pblock .pb-line.ended .pb-ended { flex: 0 1 auto; min-width: 0; align-items: flex-start; white-space: normal; overflow-wrap: anywhere; }
+.pblock .pb-nowrap { white-space: nowrap; }
+.pblock .pb-line.ended .pmark { flex: none; margin-top: 2px; }
+/* A 196 px shelf leaves 144 px for the line: the mark sits closer so "2 год 40 хв" fits beside its word. */
+.pblock .pb-line.ended .pb-ended { gap: 2px; }
+.pblock .pb-reason { font-size: var(--text-label); font-weight: 600; color: var(--color-warning); overflow-wrap: anywhere; }
+.pblock .pb-pr { flex: none; }
+/* The card's word on its other pipelines, at the end of its last line. */
+.pblock .pb-line.reason { align-items: baseline; }
+.pblock .pb-line.reason .pb-reason { min-width: 0; }
+.pblock .pb-aside { flex: none; font-size: var(--text-label); color: var(--color-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pblock .wl-text { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; font-size: var(--text-label); font-weight: 600; font-variant-numeric: tabular-nums; color: var(--color-secondary); }
+.pblock .wl-text[data-tone="open"] { color: var(--color-success); }
+.pblock .wl-text[data-tone="merged"] { color: var(--color-accent); }
+.pblock .wl-text[data-tone="closed"] { color: var(--color-danger); }
+.pblock .wl-text[data-tone="draft"] { color: var(--color-muted); }
+.pblock .wl-text .wl-rest { margin-left: 2px; color: var(--color-muted); }
+/* A finished lane is quiet: its PR too. */
+.pblock .pb-line.ended .wl-text { color: var(--color-muted); }
+
+/* ── Screen density: the pipeline screen's body, the phone's Stages view ── */
+.pblock[data-density="screen"] { gap: 8px; }
+/* The state line lives in the screen's bar, outside the block. */
+.pb-stateline { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 5px; min-width: 0; font-size: var(--text-ui); color: var(--color-muted); font-variant-numeric: tabular-nums; }
+.pb-stateline .pb-statepart { display: inline-flex; align-items: baseline; gap: 5px; white-space: nowrap; }
+.pb-stateline .pb-sep { color: var(--color-muted); opacity: 0.8; }
+/* The stage the lane stands on: its name gives way, its attempt number never does. */
+.pb-stateline[data-stateline-rows] { flex-direction: column; flex-wrap: nowrap; align-items: stretch; }
+.pb-staterow { display: flex; flex-wrap: nowrap; align-items: baseline; column-gap: 5px; min-width: 0; }
+.pb-staterow > .pstate-word, .pb-staterow > .pb-merge { flex-shrink: 0; white-space: nowrap; }
+/* A row never opens with a separator. */
+.pb-staterow > .pb-statepart:first-child > .pb-sep { display: none; }
+/* With the title in the bar there is room for one row under it. */
+[data-mobile2-meta][data-title-away] .pb-staterow + .pb-staterow { display: none; }
+.pb-stateline .pb-statestage { flex: 0 1 auto; min-width: 0; max-width: 100%; gap: 0; }
+.pb-stateline .pb-statestage .pb-sep { margin-right: 5px; }
+.pb-stateline .pb-statename { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pb-stateline .pb-attempt { flex-shrink: 0; white-space: pre; }
+.pblock .pb-heading { margin: 0; font-size: var(--text-title); font-weight: 600; line-height: 1.3; color: var(--color-primary); overflow-wrap: anywhere; }
+.pblock .pb-links-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.pblock .pb-links-row .pb-links { max-width: none; margin-top: 0; }
+/* Attach, a list row after the stages (#2148): the shape and type of the
+   screen's other rows, a link at its leading edge and a chevron at its end. */
+.pblock .pb-attach {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; margin-top: 4px; padding: 0 12px;
+  border-radius: 12px; background: var(--surface-card); box-shadow: var(--shadow-1); text-align: left;
+  font-size: var(--text-body); font-weight: 600; color: var(--color-secondary);
+}
+.pblock .pb-attach:active { background: var(--dc-hover, var(--surface-sunken)); }
+.pblock .pb-attach:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.pblock .pb-attach .pb-attach-icon { width: 16px; height: 16px; flex: none; color: var(--color-muted); }
+.pblock .pb-attach .pb-attach-label { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pblock .pb-attach > svg.chev { width: 18px; height: 18px; flex: none; color: var(--color-muted); }
+/* On a phone the chips' line is 44 px tall, so each chip's hit area reaches
+   the full 44 px inside it (workLinks.css). */
+@media (pointer: coarse) {
+  .pblock[data-density="screen"] .pb-links-row { min-height: 44px; }
+  .pblock[data-density="screen"] .pb-links-row .wl-chip::after { inset: -13px -2px; }
+}
+.pblock .pb-section { margin: 2px 0 0; display: flex; align-items: baseline; gap: 6px; font-size: var(--text-ui); font-weight: 600; color: var(--color-secondary); }
+.pblock .pb-section .pb-count { font-size: var(--text-label); color: var(--color-muted); font-variant-numeric: tabular-nums; }
+/* Embedded in the phone's task screen (#2148): the section line is the way
+   into the pipeline screen, with the lane's age and its ⋯ at the end. */
+.pblock .pb-section-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin: 2px -10px -4px 0; }
+.pblock .pb-section-open { margin: 0; min-height: 44px; align-items: center; padding: 0 8px 0 2px; border-radius: var(--radius-control); }
+.pblock .pb-section-open > svg { width: 14px; height: 14px; color: var(--color-muted); }
+.pblock .pb-section-open:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.pblock .pb-stages { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; border-radius: 12px; background: var(--surface-card); box-shadow: var(--shadow-1); overflow: hidden; }
+.pblock .pb-stage + .pb-stage { border-top: 1px solid var(--border-default); }
+/* The current stage: its tone's stripe on a raised ground. */
+.pblock .pb-stage.current { box-shadow: inset 3px 0 0 var(--stage-tone); background: color-mix(in srgb, var(--stage-tone) 5%, var(--surface-card)); }
+.pblock .pb-stage-row { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 52px; padding: 7px 10px; text-align: left; color: var(--color-primary); }
+.pblock button.pb-stage-row:active { background: var(--dc-hover, var(--surface-well)); }
+.pblock button.pb-stage-row:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.pblock .pb-stage-row > svg { width: 18px; height: 18px; flex: none; color: var(--color-muted); }
+.pblock .pb-stage-row > .pb-gear { color: var(--color-secondary); }
+.pblock .pb-num { flex: none; display: inline-grid; place-items: center; min-width: 24px; height: 24px; padding: 0 5px; border-radius: 999px; background: var(--surface-well); font-size: var(--text-caption); font-weight: 700; color: var(--color-secondary); font-variant-numeric: tabular-nums; }
+.pblock .pb-stage-main { display: flex; flex-direction: column; gap: 3px; flex: 1 1 auto; min-width: 0; }
+.pblock .pb-stage-title { display: flex; align-items: center; gap: 6px; min-width: 0; font-size: var(--text-body); font-weight: 600; line-height: 1.3; }
+/* A stage's name is never cut on its own screen: a long one wraps. */
+.pblock .pb-stage-title .pb-name { min-width: 0; overflow-wrap: anywhere; }
+.pblock .pb-stage-title .pb-attempt { white-space: nowrap; font-weight: 600; color: var(--color-muted); font-variant-numeric: tabular-nums; }
+.pblock .pb-stage-title .ccircle { min-width: 16px; height: 16px; }
+.pblock .pb-stage-ident { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: var(--text-label); color: var(--color-muted); }
+.pblock .pb-stage-ident .pident { flex: 0 1 auto; }
+.pblock .pb-ident-words { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pblock .pb-stage-state { flex: none; max-width: 40%; font-size: var(--text-label); font-weight: 600; color: var(--stage-tone); text-align: right; }
+.pblock .pb-stage.tone-idle .pb-stage-state { color: var(--color-muted); font-weight: 500; }
+/* A settled stage whose conversation works again: the board's «working again» (#1744). */
+.pblock .pb-stage-state .pb-rework { display: block; color: var(--color-success); }
+/* The fail edge's budget at rest is configuration, said quietly. */
+.pblock .pret[data-arc-state="rest"] { color: var(--color-muted); }
+.pblock .pb-stage-body { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 0 10px 2px 44px; }
+.pblock .pb-stage-body .stage-report { white-space: normal; overflow: visible; }
+.pblock .pb-latest { margin: 0; font-size: var(--text-ui); line-height: 1.4; color: var(--color-primary); overflow-wrap: anywhere; }
+.pblock .pb-edge { margin: 0; font-size: var(--text-label); color: var(--color-secondary); overflow-wrap: anywhere; }
+.pblock[data-needs="1"] .pb-stage.current .pb-edge { color: var(--color-warning); }
+.pblock .pb-open-conv {
+  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 44px; margin-top: 2px;
+  border-top: 1px solid var(--border-default); text-align: left; font-size: var(--text-ui); font-weight: 600; color: var(--color-accent);
+}
+.pblock .pb-open-conv > span { flex: 1 1 auto; min-width: 0; }
+.pblock .pb-open-conv > svg { width: 18px; height: 18px; flex: none; color: var(--color-muted); }
+.pblock .pb-open-conv:focus-visible { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.pblock .pb-stage.passed-fold .pb-stage-title .pb-name { color: var(--color-secondary); }
+.pblock .pb-note .stage-report { white-space: normal; }
+.pblock .pb-loops { margin: 0; padding: 0 2px; list-style: none; display: flex; flex-direction: column; gap: 2px; font-size: var(--text-label); color: var(--color-muted); overflow-wrap: anywhere; }
+
+/* A pipeline state's dot beside its word (the phone board's pipelines row). */
+.pstate-dot { background: var(--pstate-ink); }
+
+/* ── The phone's task screen (#2072 slice 5): each lane row in its own card ── */
+/* The card's frame replaces the hairline, and the head's title wraps over
+   its state instead of sharing one line with it at 390 px. */
+.phone-lane > .pblock[data-density="task"] { margin-top: 0; padding: 4px 0 2px; }
+.phone-lane .pblock .pb-open { flex: 1 1 auto; display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 8px; row-gap: 3px; align-items: center; }
+.phone-lane .pblock .pb-title { grid-column: 1; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-size: var(--text-body); line-height: 1.3; overflow-wrap: anywhere; }
+.phone-lane .pblock .pb-meta { grid-column: 1; }
+.phone-lane .pblock .pb-open > svg { grid-column: 2; grid-row: 1; }
+/* A chip at the end of the chain reaches 44 px like the pills beside it: it
+   sits on the pills' middle, so both reaches stop at the same line. */
+@media (pointer: coarse) {
+  .phone-lane .pblock .pb-links { margin-top: 6px; }
+  .phone-lane .pblock .pb-links .wl-chip::after { inset: -13px -2px; }
+}
+
+/* ── A lane managed on another machine (docs/design/synced-task-card.md §6) ──
+   The head is text, not a button, so it never claims a touch target, and the
+   one sentence under the chain reads as the muted note it is. */
+.pblock .pb-open.managed { cursor: default; }
+@media (pointer: coarse) { .pblock .pb-open.managed { min-height: 0; } }
+.pblock p.pb-note[data-managed-on] { display: block; margin: 2px 0 0; font-size: var(--text-label); color: var(--color-muted); overflow-wrap: anywhere; }
+
+/* A stop the orchestrator handles (docs/design/calm-task-cards-build.md §5.1):
+   the parked stage keeps its alert mark in the seat's accent, never amber,
+   which belongs to a stop the operator answers. */
+.tone-seat { --stage-tone: var(--color-accent); }
+.pblock[data-seat-stop="1"] .pb-pill.tone-needs { --stage-tone: var(--color-accent); border-color: var(--stage-tone); color: var(--stage-tone); }
+.pblock[data-seat-stop="1"] .pret { color: var(--color-accent); }
+/* A stop that waits on nobody (an automatic retry, a cleared wait) keeps its
+   shape in grey: amber would ask the operator for something nobody needs. */
+.pblock[data-stop-waits="1"] .pb-pill.tone-needs { --stage-tone: var(--color-muted); border-color: var(--border-default); color: var(--color-secondary); }
+.pblock[data-stop-waits="1"] .pret { color: var(--color-muted); }
+.pblock[data-seat-stop="1"] .pstate-word { --pstate-ink: var(--color-accent); }
+.pblock[data-stop-waits="1"] .pstate-word { --pstate-ink: var(--color-muted); }
+/* What the stage said keeps its weight; its ink is the owner's. */
+.pblock[data-seat-stop="1"] :is(.pb-answer .stage-report, .review-heads, .pb-merge[data-merge-state="stopped"], .pb-reason) { color: var(--color-accent); }
+.pblock[data-stop-waits="1"] :is(.pb-answer .stage-report, .review-heads, .pb-merge[data-merge-state="stopped"], .pb-reason) { color: var(--color-secondary); }

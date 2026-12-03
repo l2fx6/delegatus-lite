@@ -1,0 +1,308 @@
+{
+  "base": "46d465a034351fb7b713b91cc3ca0ba274356aa6",
+  "recordedAt": "2026-11-07T17:31:11.274393+00:00",
+  "execution": {
+    "checkout": "scratch export of final sources",
+    "wrapper": "scripts/gate-slot.sh --record",
+    "isolated": [
+      "HOME",
+      "XDG_CONFIG_HOME",
+      "TMPDIR",
+      "LLV_STATE_DIR"
+    ],
+    "mode": "one heavy check at a time; explicit test paths"
+  },
+  "typecheck": {
+    "command": "NODE_OPTIONS=--max-old-space-size=8192 bunx tsc --noEmit",
+    "exitCode": 0
+  },
+  "focused": {
+    "command": "bun test <each explicit file separately>",
+    "files": {
+      "src/components/pipelines/StagePlaceholderPane.dom.test.tsx": 18,
+      "src/components/pipelines/StageEdgeControls.dom.test.tsx": 11,
+      "src/components/pipelines/DraftStageControls.dom.test.tsx": 9,
+      "src/components/pipelines/PipelineTemplatePicker.dom.test.tsx": 17,
+      "src/components/RuntimePill.stageSwitch.dom.test.tsx": 22,
+      "src/fork/palette/CommandPalette.dom.test.tsx": 59,
+      "src/fork/palette/items.test.ts": 21,
+      "src/fork/pipelines/guardedEdit.test.ts": 8,
+      "src/fork/pipelines/notifyPipelineWrite.test.ts": 2
+    },
+    "passed": 167,
+    "failed": 0
+  },
+  "engine": {
+    "graphEdits": {
+      "passed": 23,
+      "failed": 0
+    },
+    "stageDigest": {
+      "passed": 7,
+      "failed": 0
+    }
+  },
+  "lint": {
+    "command": "bun scripts/eslint-changes.ts --base 46d465a0 <changed source files>",
+    "introducedErrors": 0,
+    "baseErrors": 102,
+    "exitCode": 0
+  },
+  "rendered": {
+    "driver": "src/components/kanban/kanbanBoard.browser.test.tsx",
+    "passedCases": 2,
+    "desktopFrames": 176,
+    "records": [
+      "entry.json",
+      "editing.json"
+    ],
+    "phoneDriver": "src/components/mobile/issue1671Evidence.browser.test.tsx",
+    "phonePassedCases": 1,
+    "phoneFrames": 20,
+    "phoneRecord": "phone.json",
+    "locales": [
+      "en",
+      "uk"
+    ],
+    "themes": [
+      "light",
+      "dark"
+    ],
+    "desktopWidths": [
+      560,
+      780,
+      1000,
+      1251,
+      1502
+    ],
+    "phoneWidth": 390
+  },
+  "existingFailures": {
+    "assertions": 14,
+    "sameIsolationBaseReproduction": true,
+    "files": {
+      "src/lib/pipelines/runtimeSwitch.test.ts": 4,
+      "src/lib/pipelines/engine.creation.test.ts": 2,
+      "src/components/kanban/KanbanStages.dom.test.tsx": 2,
+      "src/components/ProjectDashboard.headerBar.dom.test.tsx": 2,
+      "src/components/pipelines/useConversationDraft.dom.test.tsx": 3,
+      "src/app/api/pipelines/[id]/route.test.ts": 1
+    },
+    "note": "Existing expectations differ from current baseline behavior. No new failures in these files; the affected editor fixture and phone driver were corrected and pass."
+  },
+  "receipts": {
+    "desktop-phone-final-quality.log": "eda4eeaa038aba51c8474debe53370b22f9e4d136593c5781b9fe3cb48fc79a2",
+    "desktop-final-renders.log": "90950468cc7e24d0f169e014e7fddb24533156c3bc840ce1c4d942a6697fb241",
+    "desktop-base-separated.log": "91cd9ac3f971ccc0e5e98f0ba9ef7ed81261f3e84395807aac8efd6e4a1643fa",
+    "desktop-base-dependent.log": "654c10684c4deec4bdb11b53a632f6d23afa629e8ea3087d445b0017becba485",
+    "desktop-focused-3.log": "3d8e44d584f64064a7c3240bc8e8b055a09f6dd119defd4f91ed6a468180505c"
+  },
+  "visualFix": {
+    "base": "ae6672d14",
+    "recordedAt": "2026-11-07T19:00:29.542518+00:00",
+    "execution": {
+      "checkout": "scratch export of final sources",
+      "wrapper": "prescribed gate-slot.sh --record",
+      "isolated": [
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "TMPDIR",
+        "LLV_STATE_DIR"
+      ],
+      "viewerControl": "closed loopback URL",
+      "mode": "one heavy check at a time; test files run in separate processes"
+    },
+    "focused": {
+      "files": {
+        "src/components/pipelines/StagePlaceholderPane.dom.test.tsx": 18,
+        "src/components/pipelines/DraftStageControls.dom.test.tsx": 9,
+        "src/components/pipelines/StageEdgeControls.dom.test.tsx": 11,
+        "src/components/pipelines/pipelineModel.test.ts": 138
+      },
+      "passed": 176,
+      "failed": 0
+    },
+    "typecheck": {
+      "command": "NODE_OPTIONS=--max-old-space-size=8192 bunx tsc --noEmit",
+      "exitCode": 0
+    },
+    "dependentStageSheet": {
+      "file": "src/components/kanban/KanbanStages.dom.test.tsx",
+      "head": {
+        "passed": 45,
+        "failed": 2
+      },
+      "base": {
+        "passed": 45,
+        "failed": 2
+      },
+      "sameFailures": [
+        "the lane row's head opens Stages; the pipeline actions are a page of the card's one ⋯, each with the engine's own refusal (#2148)",
+        "while the Stages sheet is open the board's keys stay behind it, and a sheet that closes itself hands focus back"
+      ],
+      "note": "Identical exit codes and failing assertions on the unchanged stage input under the same isolation. A preliminary combined-file run reproduced additional shared-DOM interference on both versions; these are the separate-process results."
+    },
+    "rendered": {
+      "desktopDriver": "src/components/kanban/kanbanBoard.browser.test.tsx",
+      "passedCases": 2,
+      "assertions": 1608,
+      "desktopFrames": 432,
+      "viewports": [
+        [
+          560,
+          1000
+        ],
+        [
+          700,
+          800
+        ],
+        [
+          1000,
+          700
+        ],
+        [
+          1220,
+          800
+        ],
+        [
+          1440,
+          900
+        ],
+        [
+          1502,
+          1000
+        ]
+      ],
+      "locales": [
+        "en",
+        "uk"
+      ],
+      "themes": [
+        "light",
+        "dark"
+      ],
+      "phoneDriver": "src/components/mobile/issue1671Evidence.browser.test.tsx",
+      "phonePassedCases": 1,
+      "phoneFrames": 20,
+      "phoneViewport": [
+        390,
+        844
+      ],
+      "inspectedEveryFrame": true,
+      "sourceHashesVerified": true,
+      "frameDirectories": [
+        "visual-fix/desktop-pipelines",
+        "visual-fix/phone"
+      ],
+      "regressions": [
+        "Configured Build pane fits the strip after Configure, revision refresh, add-stage and navigation back",
+        "Running and passed editors retain the next-attempt note without draft hints",
+        "The card supplies the graph position; the editor omits an ordinal and later stages do not say first stage"
+      ]
+    },
+    "receipts": {
+      "browser-final.log": "bee178abd8fa00fc42362e203d813279f85d737fb3aa31d3547d22b294609709",
+      "focused-final.log": "fa1b99613502accec0f271d7e4c718a27d6d2af1ec51c6de35b6b5e0ed975fc2",
+      "typecheck-final.log": "05406ee0aeaf71e2157761475349345ecf679003332f43d48ac1229e82f6a302",
+      "phone-final.log": "e2a63f696f0d31369e92046895e918e8e38a054ae3abb87eb7b09e834adc080e",
+      "stages-head.txt": "7e2819e940b8b2314c0e880f24b9872d8488bd95a270c271b2dc55585c97c557",
+      "stages-base.txt": "69674d645fea108f6b0dab8695baf1f63c8837cbc8b896116b81fc9d85d51e61"
+    }
+  },
+  "visualFixRound3": {
+    "recordedAt": "2026-11-07T19:56:42.101924+00:00",
+    "revision": "3f581d72a + fix-r3 (source hashes recorded)",
+    "focused": {
+      "command": "bun test --timeout=60000 src/components/pipelines/StagePlaceholderPane.dom.test.tsx src/components/pipelines/StageEdgeControls.dom.test.tsx src/components/pipelines/DraftStageControls.dom.test.tsx src/fork/pipelines/guardedEdit.test.ts",
+      "passed": 46,
+      "failed": 0
+    },
+    "typecheck": {
+      "command": "bun x tsc --noEmit",
+      "exitCode": 0
+    },
+    "baseline": {
+      "revision": "3f581d72a",
+      "driver": "final desktop driver assertions",
+      "failed": 2,
+      "expected": true,
+      "reasons": [
+        "narrow draft row does not preserve the first title word",
+        "conflict notice is outside the editor after refusal"
+      ]
+    },
+    "rendered": {
+      "desktopCases": 2,
+      "desktopFrames": 432,
+      "phoneCases": 1,
+      "phoneFrames": 20,
+      "desktopViewports": [
+        [
+          560,
+          1000
+        ],
+        [
+          700,
+          800
+        ],
+        [
+          1000,
+          700
+        ],
+        [
+          1220,
+          800
+        ],
+        [
+          1440,
+          900
+        ],
+        [
+          1502,
+          1000
+        ]
+      ],
+      "phoneViewport": [
+        390,
+        844
+      ],
+      "locales": [
+        "en",
+        "uk"
+      ],
+      "themes": [
+        "light",
+        "dark"
+      ],
+      "frameDirectories": [
+        "fix-r3/desktop-pipelines",
+        "fix-r3/phone"
+      ],
+      "inspectedEveryFrame": true,
+      "sourceHashesVerified": true,
+      "conflictCapture": "no driver scrolling before measurement or conflict screenshot",
+      "regressions": [
+        "Conflict notice and both recovery buttons visible immediately after refusal",
+        "No visible text overlaps Start and the first title word remains visible"
+      ]
+    },
+    "isolation": {
+      "scratchExport": true,
+      "privateVariables": [
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "TMPDIR",
+        "LLV_STATE_DIR"
+      ],
+      "controlUrls": "closed loopback port",
+      "runner": "gate-slot.sh --record, native wait_for_check once per run"
+    },
+    "receipts": {
+      "baseline.log": "9bd6fe6324f5e7e5e37be6eb66e07c1c1adc9ae7b0bf216027e7d80bf4760944",
+      "desktop-final.log": "422d6145de10c77e20ed6200d0cf675f7da76290c4d046864f22f4a087af06fa",
+      "focused.log": "bc2a017d62ec9ea1159e14c5c9bf414638b96e4aa92d2f5f1a90695512fd06fb",
+      "phone.log": "8075399cc5df521be3e9bd30cd06988c0ff8d8bdf2b10405fa8d8dab1515ae17",
+      "types.log": "65947cfcd63c805bd9af1a70950ce65926d775500dedade40c33781cc7c30739"
+    }
+  }
+}

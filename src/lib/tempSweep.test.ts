@@ -1,0 +1,953 @@
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { procBackend } from "@/lib/proc";
+
+import {
+  isOwnedTempConsumerName,
+  isOwnedTempName,
+  recordTempSweep,
+  runTempSweep,
+  scanProcesses,
+  startTempSweep,
+  stopTempSweep,
+  sweepRoots,
+  sweepStaleTempDirs as realSweep,
+  inspectTree,
+  mountPointsUnder,
+  type TempSweepOptions,
+  tempSweepMaxAgeMs,
+  tempSweepStatus,
+  writableRoots,
+  type ProcessScan,
+} from "./tempSweep";
+
+const HOUR = 3_600_000;
+const DAY = 24 * HOUR;
+const made: string[] = [];
+const children: ChildProcess[] = [];
+
+afterEach(async () => {
+  /* Only the children this file started, by the handle it kept. */
+  await Promise.all(children.splice(0).map(child => new Promise<void>(resolve => {
+    if (child.exitCode !== null || child.signalCode !== null) return resolve();
+    child.once("exit", () => resolve());
+    child.kill("SIGKILL");
+  })));
+  for (const directory of made.splice(0)) fs.rmSync(directory, { recursive: true, force: true });
+  stopTempSweep();
+});
+
+/** A temp root of the test's own, standing in for /var/tmp. */
+function tempRoot(): string {
+  const directory = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "llv-temp-sweep-test-")));
+  made.push(directory);
+  return directory;
+}
+
+/** A directory with a few entries, every modification time `ageMs` in the past. */
+function aged(root: string, name: string, ageMs: number): string {
+  const directory = path.join(root, name);
+  fs.mkdirSync(path.join(directory, "node_modules", "pkg"), { recursive: true });
+  fs.writeFileSync(path.join(directory, "node_modules", "pkg", "index.js"), "x".repeat(8192));
+  fs.writeFileSync(path.join(directory, "file.txt"), "export");
+  const when = new Date(Date.now() - ageMs);
+  for (const entry of [path.join(directory, "node_modules", "pkg", "index.js"), path.join(directory, "file.txt"), path.join(directory, "node_modules", "pkg"), path.join(directory, "node_modules"), directory]) {
+    fs.utimesSync(entry, when, when);
+  }
+  return directory;
+}
+
+// Legacy fixtures use utimes; the stat port dates their ctimes equally.
+// New freshness cases below call realSweep with actual kernel timestamps.
+const sweepStaleTempDirs = (options: TempSweepOptions) => realSweep({
+  inspect: (directory, settings) => inspectTree(directory, { ...settings, threshold: Infinity, stat: file => {
+    const stat = fs.lstatSync(file); stat.ctimeMs = stat.mtimeMs; return stat;
+  } }), ...options,
+});
+
+async function started(child: ChildProcess): Promise<ChildProcess> {
+  children.push(child);
+  await new Promise<void>((resolve, reject) => {
+    child.once("spawn", () => resolve());
+    child.once("error", reject);
+  });
+  /* The shell has to reach its `exec` before the fd or cwd exists. */
+  await Bun.sleep(150);
+  return child;
+}
+
+test("owned names are llv-* and three legacy test prefixes; shared roots, gate names and foreign names are not", () => {
+  for (const name of ["llv-test-run-a1B2c3", "llv-registry-x", "llv-stage-abc", "llv-issue-1641-q", "pending-producer-a", "inflight-producer-b", "child-owner-c"]) {
+    expect(isOwnedTempName(name)).toBeTrue();
+    expect(isOwnedTempConsumerName(name)).toBeTrue();
+  }
+  for (const name of ["llv-spawn-sandbox", "llv-tmux-cwd", "llv-gate", "llv-", "rv2191-png", "rev-state", "pulse-PKdhtXMmr18n", "playwright_chromiumdev_profile-x", "claude-1000", "tmux-1000", "systemd-private-x", "delegatus-local-gate-", "delegatus-gate", "delegatus-local-gate-fixture", "delegatus-test-comparison-fixture", "merge-gate-state-fixture", "merge-privacy-state-fixture", "delegatus-cpu-wait.fixture"]) {
+    expect(isOwnedTempName(name)).toBeFalse();
+    expect(isOwnedTempConsumerName(name)).toBe(["llv-spawn-sandbox", "llv-tmux-cwd", "llv-gate"].includes(name));
+  }
+});
+
+test("the threshold defaults to 24 h, reads hours from the environment, and 0 turns the sweep off", () => {
+  expect(tempSweepMaxAgeMs({})).toBe(DAY);
+  expect(tempSweepMaxAgeMs({ LLV_TEMP_SWEEP_MAX_AGE_HOURS: " " })).toBe(DAY);
+  expect(tempSweepMaxAgeMs({ LLV_TEMP_SWEEP_MAX_AGE_HOURS: "6" })).toBe(DAY);
+  expect(tempSweepMaxAgeMs({ LLV_TEMP_SWEEP_MAX_AGE_HOURS: "0" })).toBeNull();
+  expect(tempSweepMaxAgeMs({ LLV_TEMP_SWEEP_MAX_AGE_HOURS: "soon" })).toBe(DAY);
+});
+
+test.each([".artifacts/report.bin", "test-results/prototype.png", "nested/report.BMP"])("legacy cleanup retains %s without a verified evidence backup", async relative => {
+  const root = tempRoot(), directory = aged(root, "llv-stage-capture", 2 * DAY);
+  const capture = path.join(directory, relative);
+  fs.mkdirSync(path.dirname(capture), { recursive: true }); fs.writeFileSync(capture, "capture bytes");
+  const report = await sweepStaleTempDirs({ roots: [{ path: root, via: "" }], scan: { ownNamespace: null, processes: [] },
+    now: () => Date.parse("2030-01-01T00:00:00Z"), maxAgeMs: DAY });
+  expect(report.removed).toEqual([]);
+  expect(report.held).toContainEqual(expect.objectContaining({ path: directory, reason: "evidence" }));
+  expect(fs.readFileSync(capture, "utf8")).toBe("capture bytes");
+});
+
+test.each(["checkout", "bare"])("an owned stale temp tree preserves a %s repository inside dependencies", async kind => {
+  const root = tempRoot();
+  const directory = aged(root, "llv-private-dependencies", 2 * DAY);
+  const repository = path.join(directory, "node_modules/pkg");
+  if (kind === "checkout") {
+    fs.mkdirSync(path.join(repository, ".git"));
+    fs.writeFileSync(path.join(repository, ".git/HEAD"), "ref: refs/heads/private\n");
+  } else {
+    fs.mkdirSync(path.join(repository, "objects"));
+    fs.writeFileSync(path.join(repository, "HEAD"), "ref: refs/heads/private\n");
+  }
+  const report = await sweepStaleTempDirs({ roots: [{ path: root, via: "" }], scan: { ownNamespace: null, processes: [] }, maxAgeMs: DAY });
+  expect(report.removed).toHaveLength(0);
+  expect(report.held).toEqual([expect.objectContaining({ path: directory, reason: "git-checkout" })]);
+  expect(fs.readFileSync(path.join(repository, "index.js"), "utf8")).toBe("x".repeat(8192));
+});
+
+test("a sweep removes old owned directories and keeps young, foreign, shared, in-use and worktree ones", async () => {
+  const root = tempRoot();
+  const outside = tempRoot();
+  const old = aged(root, "llv-test-run-old", 2 * DAY);
+  const legacy = aged(root, "pending-producer-old", 3 * DAY);
+  const young = aged(root, "llv-registry-young", 2 * HOUR);
+  const foreign = aged(root, "rv2191-export", 5 * DAY);
+  const shared = aged(root, "llv-spawn-sandbox", 5 * DAY);
+  const cwdHeld = aged(root, "llv-cwd-held", 2 * DAY);
+  const fdHeld = aged(root, "llv-fd-held", 2 * DAY);
+  const envHeld = aged(root, "llv-stage-env-held", 2 * DAY);
+  const worktree = aged(root, "llv-worktree", 2 * DAY);
+  const linkTarget = aged(outside, "llv-link-target", 2 * DAY);
+  fs.symlinkSync(linkTarget, path.join(root, "llv-link"));
+  fs.writeFileSync(path.join(root, "llv-plain-file"), "not a directory");
+  fs.utimesSync(root, new Date(Date.now() - 2 * DAY), new Date(Date.now() - 2 * DAY));
+
+  /* Three idle holders: one sits in a directory, one keeps a file open, one
+     only carries its scratch directory in TMPDIR, the way a stage agent whose
+     shell is between commands does. */
+  await started(spawn("sleep", ["30"], { cwd: cwdHeld, stdio: "ignore" }));
+  await started(spawn("sh", ["-c", "exec 3<\"$1\"; exec sleep 30", "sh", path.join(fdHeld, "file.txt")], { stdio: "ignore" }));
+  await started(spawn("sleep", ["30"], { env: { NODE_ENV: "test", PATH: process.env.PATH, TMPDIR: path.join(envHeld, "tmp") }, stdio: "ignore" }));
+
+  const report = await sweepStaleTempDirs({
+    maxAgeMs: DAY,
+    roots: [{ path: root, via: "" }],
+    worktrees: [worktree],
+  });
+
+  expect(report.removed.map((removal) => path.basename(removal.path)).sort()).toEqual(["llv-test-run-old", "pending-producer-old"]);
+  expect(report.removed.every((removal) => removal.bytes > 0 && removal.ageHours >= 48)).toBeTrue();
+  expect(report.removedBytes).toBe(report.removed.reduce((sum, removal) => sum + removal.bytes, 0));
+  expect(fs.existsSync(old)).toBeFalse();
+  expect(fs.existsSync(legacy)).toBeFalse();
+  for (const kept of [young, foreign, shared, cwdHeld, fdHeld, envHeld, worktree, linkTarget, path.join(root, "llv-link"), path.join(root, "llv-plain-file")]) {
+    expect(fs.existsSync(kept)).toBeTrue();
+  }
+  expect(report.kept).toEqual({ young: 1, inUse: 3, worktree: 1, deferred: 0 });
+  expect(report.errors).toEqual([]);
+});
+
+test("a directory that is old but had a new entry written into it is still young", async () => {
+  const root = tempRoot();
+  const directory = aged(root, "llv-stage-busy", 3 * DAY);
+  fs.writeFileSync(path.join(directory, "fresh.log"), "written just now");
+  const when = new Date(Date.now() - 3 * DAY);
+  fs.utimesSync(directory, when, when);
+  const report = await sweepStaleTempDirs({ maxAgeMs: DAY, roots: [{ path: root, via: "" }], scan: { ownNamespace: null, processes: [] } });
+  expect(report.removed).toEqual([]);
+  expect(report.kept.young).toBe(1);
+});
+
+test.each(["young", "inUse", "deferred"] as const)("temp summaries measure %s holds once across root aliases", async reason => {
+  const root = tempRoot();
+  const directory = aged(root, "llv-accounted-hold", reason === "young" ? 2 * HOUR : 2 * DAY);
+  const payload = path.join(directory, "file.txt");
+  fs.writeFileSync(payload, Buffer.alloc(256 * 1024, 1));
+  const when = new Date(Date.now() - (reason === "young" ? 2 * HOUR : 2 * DAY));
+  fs.utimesSync(payload, when, when);
+  const report = await sweepStaleTempDirs({ maxAgeMs: DAY, roots: [{ path: root, via: "" }, { path: root, via: "" }],
+    scan: { ownNamespace: null, processes: reason === "inUse" ? [{ pid: 1, namespace: null, stamped: true, paths: [directory] }] : [] },
+    maxRemovals: reason === "deferred" ? 0 : undefined });
+  expect(report.kept[reason]).toBe(1);
+  expect(report.removed).toEqual([]);
+  expect(tempSweepStatus(report)).toHaveProperty(`keptBytes.${reason}`, expect.any(Number));
+  expect(tempSweepStatus(report)?.keptBytes?.[reason]).toBeGreaterThanOrEqual(fs.statSync(payload).blocks * 512);
+  const single = await sweepStaleTempDirs({ maxAgeMs: DAY, roots: [{ path: root, via: "" }],
+    scan: { ownNamespace: null, processes: reason === "inUse" ? [{ pid: 1, namespace: null, stamped: true, paths: [directory] }] : [] },
+    maxRemovals: reason === "deferred" ? 0 : undefined });
+  expect(tempSweepStatus(report)).toHaveProperty("keptBytes", tempSweepStatus(single)?.keptBytes);
+  expect(fs.readFileSync(payload)).toEqual(Buffer.alloc(256 * 1024, 1));
+});
+
+test("young nested temp allocations belong to their retention reason", async () => {
+  const root = tempRoot();
+  const parent = aged(root, "llv-outer-export", 3 * DAY);
+  const jobs = path.join(parent, "jobs");
+  fs.mkdirSync(jobs);
+  const child = aged(jobs, "llv-inner-export", 2 * HOUR);
+  const payload = path.join(child, "file.txt");
+  fs.writeFileSync(payload, Buffer.alloc(256 * 1024, 1));
+  fs.writeFileSync(path.join(parent, ".git"), "gitdir: retained metadata");
+  const old = new Date(Date.now() - 3 * DAY);
+  for (const entry of [jobs, path.join(parent, ".git"), parent]) fs.utimesSync(entry, old, old);
+  const options = { scan: { ownNamespace: null, processes: [] }, maxAgeMs: DAY };
+  const single = await sweepStaleTempDirs({ ...options, roots: [{ path: root, via: "" }] });
+  const report = await sweepStaleTempDirs({ ...options, roots: [{ path: root, via: "" }, { path: jobs, via: "" }, { path: root, via: "" }] });
+  expect(report.kept).toEqual({ young: 1, inUse: 0, worktree: 1, deferred: 0 });
+  expect(report.keptBytes?.young).toBeGreaterThanOrEqual(fs.statSync(payload).blocks * 512);
+  expect(report.keptBytes?.worktree).toBeGreaterThan(0);
+  expect(Object.values(report.keptBytes!).reduce((sum, bytes) => sum + bytes, 0)).toBe(single.keptBytes!.worktree);
+  expect(report.held?.[0]?.bytes).toBe(report.keptBytes?.worktree);
+  expect(fs.readFileSync(payload)).toEqual(Buffer.alloc(256 * 1024, 1));
+});
+
+test("a sweep stops at its removal budget and a directory another user owns is never a candidate", async () => {
+  const root = tempRoot();
+  for (const name of ["llv-a", "llv-b", "llv-c"]) aged(root, name, 2 * DAY);
+  const scan: ProcessScan = { ownNamespace: null, processes: [] };
+  const bounded = await sweepStaleTempDirs({ maxAgeMs: DAY, roots: [{ path: root, via: "" }], scan, maxRemovals: 2 });
+  expect(bounded.removed).toHaveLength(2);
+  expect(bounded.kept.deferred).toBe(1);
+
+  const foreignOwner = await sweepStaleTempDirs({ maxAgeMs: DAY, roots: [{ path: root, via: "" }], scan, uid: (process.getuid?.() ?? 0) + 1 });
+  expect(foreignOwner.removed).toEqual([]);
+  expect(fs.readdirSync(root)).toHaveLength(1);
+});
+
+test("a root read through another namespace is skipped once that namespace is no longer the one recorded", async () => {
+  const root = tempRoot();
+  const directory = aged(root, "llv-registry-old", 2 * DAY);
+  const report = await sweepStaleTempDirs({
+    maxAgeMs: DAY,
+    roots: [{ path: root, via: "", anchor: { pid: process.pid, namespace: "mnt:[0]" } }],
+    scan: { ownNamespace: null, processes: [] },
+  });
+  expect(report.removed).toEqual([]);
+  expect(fs.existsSync(directory)).toBeTrue();
+  expect(report.errors[0]).toContain("namespace");
+});
+
+test("the host temp roots are read through an agent process in another mount namespace, once per namespace", () => {
+  const scan: ProcessScan = {
+    ownNamespace: "mnt:[1]",
+    processes: [
+      { pid: 10, namespace: "mnt:[1]", stamped: true, paths: [] },
+      { pid: 20, namespace: "mnt:[2]", stamped: true, paths: [] },
+      { pid: 21, namespace: "mnt:[2]", stamped: true, paths: [] },
+      { pid: 30, namespace: "mnt:[3]", stamped: false, paths: [] },
+    ],
+  };
+  expect(sweepRoots(scan, ["/tmp", "/state/scratch"], "/proc")).toEqual([
+    { path: "/tmp", via: "" },
+    { path: "/state/scratch", via: "" },
+    { path: "/tmp", via: "/proc/20/root", anchor: { pid: 20, namespace: "mnt:[2]" } },
+    { path: "/var/tmp", via: "/proc/20/root", anchor: { pid: 20, namespace: "mnt:[2]" } },
+  ]);
+});
+
+test("a temp root mounted read-only is left out, while the host's is still read through an agent", async () => {
+  const writable = tempRoot();
+  const readOnly = tempRoot();
+  const stale = path.join(readOnly, "llv-test-run-ro");
+  fs.mkdirSync(stale);
+  const old = (Date.now() - 2 * DAY) / 1000;
+  fs.utimesSync(stale, old, old);
+  const erofs = (root: string) => {
+    if (root === readOnly) throw Object.assign(new Error("EROFS: read-only file system"), { code: "EROFS" });
+  };
+  const own = writableRoots([writable, readOnly], erofs);
+  expect(own).toEqual([writable]);
+  const scan: ProcessScan = { ownNamespace: "mnt:[1]", processes: [{ pid: 20, namespace: "mnt:[2]", stamped: true, paths: [] }] };
+  expect(sweepRoots(scan, own, "/proc")).toEqual([
+    { path: writable, via: "" },
+    { path: "/tmp", via: "/proc/20/root", anchor: { pid: 20, namespace: "mnt:[2]" } },
+    { path: "/var/tmp", via: "/proc/20/root", anchor: { pid: 20, namespace: "mnt:[2]" } },
+  ]);
+  /* The sweep over the roots kept never visits the read-only one. */
+  const report = await sweepStaleTempDirs({ maxAgeMs: DAY, roots: [{ path: writable, via: "" }], scan: { ownNamespace: null, processes: [] }, worktrees: [] });
+  expect(report.errors).toEqual([]);
+  expect(fs.existsSync(stale)).toBeTrue();
+
+  /* The default check reads the real permission bits (root ignores them). */
+  if (process.getuid?.() !== 0) {
+    fs.chmodSync(readOnly, 0o555);
+    try {
+      expect(writableRoots([writable, readOnly])).toEqual([writable]);
+    } finally {
+      fs.chmodSync(readOnly, 0o755);
+    }
+  }
+});
+
+test("the process scan sees this process's namespace, working directory, TMPDIR and HOME", async () => {
+  const held = tempRoot();
+  const child = await started(spawn("sleep", ["30"], { cwd: held, env: { NODE_ENV: "test", PATH: process.env.PATH, HOME: path.join(held, "home"), TMPDIR: path.join(held, "tmp"), LLV_STRUCTURED_HOST: "stamp" }, stdio: "ignore" }));
+  const scan = scanProcesses();
+  if (!fs.existsSync("/proc/self/ns/mnt")) return;
+  expect(scan.ownNamespace).toStartWith("mnt:");
+  const seen = scan.processes.find((entry) => entry.pid === child.pid);
+  expect(seen?.stamped).toBeTrue();
+  expect(seen?.paths).toContain(held);
+  expect(seen?.paths).toContain(path.join(held, "tmp"));
+  expect(seen?.paths).toContain(path.join(held, "home"));
+});
+
+test.each(["claimed", "nested"])("a %s temp root set after process startup stays held beyond the age threshold", async kind => {
+  if (process.platform !== "linux") return;
+  const root = tempRoot();
+  const marker = path.join(root, "ready.json");
+  const modulePath = path.join(import.meta.dir, "tempDirs.ts");
+  const owner = await started(spawn(process.execPath, ["-e", `
+    const fs = require("node:fs");
+    const { claimProcessTempRoot, nestProcessTempUnder } = await import(${JSON.stringify(modulePath)});
+    process.env.TMPDIR = ${JSON.stringify(root)};
+    const held = ${JSON.stringify(kind)} === "claimed" ? claimProcessTempRoot("llv-late-temp-").root : (() => {
+      const directory = fs.mkdtempSync(${JSON.stringify(path.join(root, "llv-late-temp-"))});
+      nestProcessTempUnder(directory);
+      return directory;
+    })();
+    fs.writeFileSync(${JSON.stringify(marker)}, JSON.stringify(held));
+    setInterval(() => {}, 1000);
+  `], { env: { ...process.env }, stdio: "ignore" }));
+  const deadline = Date.now() + 5_000;
+  while (!fs.existsSync(marker) && Date.now() < deadline) await Bun.sleep(20);
+  expect(fs.existsSync(marker)).toBeTrue();
+  const directory = JSON.parse(fs.readFileSync(marker, "utf8")) as string;
+  const old = new Date(Date.now() - 3 * DAY);
+  for (const entry of [...fs.readdirSync(directory).map(name => path.join(directory, name)), directory]) fs.utimesSync(entry, old, old);
+  const report = await sweepStaleTempDirs({ roots: [{ path: root, via: "" }], maxAgeMs: DAY });
+  expect(report.removed).toEqual([]);
+  expect(report.kept.inUse).toBe(1);
+  expect(fs.existsSync(directory)).toBeTrue();
+  await new Promise<void>(resolve => {
+    owner.once("exit", () => resolve());
+    owner.kill("SIGKILL");
+  });
+  const settled = await sweepStaleTempDirs({ roots: [{ path: root, via: "" }], maxAgeMs: DAY });
+  expect(settled.removed.map(entry => entry.path)).toEqual([directory]);
+});
+
+test("a sweep is recorded as its report and one journal line per removed directory", () => {
+  const state = tempRoot();
+  const previous = process.env.LLV_STATE_DIR;
+  process.env.LLV_STATE_DIR = state;
+  try {
+    recordTempSweep({
+      at: "2026-09-25T00:00:00.000Z",
+      maxAgeHours: 24,
+      roots: ["/var/tmp"],
+      removed: [{ path: "/var/tmp/llv-test-run-a", via: "", bytes: 4096, ageHours: 30 }],
+      removedBytes: 4096,
+      kept: { young: 0, inUse: 0, worktree: 0, deferred: 0 },
+      errors: [],
+    });
+    expect(JSON.parse(fs.readFileSync(path.join(state, "temp-sweep-report.json"), "utf8")).removedBytes).toBe(4096);
+    expect(tempSweepStatus()).toMatchObject({ removed: 1, removedBytes: 4096, heldCounts: {}, heldBytes: {} });
+    const journal = fs.readFileSync(path.join(state, "temp-sweep-journal.ndjson"), "utf8").trim().split("\n");
+    expect(journal.map((line) => JSON.parse(line).path)).toEqual(["/var/tmp/llv-test-run-a"]);
+  } finally {
+    if (previous === undefined) delete process.env.LLV_STATE_DIR;
+    else process.env.LLV_STATE_DIR = previous;
+  }
+});
+
+test("the resources temp summary names Git and inspection holds with bytes and no paths", () => {
+  const state = tempRoot();
+  const previous = process.env.LLV_STATE_DIR;
+  process.env.LLV_STATE_DIR = state;
+  try {
+    expect(tempSweepStatus()).toBeNull();
+    recordTempSweep({
+      at: "2026-10-06T10:00:00Z", maxAgeHours: 24, roots: ["/var/tmp"], removed: [], removedBytes: 0,
+      kept: { young: 0, inUse: 0, worktree: 3, deferred: 0 }, errors: [],
+      held: [
+        { path: "/var/tmp/llv-repo", via: "", reason: "git-checkout", bytes: 4096 },
+        { path: "/var/tmp/llv-repo-other", via: "/proc/42/root", reason: "git-checkout", bytes: 8192 },
+        { path: "/var/tmp/llv-private", via: "", reason: "unreadable-tree", bytes: 1024 },
+      ],
+    });
+    const summary = tempSweepStatus();
+    expect(summary).toMatchObject({
+      heldCounts: { "git-checkout": 2, "unreadable-tree": 1 },
+      heldBytes: { "git-checkout": 12288, "unreadable-tree": 1024 },
+    });
+    expect(summary?.summary).toContain("held 3 for Git preservation or tree inspection");
+    expect(JSON.stringify(summary)).not.toContain("/var/tmp");
+    expect(JSON.stringify(summary)).not.toContain("/proc");
+  } finally {
+    if (previous === undefined) delete process.env.LLV_STATE_DIR;
+    else process.env.LLV_STATE_DIR = previous;
+  }
+});
+
+test("the sweep clock starts once, waits for boot, and re-arms only after a sweep finishes", async () => {
+  const scheduled: { callback: () => void; delayMs: number }[] = [];
+  const schedule = (callback: () => void, delayMs: number) => {
+    scheduled.push({ callback, delayMs });
+    return setTimeout(() => {}, 0);
+  };
+  let sweeps = 0;
+  let finish: () => void = () => {};
+  const sweep = () => { sweeps += 1; return new Promise<void>((resolve) => { finish = resolve; }); };
+  startTempSweep({ schedule, sweep, firstDelayMs: 300_000, intervalMs: HOUR });
+  startTempSweep({ schedule, sweep, firstDelayMs: 300_000, intervalMs: HOUR });
+  expect(scheduled.map((entry) => entry.delayMs)).toEqual([300_000]);
+  scheduled[0]!.callback();
+  expect(sweeps).toBe(1);
+  expect(scheduled).toHaveLength(1);
+  finish();
+  await Bun.sleep(0);
+  expect(scheduled.map((entry) => entry.delayMs)).toEqual([300_000, HOUR]);
+});
+
+test.each(["merge-batch", "review-export", "attribution"])("a %s checkout inside an owned temp root stays for Git preservation checks", async role => {
+  const root = tempRoot();
+  const directory = aged(root, "llv-stage-role", 3 * DAY);
+  const checkout = path.join(directory, role, "checkout");
+  fs.mkdirSync(checkout, { recursive: true });
+  fs.writeFileSync(path.join(checkout, ".git"), "gitdir: fixture repository metadata");
+  fs.writeFileSync(path.join(checkout, "local-work.txt"), "unpublished work");
+  const when = new Date(Date.now() - 3 * DAY);
+  fs.utimesSync(path.join(directory, role), when, when); fs.utimesSync(directory, when, when);
+  const report = await sweepStaleTempDirs({ roots: [{ path: root, via: "" }], scan: { ownNamespace: null, processes: [] }, worktrees: [], maxAgeMs: DAY });
+  expect(report.removed).toHaveLength(0);
+  expect(report.kept.worktree).toBe(1);
+  expect(report.held).toEqual([expect.objectContaining({ path: directory, reason: "git-checkout", bytes: expect.any(Number) })]);
+  expect(fs.readFileSync(path.join(checkout, "local-work.txt"), "utf8")).toBe("unpublished work");
+});
+
+test.each(["container", "inside-checkout", "aliased-container"])("a protected pipeline attributes %s temp allocations once", async layout => {
+  const root = tempRoot();
+  const container = aged(root, "llv-review-export", 3 * DAY);
+  const checkout = path.join(container, "checkout");
+  fs.mkdirSync(checkout);
+  fs.writeFileSync(path.join(checkout, "source.txt"), Buffer.alloc(262144, 1));
+  const log = path.join(container, "role.log");
+  fs.writeFileSync(log, Buffer.alloc(262144, 2));
+  let temp = root;
+  if (layout === "inside-checkout") {
+    temp = path.join(checkout, "scratch");
+    fs.mkdirSync(temp);
+    aged(temp, "llv-review-export", 3 * DAY);
+  }
+  const old = new Date(Date.now() - 3 * DAY);
+  for (const entry of [path.join(checkout, "source.txt"), checkout, log, container]) fs.utimesSync(entry, old, old);
+  const owned = layout === "aliased-container" ? path.join(root, "checkout-alias") : checkout;
+  if (owned !== checkout) fs.symlinkSync(checkout, owned, "dir");
+  const report = await sweepStaleTempDirs({ maxAgeMs: DAY, roots: [{ path: temp, via: "" }],
+    scan: { ownNamespace: null, processes: [] }, worktrees: [owned], accountedWorktrees: [owned] });
+  const status = tempSweepStatus(report)!;
+  expect(report.removed).toEqual([]);
+  expect(report.held).toHaveLength(1);
+  const bytes = Object.values(status.heldBytes).reduce((sum, value) => sum + value, 0);
+  if (layout !== "inside-checkout") {
+    expect(bytes).toBeGreaterThanOrEqual(fs.statSync(log).blocks * 512);
+    expect(bytes).toBeLessThan(fs.statSync(path.join(checkout, "source.txt")).blocks * 512 + fs.statSync(log).blocks * 512);
+  } else expect(bytes).toBe(0);
+  expect(fs.existsSync(log)).toBeTrue();
+  expect(fs.existsSync(path.join(checkout, "source.txt"))).toBeTrue();
+});
+
+test.each(["process", "process-alias", "pipeline", "activity", "parent-redirect", "replacement"])("temp cleanup retains %s acquired during measurement", async change => {
+  const root = tempRoot();
+  const external = tempRoot();
+  const directory = aged(root, "llv-late-owner", 3 * DAY);
+  const scan: ProcessScan = { ownNamespace: null, processes: [] };
+  let worktrees: string[] = [];
+  const original = fs.promises.opendir;
+  let injected = false;
+  const read = spyOn(fs.promises, "opendir").mockImplementation((async (...args: Parameters<typeof fs.promises.opendir>) => {
+    const entries = await original(...args);
+    if (String(args[0]) === directory && !injected) {
+      injected = true;
+      if (change === "process") scan.processes.push({ pid: 456789, namespace: null, stamped: true, paths: [path.join(directory, "file.txt")] });
+      else if (change === "process-alias") {
+        const alias = path.join(external, "active-alias");
+        fs.symlinkSync(directory, alias, "dir");
+        scan.processes.push({ pid: 456789, namespace: null, stamped: true, paths: [path.join(alias, "pending")] });
+      }
+      else if (change === "pipeline") worktrees = [directory];
+      else if (change === "activity") fs.writeFileSync(path.join(directory, "new.txt"), "new output");
+      else if (change === "parent-redirect") {
+        fs.renameSync(root, path.join(external, "original"));
+        const target = aged(external, "llv-late-owner", 3 * DAY);
+        fs.writeFileSync(path.join(target, "file.txt"), "external evidence");
+        const old = new Date(Date.now() - 3 * DAY);
+        fs.utimesSync(path.join(target, "file.txt"), old, old);
+        fs.symlinkSync(external, root, "dir");
+      } else {
+        fs.renameSync(directory, path.join(external, "original"));
+        aged(root, "llv-late-owner", 3 * DAY);
+      }
+    }
+    return entries;
+  }) as typeof fs.promises.opendir);
+  try {
+    const report = await sweepStaleTempDirs({ roots: [{ path: root, via: "" }], scan, currentWorktrees: () => worktrees, maxAgeMs: DAY });
+    expect(injected).toBeTrue();
+    expect(report.removed).toEqual([]);
+    expect(fs.existsSync(path.join(directory, "file.txt"))).toBeTrue();
+    if (change === "process" || change === "process-alias") expect(report.kept.inUse).toBe(1);
+    if (change === "pipeline") expect(report.kept.worktree).toBe(1);
+    if (change === "activity") {
+      expect(report.kept.young).toBe(1);
+      expect(fs.readFileSync(path.join(directory, "new.txt"), "utf8")).toBe("new output");
+    }
+    if (change === "parent-redirect") expect(fs.readFileSync(path.join(directory, "file.txt"), "utf8")).toBe("external evidence");
+  } finally { read.mockRestore(); }
+});
+
+test.skipIf(process.platform !== "linux").each(["cwd", "file"])("production temp cleanup refreshes a real late %s holder", async holder => {
+  const root = tempRoot();
+  const directory = aged(root, "llv-late-live", 3 * DAY);
+  const original = fs.promises.opendir;
+  let injected = false;
+  const read = spyOn(fs.promises, "opendir").mockImplementation((async (...args: Parameters<typeof fs.promises.opendir>) => {
+    const result = await original(...args);
+    if (String(args[0]) === directory && !injected) {
+      injected = true;
+      if (holder === "cwd") await started(spawn("sleep", ["60"], { cwd: directory }));
+      else await started(spawn("sh", ["-c", 'exec 3<"$1"; exec sleep 60', "fixture", path.join(directory, "file.txt")], { cwd: root }));
+    }
+    return result;
+  }) as typeof fs.promises.opendir);
+  try {
+    const report = (await runTempSweep({ NODE_ENV: "test", LLV_TEMP_SWEEP_MAX_AGE_HOURS: "24" }, { roots: [{ path: root, via: "" }], now: () => Date.now() + 2 * DAY }))!;
+    expect(injected).toBeTrue();
+    expect(report.removed).toEqual([]);
+    expect(report.kept.inUse).toBe(1);
+    expect(fs.readFileSync(path.join(directory, "file.txt"), "utf8")).toBe("export");
+  } finally { read.mockRestore(); }
+});
+
+for (const recycled of [false, true]) test.skipIf(process.platform !== "linux")(`production temp cleanup discovers an idle host and holds a recycled view ${recycled}`, async () => {
+  const root = tempRoot(), canonical = path.join(root, "container"), host = path.join(root, "host");
+  fs.mkdirSync(canonical);
+  const actualRoot = host + canonical;
+  fs.mkdirSync(actualRoot, { recursive: true });
+  const stale = aged(actualRoot, "llv-idle-output", 3 * DAY);
+  const checkout = aged(actualRoot, "llv-idle-export", 3 * DAY);
+  fs.mkdirSync(path.join(checkout, ".git"));
+  fs.writeFileSync(path.join(checkout, ".git/HEAD"), "ref: refs/heads/main\n");
+  const shared = path.join(actualRoot, "llv-spawn-sandbox");
+  fs.mkdirSync(shared); fs.writeFileSync(path.join(shared, "config"), "shared state");
+  const old = new Date(Date.now() - 3 * DAY);
+  for (const entry of [path.join(checkout, ".git/HEAD"), path.join(checkout, ".git"), checkout, path.join(shared, "config"), shared]) fs.utimesSync(entry, old, old);
+  const previous = process.env.LLV_STATE_DIR;
+  process.env.LLV_STATE_DIR = path.join(root, "state");
+  let namespace = "mnt:[12345]", changed = false;
+  const readlink = fs.readlinkSync;
+  const patches: { mockRestore(): void }[] = [spyOn(fs, "readlinkSync").mockImplementation(((file: fs.PathLike, ...args: unknown[]) =>
+    String(file) === "/proc/1/ns/mnt" ? namespace : Reflect.apply(readlink, fs, [file, ...args])) as typeof readlink)];
+  const map = (file: fs.PathLike) => typeof file === "string" && (file === "/proc/1/root" || file.startsWith("/proc/1/root/"))
+    ? host + file.slice("/proc/1/root".length) : file;
+  for (const method of ["statSync", "lstatSync", "realpathSync", "readdirSync", "readFileSync", "existsSync", "rmSync", "openSync", "unlinkSync", "mkdirSync"] as const) {
+    const original = fs[method];
+    patches.push(spyOn(fs, method).mockImplementation(((file: fs.PathLike, ...args: unknown[]) =>
+      Reflect.apply(original, fs, [map(file), ...args])) as typeof original));
+  }
+  const rename = fs.renameSync;
+  patches.push(spyOn(fs, "renameSync").mockImplementation(((from: fs.PathLike, to: fs.PathLike) => rename(map(from), map(to))) as typeof rename));
+  for (const method of ["stat", "readdir", "opendir", "lstat", "rm"] as const) {
+    const original = fs.promises[method];
+    patches.push(spyOn(fs.promises, method).mockImplementation((async (file: fs.PathLike, ...args: unknown[]) => {
+      const result = await Reflect.apply(original, fs.promises, [map(file), ...args]);
+      if (recycled && method === "opendir" && String(map(file)) === stale && !changed) { changed = true; namespace = "mnt:[67890]"; }
+      return result;
+    }) as typeof original));
+  }
+  try {
+    const report = (await runTempSweep({ NODE_ENV: "test", LLV_DOCKER_NSENTER_SHIMS: "1", LLV_TEMP_SWEEP_MAX_AGE_HOURS: "24" },
+      { roots: [{ path: canonical, via: "" }], now: () => Date.now() + 2 * DAY, mountPoints: () => [], scan: { ownNamespace: "mnt:[container]", processes: [] } }))!;
+    expect(fs.existsSync(stale)).toBe(recycled);
+    if (recycled) { expect(changed).toBe(true); expect(report.removed).toEqual([]); }
+    else {
+      expect(report.removed).toHaveLength(1);
+      expect(report.held).toContainEqual(expect.objectContaining({ reason: "git-checkout" }));
+    }
+    expect(fs.readFileSync(path.join(checkout, "file.txt"), "utf8")).toBe("export");
+    expect(fs.readFileSync(path.join(shared, "config"), "utf8")).toBe("shared state");
+  } finally {
+    for (const patch of patches.reverse()) patch.mockRestore();
+    if (previous === undefined) delete process.env.LLV_STATE_DIR; else process.env.LLV_STATE_DIR = previous;
+  }
+});
+
+test("an unreadable temp tree stays with an explicit inspection hold", async () => {
+  const root = tempRoot();
+  const directory = aged(root, "llv-unreadable", 3 * DAY);
+  const original = fs.readdirSync;
+  const read = spyOn(fs, "readdirSync").mockImplementation(((...args: Parameters<typeof fs.readdirSync>) => {
+    if (String(args[0]) === directory) throw new Error("fixture access denied");
+    return original(...args);
+  }) as typeof fs.readdirSync);
+  try {
+    const report = await sweepStaleTempDirs({ roots: [{ path: root, via: "" }], scan: { ownNamespace: null, processes: [] }, maxAgeMs: DAY });
+    expect(report.removed).toEqual([]);
+    expect(report.held).toEqual([expect.objectContaining({ path: directory, reason: "unreadable-tree" })]);
+    expect(fs.existsSync(directory)).toBe(true);
+  } finally { read.mockRestore(); }
+});
+
+test("an empty .git marker a cache writes is not a checkout, and its stale root goes", async () => {
+  const root = tempRoot();
+  const directory = aged(root, "llv-stage-cache", 3 * DAY);
+  const cache = path.join(directory, "tmp/uvcache/sdists-v9");
+  fs.mkdirSync(cache, { recursive: true });
+  fs.writeFileSync(path.join(cache, ".git"), "");
+  const when = new Date(Date.now() - 3 * DAY);
+  for (const entry of [path.join(cache, ".git"), cache, path.join(directory, "tmp/uvcache"), path.join(directory, "tmp"), directory]) fs.utimesSync(entry, when, when);
+  const report = await sweepStaleTempDirs({ roots: [{ path: root, via: "" }], scan: { ownNamespace: null, processes: [] }, worktrees: [], maxAgeMs: DAY });
+  expect(report.removed.map((removal) => path.basename(removal.path))).toEqual(["llv-stage-cache"]);
+  expect(fs.existsSync(directory)).toBe(false);
+});
+
+test.each(["gitdir", "unrecognized metadata", ""])("damaged Git metadata %j keeps a role checkout and its source", async marker => {
+  const root = tempRoot();
+  const repo = path.join(root, "repo");
+  fs.mkdirSync(repo);
+  const git = (args: string[]) => execFileSync("git", ["-c", "user.name=Sweep Test", "-c", "user.email=sweep@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: repo, stdio: "ignore" });
+  git(["init", "-q", "-b", "main"]);
+  fs.writeFileSync(path.join(repo, "input.txt"), "preserved input");
+  git(["add", "."]); git(["commit", "-qm", "initial"]);
+  const role = path.join(root, "llv-review-export");
+  const checkout = path.join(role, "checkout");
+  git(["worktree", "add", "-q", "-b", "topic/export", checkout]);
+  const source = path.join(checkout, "unique-source.ts");
+  fs.writeFileSync(source, "export const privateWork = 42;\n");
+  fs.writeFileSync(path.join(checkout, ".git"), marker);
+  const report = await sweepStaleTempDirs({ roots: [{ path: root, via: "" }], scan: { ownNamespace: null, processes: [] }, maxAgeMs: DAY, now: () => Date.now() + 8 * DAY });
+  expect(report.removed).toEqual([]);
+  expect(report.held).toEqual([expect.objectContaining({ path: role, reason: "git-checkout" })]);
+  expect(fs.readFileSync(source, "utf8")).toBe("export const privateWork = 42;\n");
+});
+
+test("a bare repository missing HEAD retains its unpublished objects and ref", async () => {
+  const root = tempRoot();
+  const bare = path.join(root, "llv-bare-export");
+  fs.mkdirSync(bare);
+  const git = (args: string[], input?: string) => execFileSync("git", ["-c", "user.name=Sweep Test", "-c", "user.email=sweep@example.invalid", ...args], { cwd: bare, encoding: "utf8", input }).trim();
+  git(["init", "--bare", "-q"]);
+  const blob = git(["hash-object", "-w", "--stdin"], "unpublished source\n");
+  const tree = git(["mktree"], `100644 blob ${blob}\tunique-source.txt\n`);
+  const tip = git(["commit-tree", tree, "-m", "unpublished work"]);
+  git(["update-ref", "refs/heads/private", tip]);
+  fs.unlinkSync(path.join(bare, "HEAD"));
+  const report = await sweepStaleTempDirs({ roots: [{ path: root, via: "" }], scan: { ownNamespace: null, processes: [] }, maxAgeMs: DAY, now: () => Date.now() + 8 * DAY });
+  expect(report.removed).toEqual([]);
+  expect(report.held).toEqual([expect.objectContaining({ path: bare, reason: "git-checkout" })]);
+  expect(fs.existsSync(path.join(bare, "objects", blob.slice(0, 2), blob.slice(2)))).toBe(true);
+  expect(fs.readFileSync(path.join(bare, "refs/heads/private"), "utf8").trim()).toBe(tip);
+});
+
+test.skipIf(process.platform !== "linux")("temp holds count one physical checkout through namespace aliases once", async () => {
+  const root = tempRoot();
+  const directory = aged(root, "llv-aliased-export", 3 * DAY);
+  fs.writeFileSync(path.join(directory, ".git"), "gitdir: retained repository metadata");
+  fs.writeFileSync(path.join(directory, "unique.log"), Buffer.alloc(256 * 1024, 1));
+  const options = { scan: { ownNamespace: null, processes: [] }, maxAgeMs: DAY, now: () => Date.now() + 8 * DAY };
+  const single = await sweepStaleTempDirs({ ...options, roots: [{ path: root, via: "" }] });
+  const report = await sweepStaleTempDirs({ ...options, roots: [{ path: root, via: "" }, { path: root, via: "/proc/self/root" }] });
+  expect(report.held).toHaveLength(1);
+  expect(report.kept.worktree).toBe(1);
+  expect(tempSweepStatus(report)?.heldBytes).toEqual(tempSweepStatus(single)?.heldBytes);
+  expect(fs.existsSync(directory)).toBe(true);
+});
+
+test("overlapping temp roots partition retained allocations", async () => {
+  const root = tempRoot();
+  const parent = aged(root, "llv-outer-export", 3 * DAY);
+  const jobs = path.join(parent, "jobs");
+  fs.mkdirSync(jobs);
+  const child = aged(jobs, "llv-inner-export", 3 * DAY);
+  for (const directory of [parent, child]) fs.writeFileSync(path.join(directory, ".git"), "gitdir: retained metadata");
+  fs.writeFileSync(path.join(child, "unique.log"), Buffer.alloc(256 * 1024, 1));
+  const options = { scan: { ownNamespace: null, processes: [] }, maxAgeMs: DAY, now: () => Date.now() + 8 * DAY };
+  const single = await sweepStaleTempDirs({ ...options, roots: [{ path: root, via: "" }] });
+  const report = await sweepStaleTempDirs({ ...options, roots: [{ path: root, via: "" }, { path: jobs, via: "" }] });
+  expect(report.held).toHaveLength(2);
+  expect(report.held?.find(row => row.path === child)?.bytes).toBeGreaterThanOrEqual(256 * 1024);
+  expect(tempSweepStatus(report)?.heldBytes).toEqual(tempSweepStatus(single)?.heldBytes);
+  expect(fs.existsSync(child)).toBe(true);
+});
+
+const noProcesses: ProcessScan = { ownNamespace: null, processes: [] };
+function boundedFixture() {
+  const root = tempRoot();
+  const directory = aged(root, "llv-bounded", 2 * DAY);
+  const options: TempSweepOptions = { roots: [{ path: root, via: "" }], scan: noProcesses, maxAgeMs: DAY };
+  return { root, directory, options };
+}
+
+test("a stale-looking tree with a fresh deep write is young", async () => {
+  const { directory, options } = boundedFixture();
+  fs.writeFileSync(path.join(directory, "node_modules/pkg/index.js"), "fresh");
+  const report = await sweepStaleTempDirs(options);
+  expect(fs.existsSync(directory)).toBeTrue();
+  expect(report.kept.young).toBe(1);
+});
+
+test("a restored mtime with a fresh ctime is young", async () => {
+  const { directory, options } = boundedFixture();
+  const file = path.join(directory, "node_modules/pkg/index.js");
+  fs.writeFileSync(file, "restored");
+  fs.utimesSync(file, 1, 1);
+  expect((await realSweep({ ...options, inspect: (dir, settings) => inspectTree(dir, { ...settings, stat: target => {
+    const stat = fs.lstatSync(target); if (target !== file) stat.ctimeMs = stat.mtimeMs; return stat;
+  } }) })).kept.young).toBe(1);
+  expect(fs.existsSync(file)).toBeTrue();
+});
+
+test("a stale scratch tree survives its own quarantine rename ctime", async () => {
+  const { directory, options } = boundedFixture();
+  const inspect = (target: string, settings: Parameters<typeof inspectTree>[1]) => inspectTree(target, { ...settings, stat: file => {
+    const stat = fs.lstatSync(file);
+    if (file !== target || !path.basename(target).startsWith(".delegatus-trash-")) stat.ctimeMs = stat.mtimeMs;
+    return stat;
+  } });
+  const report = await realSweep({ ...options, inspect });
+  expect(report.removed).toHaveLength(1);
+  expect(fs.existsSync(directory)).toBeFalse();
+});
+
+test("hard-linked dependency ctimes do not keep a stale tree", async () => {
+  const { root, directory, options } = boundedFixture();
+  const file = path.join(directory, "node_modules/pkg/index.js");
+  fs.linkSync(file, path.join(root, "link"));
+  const report = await realSweep({ ...options, inspect: (dir, settings) => inspectTree(dir, { ...settings, stat: target => {
+    const stat = fs.lstatSync(target);
+    if (stat.isDirectory() || stat.nlink === 1) stat.ctimeMs = stat.mtimeMs;
+    return stat;
+  } }) });
+  expect(report.removed).toHaveLength(1);
+  expect(fs.existsSync(path.join(root, "link"))).toBeTrue();
+});
+
+test.each(["entry-limit", "unreadable-tree", "mount-boundary", "changed-during-inspection"] as const)("a %s inspection holds its tree", async reason => {
+  const { directory, options } = boundedFixture();
+  const report = await realSweep({ ...options, inspect: (dir, settings) => {
+    if (reason === "entry-limit") return inspectTree(dir, { ...settings, threshold: Infinity, limit: 2 });
+    if (reason === "mount-boundary") return inspectTree(dir, { ...settings, mounts: [path.join(dir, "node_modules")] });
+    return inspectTree(dir, { ...settings, threshold: Infinity, stat: target => {
+      if (target.endsWith("index.js")) throw Object.assign(new Error("fixture"), { code: reason === "unreadable-tree" ? "EACCES" : "ENOENT" });
+      return fs.lstatSync(target);
+    } });
+  } });
+  expect(report.held?.[0]?.reason).toBe(reason);
+  expect(fs.existsSync(directory)).toBeTrue();
+});
+
+test("a device boundary is held and mountinfo octal escapes are decoded", () => {
+  const { directory } = boundedFixture();
+  const result = inspectTree(directory, { threshold: Infinity, stat: file => {
+    const stat = fs.lstatSync(file);
+    if (file.endsWith("pkg")) stat.dev += 1;
+    return stat;
+  } });
+  expect(result.hold).toBe("mount-boundary");
+  expect(mountPointsUnder("/example space", "", () => "1 2 0:3 / /example\\040space/child rw - ext4 disk rw")).toEqual(["/example space/child"]);
+});
+
+test("a .delegatus-keep file pins a stale tree", async () => {
+  const { directory, options } = boundedFixture();
+  fs.writeFileSync(path.join(directory, ".delegatus-keep"), "");
+  const report = await sweepStaleTempDirs(options);
+  expect(report.held?.[0]?.reason).toBe("pinned");
+  expect(fs.existsSync(directory)).toBeTrue();
+});
+
+test("a starting conversation's cwd keeps a stale tree", async () => {
+  const { directory, options } = boundedFixture();
+  const report = await sweepStaleTempDirs({ ...options, conversationCwds: () => [path.join(directory, "node_modules/pkg")] });
+  expect(report.kept.inUse).toBe(1);
+  expect(fs.existsSync(directory)).toBeTrue();
+});
+
+test("the full freshness walk runs again right before removal", async () => {
+  const { directory, options } = boundedFixture();
+  let reads = 0;
+  const report = await sweepStaleTempDirs({ ...options, currentScan: () => {
+    if (++reads === 2) fs.writeFileSync(path.join(directory, "node_modules/pkg/index.js"), "late write");
+    return noProcesses;
+  } });
+  expect(report.kept.young).toBe(1);
+  expect(fs.existsSync(directory)).toBeTrue();
+});
+
+test("a holder found after the rename restores the tree", async () => {
+  const { root, directory, options } = boundedFixture();
+  const report = await sweepStaleTempDirs({ ...options, currentScan: () => {
+    const trash = fs.readdirSync(root).find(name => name.startsWith(".delegatus-trash-"));
+    return trash ? { ownNamespace: null, processes: [{ pid: 42, namespace: null, stamped: false, paths: [path.join(root, trash)] }] } : noProcesses;
+  } });
+  expect(report.kept.inUse).toBe(1);
+  expect(fs.existsSync(directory)).toBeTrue();
+});
+
+test("dry-run reports what it would remove and renames nothing", async () => {
+  const { directory, options } = boundedFixture();
+  const report = await sweepStaleTempDirs({ ...options, mode: "dry-run" });
+  expect(report.removed).toHaveLength(1);
+  expect(fs.existsSync(directory)).toBeTrue();
+});
+
+test("an interrupted removal leaves only a trash name, finished next sweep", async () => {
+  const { root, directory, options } = boundedFixture();
+  const report = await sweepStaleTempDirs({ ...options, remove: async () => { throw new Error("interrupted"); } });
+  expect(report.errors).toHaveLength(1);
+  expect(fs.existsSync(directory)).toBeFalse();
+  expect(fs.readdirSync(root).some(name => name.startsWith(".delegatus-trash-"))).toBeTrue();
+  const resumed = await sweepStaleTempDirs(options);
+  expect(resumed.trashFinished).toBe(1);
+  expect(fs.readdirSync(root)).toEqual([]);
+});
+
+test.each(["fresh-write", "pin", "git-metadata", "worktree-owner", "entry-limit", "post-scan-new", "post-scan-change"])("trash replay preserves new or uncertain content: %s", async kind => {
+  const { root, directory, options } = boundedFixture();
+  const interrupted = await realSweep({ ...options, now: () => Date.now() + 2 * DAY, remove: async () => { throw new Error("interrupted"); } });
+  expect(interrupted.errors).toHaveLength(1);
+  const trash = path.join(root, fs.readdirSync(root).find(name => name.startsWith(".delegatus-trash-"))!);
+  if (kind === "fresh-write") fs.writeFileSync(path.join(trash, "unique.txt"), "new operator data");
+  if (kind === "pin") fs.writeFileSync(path.join(trash, ".delegatus-keep"), "");
+  if (kind === "git-metadata") fs.mkdirSync(path.join(trash, ".git"));
+  if (kind === "worktree-owner") options.currentWorktrees = () => [directory];
+  if (kind === "post-scan-new" || kind === "post-scan-change") {
+    let changed = false;
+    options.currentScan = () => {
+      const currentTrash = fs.readdirSync(root).find(name => name.startsWith(".delegatus-trash-"));
+      if (currentTrash && !changed) {
+        changed = true;
+        const target = path.join(root, currentTrash, kind === "post-scan-new" ? "scan-created.txt" : "file.txt");
+        fs.writeFileSync(target, kind === "post-scan-new" ? "new scan data" : "changed scan data");
+      }
+      return noProcesses;
+    };
+  }
+  if (kind === "entry-limit") options.inspect = (candidate, settings) => candidate === trash
+    ? { newestMs: 0, entries: 200_001, hold: "entry-limit" } : inspectTree(candidate, { ...settings, threshold: Infinity });
+  const resumed = await realSweep({ ...options, now: () => Date.now() + 2 * DAY });
+  expect(resumed.trashFinished).toBe(0);
+  expect(fs.existsSync(directory) || fs.existsSync(trash)).toBeTrue();
+  const preservedRoot = fs.existsSync(directory) ? directory : trash;
+  const preservedFile = kind === "fresh-write" ? "unique.txt" : kind === "pin" ? ".delegatus-keep"
+    : kind === "git-metadata" ? ".git" : kind === "post-scan-new" ? "scan-created.txt" : "file.txt";
+  expect(fs.existsSync(path.join(preservedRoot, preservedFile))).toBeTrue();
+  if (kind === "post-scan-change") expect(fs.readFileSync(path.join(preservedRoot, "file.txt"), "utf8")).toBe("changed scan data");
+});
+
+test("a fresh file created after the post-rename inspection is preserved", async () => {
+  const { root, directory, options } = boundedFixture(); let created = false;
+  options.currentScan = () => {
+    const name = fs.readdirSync(root).find(entry => entry.startsWith(".delegatus-trash-"));
+    if (name && !created) { created = true; fs.writeFileSync(path.join(root, name, "late-unique.txt"), "keep"); }
+    return noProcesses;
+  };
+  const report = await realSweep({ ...options, now: () => Date.now() + 2 * DAY });
+  expect(created).toBeTrue();
+  expect(fs.existsSync(directory)).toBeTrue();
+  expect(fs.readFileSync(path.join(directory, "late-unique.txt"), "utf8")).toBe("keep");
+  expect(report.removed).toEqual([]);
+});
+
+
+test("a symlink inside a removed tree is unlinked and its target survives", async () => {
+  const { root, directory, options } = boundedFixture();
+  const outside = path.join(root, "foreign"); fs.mkdirSync(outside); fs.writeFileSync(path.join(outside, "keep"), "fresh outside");
+  fs.symlinkSync(outside, path.join(directory, "outside"));
+  const report = await realSweep({ ...options, now: () => Date.now() + 2 * DAY });
+  expect(report.removed).toHaveLength(1); expect(fs.existsSync(directory)).toBeFalse();
+  expect(fs.readFileSync(path.join(outside, "keep"), "utf8")).toBe("fresh outside");
+});
+
+test.each(["argv", "maps"])("a process reference through %s keeps a stale tree", async kind => {
+  const { directory, options } = boundedFixture();
+  if (kind === "argv") {
+    await started(spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", path.join(directory, "future-script")], { stdio: "ignore", env: { PATH: process.env.PATH, NODE_ENV: "test" } }));
+    options.currentScan = scanProcesses;
+  } else options.scan = { ownNamespace: null, processes: [{ pid: 42, namespace: null, stamped: false, paths: [path.join(directory, "mapped.so")] }] };
+  const report = await sweepStaleTempDirs(options);
+  expect(report.kept.inUse).toBe(1); expect(fs.existsSync(directory)).toBeTrue();
+});
+
+
+test.skipIf(process.platform !== "linux")("a post-rename holder through a proc root alias restores the temp tree", async () => {
+  const { root, directory, options } = boundedFixture();
+  const report = await sweepStaleTempDirs({ ...options, roots: [{ path: root, via: "/proc/self/root" }], currentScan: () => {
+    const trash = fs.readdirSync(root).find(name => name.startsWith(".delegatus-trash-"));
+    return trash ? { ownNamespace: null, processes: [{ pid: 42, namespace: null, stamped: false, paths: [path.join(root, trash)] }] } : noProcesses;
+  } });
+  expect(report.removed).toEqual([]); expect(report.kept.inUse).toBe(1);
+  expect(fs.existsSync(directory)).toBeTrue();
+});
+
+
+test("portable process scans include a registered config root outside system temp", () => {
+  const root = tempRoot(), config = path.join(root, "config"); fs.mkdirSync(config);
+  const list = spyOn(procBackend, "listProcesses").mockReturnValue([]);
+  const descriptors = spyOn(procBackend, "scanFdTargetsUnder").mockImplementation((directory, visit) => {
+    if (directory === config) visit(path.join(config, "held"), 456, () => false);
+  });
+  try {
+    const scan = scanProcesses(path.join(root, "missing-proc"), [config]);
+    expect(scan.processes.find(process => process.pid === 456)?.paths).toEqual([path.join(config, "held")]);
+  } finally { descriptors.mockRestore(); list.mockRestore(); }
+});
+
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)("an unreadable retained directory does not abort the sweep or its report", async () => {
+  const root = tempRoot();
+  const a = aged(root, "llv-a", 2 * DAY), b = aged(root, "llv-b", 2 * DAY);
+  const locked = path.join(a, "locked"); fs.mkdirSync(locked); fs.chmodSync(locked, 0);
+  try {
+    const report = await sweepStaleTempDirs({ roots: [{ path: root, via: "" }], maxAgeMs: DAY,
+      scan: { ownNamespace: null, processes: [{ pid: 123, namespace: null, stamped: false, paths: [a] }] } });
+    expect(report.removed.map(row => row.path)).toContain(b);
+    expect(fs.existsSync(a)).toBeTrue();
+    recordTempSweep(report);
+    expect(tempSweepStatus()?.at).toBe(report.at);
+  } finally { fs.chmodSync(locked, 0o700); }
+});
+
+
+test("a refused inspection is recorded and the next candidate is still handled", async () => {
+  const root = tempRoot();
+  const held = aged(root, "llv-a-refused", 3 * DAY);
+  const stale = aged(root, "llv-b-stale", 3 * DAY);
+  const report = await sweepStaleTempDirs({ roots: [{ path: root, via: "" }], scan: { ownNamespace: null, processes: [] }, maxAgeMs: DAY,
+    inspect: (directory, options) => { if (directory === held) throw new Error("fixture observation refused"); return inspectTree(directory, { ...options, threshold: Infinity }); },
+    now: () => Date.now() + 4 * DAY });
+  expect(report.errors.some(error => error.includes("fixture observation refused"))).toBeTrue();
+  expect(fs.existsSync(held)).toBeTrue();
+  expect(report.removed.map(row => row.path)).toContain(stale);
+});
+
+test("a failed production sweep records a fresh failed report before refusing", async () => {
+  const root = tempRoot();
+  const roots = [{ path: root, via: "" }];
+  const scan = { ownNamespace: null, get processes(): never { throw new Error("fixture process observation refused"); } };
+  await expect(runTempSweep({ NODE_ENV: "test", LLV_TEMP_SWEEP_MAX_AGE_HOURS: "24" }, { roots, scan })).rejects.toThrow("fixture process observation refused");
+  const status = tempSweepStatus();
+  expect(status?.failed).toBeTrue();
+  expect(status?.errors).toBe(1);
+});

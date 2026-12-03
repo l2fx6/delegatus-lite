@@ -1,0 +1,376 @@
+import { afterAll, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { normalizeSessionLine, readSession, scanUserAuthoredMessages } from "./reader";
+
+const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), "llv-session-reader-"));
+
+afterAll(() => {
+  fs.rmSync(SANDBOX, { recursive: true, force: true });
+});
+
+function writeJsonl(name: string, rows: unknown[]): string {
+  const pathname = path.join(SANDBOX, name);
+  fs.writeFileSync(pathname, rows.map((row) => JSON.stringify(row)).join("\n") + "\n", "utf8");
+  return pathname;
+}
+
+describe("readSession", () => {
+  test("preserves payload edges in native content arrays and nested tool results", () => {
+    const text = " \tПривіт ї😀 Hello  world\u200b\n`a  b`  \n";
+    const codex = writeJsonl("codex-payload-edges.jsonl", [
+      { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }] } },
+      { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text }] } },
+      { type: "event_msg", payload: { type: "item_completed", item: { type: "agentMessage", id: "answer", text } } },
+      { type: "response_item", payload: { type: "function_call_output", output: [{ type: "text", text }] } },
+    ]);
+    const claude = writeJsonl("claude-payload-edges.jsonl", [
+      { type: "user", message: { content: [{ type: "text", text }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "fixture", content: [{ type: "text", text }] }] } },
+    ]);
+    for (const result of [readSession(codex, "codex"), readSession(claude, "claude")]) {
+      for (const record of [...result.messages, ...result.tools]) {
+        expect(record.text).toBe(" \tПривіт ї😀 Hello  world\u200b\n`a  b`  \n");
+        expect(Buffer.from(record.text).equals(Buffer.from(" \tПривіт ї😀 Hello  world\u200b\n`a  b`  \n"))).toBe(true);
+      }
+    }
+    expect(readSession(codex, "codex").messages).toHaveLength(3);
+    expect(readSession(codex, "codex").tools).toHaveLength(1);
+    expect(readSession(claude, "claude").messages).toHaveLength(1);
+    expect(readSession(claude, "claude").tools).toHaveLength(1);
+  });
+
+  test("retains whitespace parts while preserving content-block separators and empty-record filtering", () => {
+    const row = { type: "response_item", payload: { type: "message", role: "assistant", content: [
+      { type: "output_text", text: " Hello " },
+      { type: "output_text", text: " " },
+      { type: "output_text", text: "world  " },
+    ] } };
+    expect(normalizeSessionLine("codex", row)[0]!.record.text).toBe(" Hello \n \nworld  ");
+    const blank = { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: " \t " }], message: "fallback" } };
+    expect(normalizeSessionLine("codex", blank)[0]!.record.text).toBe(" \t ");
+    const file = writeJsonl("payload-blocks.jsonl", [row, blank]);
+    expect(readSession(file, "codex").messages.map(record => record.text)).toEqual([" Hello \n \nworld  "]);
+  });
+
+  test("marks deeply nested records and preserves adjacent messages for every engine", () => {
+    const nestedArray = "[".repeat(100_000) + '"x"' + "]".repeat(100_000);
+    const nestedObject = '{"child":'.repeat(20_000) + '"x"' + "}".repeat(20_000);
+    const nestedContent = '[{"type":"tool_result","content":'.repeat(10_000) + '"x"' + "}]".repeat(10_000);
+    const cases = [
+      { engine: "codex", line: `{"type":"event_msg","payload":{"type":"file_change_output_delta","delta":${nestedArray}}}`,
+        ordinary: { type: "event_msg", timestamp: "t1", payload: { type: "agent_message", message: "  Звичайний 😀\nreply  " } } },
+      { engine: "codex", line: `{"type":"response_item","payload":{"type":"unknown","data":${nestedObject}}}`,
+        ordinary: { type: "event_msg", timestamp: "t1", payload: { type: "agent_message", message: "  Звичайний 😀\nreply  " } } },
+      { engine: "claude", line: `{"type":"user","message":{"content":${nestedContent}}}`,
+        ordinary: { type: "assistant", timestamp: "t1", message: { content: [{ type: "text", text: "  Звичайний 😀\nreply  " }] } } },
+      { engine: "copilot", line: `{"type":"assistant.message","data":{"toolRequests":[{"name":"tool","arguments":${nestedObject}}]}}`,
+        ordinary: { type: "assistant.message", timestamp: "t1", data: { content: "  Звичайний 😀\nreply  " } } },
+    ] as const;
+    for (const [index, { engine, line, ordinary }] of cases.entries()) {
+      const normalized = normalizeSessionLine(engine, JSON.parse(line));
+      expect(normalized).toEqual([{ record: {
+        kind: "trace", role: "system", ts: null, name: "normalization_limit",
+        text: "Record skipped: JSON nesting exceeds 64 levels",
+      } }]);
+      const pathname = path.join(SANDBOX, `nested-${index}.jsonl`);
+      fs.writeFileSync(pathname, [JSON.stringify(ordinary), line, JSON.stringify(ordinary)].join("\n") + "\n");
+      const result = readSession(pathname, engine);
+      expect(result.messages).toEqual([
+        normalizeSessionLine(engine, ordinary)[0].record,
+        normalizeSessionLine(engine, ordinary)[0].record,
+      ]);
+      expect(result.messages.map(record => record.text)).toEqual(["  Звичайний 😀\nreply  ", "  Звичайний 😀\nreply  "]);
+      expect(result.traces).toEqual([normalized[0].record]);
+    }
+  });
+
+  test("keeps nested compact text byte-for-byte up to the normalization depth boundary", () => {
+    const line = (depth: number) => JSON.parse('{"type":"event_msg","payload":{"type":"file_change_output_delta","delta":'
+      + "[".repeat(depth) + '["  first \\n value  ",[],[false,42,{"summary":" second   value "}]]'
+      + "]".repeat(depth) + "}}");
+    expect(normalizeSessionLine("codex", line(59))).toEqual([{ record: {
+      kind: "trace", role: "system", ts: null, name: "file_change_output_delta",
+      text: "first value\nfalse\n42\nsecond value",
+    } }]);
+    expect(normalizeSessionLine("codex", line(60))[0].record.name).toBe("normalization_limit");
+  });
+
+  test("splits Claude text, thinking and tools", () => {
+    const pathname = writeJsonl("claude.jsonl", [
+      { type: "user", timestamp: "t1", message: { content: "Create a task" } },
+      {
+        type: "assistant",
+        timestamp: "t2",
+        message: {
+          content: [
+            { type: "thinking", thinking: "Need a file" },
+            { type: "tool_use", name: "Read", input: { file_path: "a.ts" } },
+            { type: "text", text: "I will edit it." },
+          ],
+        },
+      },
+    ]);
+    const result = readSession(pathname, "claude");
+    expect(result.messages.map((item) => item.text)).toEqual(["Create a task", "I will edit it."]);
+    expect(result.reasoning[0]?.text).toBe("Need a file");
+    expect(result.tools[0]?.name).toBe("Read");
+  });
+
+  test("keeps Claude tool_result user records out of visible user messages", () => {
+    const pathname = writeJsonl("claude-tool-result.jsonl", [
+      { type: "user", timestamp: "t1", message: { content: "Create a task" } },
+      {
+        type: "user",
+        timestamp: "t2",
+        message: {
+          content: [{ type: "tool_result", tool_use_id: "tool-1", content: "implement this from command output" }],
+        },
+      },
+    ]);
+    const result = readSession(pathname, "claude");
+    expect(result.messages.map((item) => item.text)).toEqual(["Create a task"]);
+    expect(result.tools.map((item) => item.text)).toEqual(["implement this from command output"]);
+  });
+
+  test("reads Codex event messages separately from traces", () => {
+    const pathname = writeJsonl("codex.jsonl", [
+      { type: "event_msg", timestamp: "t1", payload: { type: "user_message", message: "Fix the tests" } },
+      { type: "event_msg", timestamp: "t2", payload: { type: "agent_message", message: "Fixed.", phase: "final_answer" } },
+      { type: "event_msg", timestamp: "t3", payload: { type: "turn_complete" } },
+    ]);
+    const result = readSession(pathname, "codex");
+    expect(result.messages.map((item) => item.text)).toEqual(["Fix the tests", "Fixed."]);
+    expect(result.traces[0]?.name).toBe("turn_complete");
+  });
+
+  test("excludes Codex token_count usage envelopes from traces", () => {
+    const pathname = writeJsonl("codex-token-count.jsonl", [
+      { type: "event_msg", timestamp: "t1", payload: { type: "token_count", info: { total_tokens: 128 } } },
+      { type: "event_msg", timestamp: "t2", payload: { type: "turn_complete" } },
+    ]);
+    const result = readSession(pathname, "codex");
+    expect(result.traces.map((item) => item.name)).toEqual(["turn_complete"]);
+  });
+
+  test("keeps legacy Codex reasoning events and recognizes agent reasoning events", () => {
+    const pathname = writeJsonl("codex-reasoning.jsonl", [
+      { type: "event_msg", timestamp: "t1", payload: { type: "reasoning", text: "legacy reasoning" } },
+      { type: "event_msg", timestamp: "t2", payload: { type: "agent_reasoning", text: "current reasoning" } },
+      { type: "response_item", timestamp: "t3", payload: { type: "reasoning", summary: [{ type: "summary_text", text: "response reasoning" }] } },
+    ]);
+    const result = readSession(pathname, "codex");
+    expect(result.reasoning.map((item) => item.text)).toEqual(["legacy reasoning", "current reasoning", "response reasoning"]);
+    expect(result.traces).toEqual([]);
+  });
+
+  test("normalizes Codex 0.151 ThreadItems without serialized item traces", () => {
+    const fixture = path.join(import.meta.dir, "../../components/feed/fixtures/codex-thread-items-0.151.jsonl");
+    const result = readSession(fixture, "codex");
+
+    expect(result.messages.map((item) => item.text)).toEqual(["Check the widget.", "The widget is ready."]);
+    expect(result.reasoning.map((item) => item.text)).toEqual(["Need a focused check.\nInspect the parser seam."]);
+    expect(result.tools.map((item) => item.name)).toEqual([
+      "FileChange",
+      "fileChange",
+      "commandExecution",
+      "functionCallOutput",
+      "mcpToolCall",
+      "dynamicToolCall",
+      "collabAgentToolCall",
+      "webSearch",
+      "imageView",
+      "imageGeneration",
+    ]);
+    expect(result.traces.map((item) => item.name)).toEqual([
+      "hookPrompt",
+      "plan",
+      "subAgentActivity",
+      "sleep",
+      "enteredReviewMode",
+      "exitedReviewMode",
+      "compact",
+    ]);
+    expect(result.tools.find((item) => item.name === "dynamicToolCall")?.text).toContain("Result: 6");
+    expect([...result.tools, ...result.traces].some((item) => item.text.includes("unified_diff") || item.text.includes("item_completed"))).toBe(false);
+  });
+
+  test("normalizes mixed item_completed envelope and legacy records without accounting noise", () => {
+    const fixture = path.join(import.meta.dir, "../../components/feed/fixtures/codex-item-completed-envelope.jsonl");
+    const result = readSession(fixture, "codex");
+
+    expect(result.messages.map((item) => item.text)).toEqual(["Envelope answer.", "Envelope request.", "Legacy answer."]);
+    expect(result.messages.map((item) => item.ts)).toEqual([
+      new Date(1_700_000_004_000).toISOString(),
+      new Date(1_700_000_005_000).toISOString(),
+      "2023-11-14T22:13:27.000Z",
+    ]);
+    expect(result.reasoning).toEqual([]);
+    expect(result.tools.map((item) => item.name)).toEqual(["CommandExecution", "McpToolCall", "Extension"]);
+    expect(result.tools[0]?.text).toContain("bun test src/widget.test.ts");
+    expect(result.tools[0]?.text).toContain("2 tests passed");
+    expect(result.tools[0]?.text).toContain("warning: fixture warning");
+    expect(result.tools[1]?.text).toContain("Widget found");
+    expect(result.tools[2]?.text).toContain("workspace · search · widget");
+    expect(result.traces).toEqual([]);
+  });
+
+  test("reads modern Codex response-item text and stops authorship scanning at the first user record", () => {
+    const pathname = path.join(SANDBOX, "codex-modern-input-text.jsonl");
+    const firstRows = [
+      { type: "session_meta", payload: { id: "session-modern" } },
+      {
+        type: "response_item",
+        timestamp: "t1",
+        payload: {
+          type: "message",
+          role: "user",
+          content: [{ type: "input_text", text: "Fix the production queue" }],
+        },
+      },
+    ];
+    fs.writeFileSync(pathname, firstRows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+    fs.appendFileSync(pathname, JSON.stringify({
+      type: "response_item",
+      timestamp: "t2",
+      payload: {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: "x".repeat(1024 * 1024) }],
+      },
+    }) + "\n");
+
+    const originalOpen = fs.openSync;
+    const originalRead = fs.readSync;
+    let targetFd: number | null = null;
+    let bytesRead = 0;
+    fs.openSync = ((...args: Parameters<typeof fs.openSync>) => {
+      const fd = originalOpen(...args);
+      if (String(args[0]) === pathname) targetFd = fd;
+      return fd;
+    }) as typeof fs.openSync;
+    fs.readSync = ((...args: Parameters<typeof fs.readSync>) => {
+      const read = originalRead(...args);
+      if (args[0] === targetFd) bytesRead += read;
+      return read;
+    }) as typeof fs.readSync;
+    try {
+      expect(scanUserAuthoredMessages(pathname, "codex", 1)).toEqual({ count: 1, complete: true });
+    } finally {
+      fs.openSync = originalOpen;
+      fs.readSync = originalRead;
+    }
+
+    expect(bytesRead).toBeLessThanOrEqual(64 * 1024);
+    expect(readSession(pathname, "codex").messages.map((item) => item.text)).toEqual([
+      "Fix the production queue",
+      "x".repeat(1024 * 1024),
+    ]);
+  });
+
+  test("preserves current direct and nested Codex tool calls, output content, and commentary chronology", () => {
+    const pathname = path.join(import.meta.dir, "fixtures", "codex-response-items-issue-626.jsonl");
+    const result = readSession(pathname, "codex");
+
+    expect(result.messages.map(({ role, phase, text }) => ({ role, phase, text }))).toEqual([
+      {
+        role: "assistant",
+        phase: "commentary",
+        text: "First commentary survives the tool transition.",
+      },
+      {
+        role: "assistant",
+        phase: "commentary",
+        text: "Second commentary follows the tool output.",
+      },
+    ]);
+    expect(result.tools.map(({ kind, name, text }) => ({ kind, name, text }))).toEqual([
+      {
+        kind: "tool_call",
+        name: "exec",
+        text: "await tools.exec_command({cmd:\"printf issue-626\"});",
+      },
+      {
+        kind: "tool_result",
+        name: undefined,
+        text: expect.stringContaining("Script completed\nTOOL_OUTPUT_626\n"),
+      },
+      {
+        kind: "tool_call",
+        name: "update_plan",
+        text: "{\"plan\":[{\"step\":\"Capture chronology\",\"status\":\"completed\"}]}",
+      },
+      {
+        kind: "tool_result",
+        name: undefined,
+        text: "Plan updated",
+      },
+      {
+        kind: "tool_call",
+        name: "nested_probe",
+        text: "{\"path\":\"/workspace/redacted\"}",
+      },
+      {
+        kind: "tool_result",
+        name: undefined,
+        text: "Nested output preserved",
+      },
+    ]);
+  });
+});
+
+test("authorship scan reports malformed and oversized records as incomplete", () => {
+  const malformed = writeJsonl("malformed-authorship.jsonl", [{ type: "event_msg", payload: { type: "agent_message", message: "ok" } }]);
+  fs.appendFileSync(malformed, "{broken\n");
+  expect(scanUserAuthoredMessages(malformed, "codex", 1)).toEqual({ count: 0, complete: false });
+
+  const oversized = path.join(SANDBOX, "oversized-authorship.jsonl");
+  fs.writeFileSync(oversized, JSON.stringify({ type: "event_msg", payload: { type: "agent_message", message: "x".repeat(8 * 1024 * 1024 + 1) } }) + "\n");
+  expect(scanUserAuthoredMessages(oversized, "codex", 1)).toEqual({ count: 0, complete: false });
+});
+
+test("Claude task notifications stay outside human authorship", () => {
+  const pathname = writeJsonl("claude-task-notification-authorship.jsonl", [
+    {
+      type: "user",
+      promptSource: "system",
+      origin: { kind: "task-notification" },
+      message: { content: "Automated task completed" },
+    },
+    {
+      type: "user",
+      origin: "task",
+      message: { content: "Legacy automated task completed" },
+    },
+    {
+      type: "user",
+      message: { content: "<task-notification>\nWrapper automated task completed\n</task-notification>" },
+    },
+    {
+      type: "user",
+      promptSource: "future-source",
+      origin: { kind: "unknown" },
+      message: { content: "Conservatively treated as human" },
+    },
+  ]);
+
+  expect(scanUserAuthoredMessages(pathname, "claude", 4)).toEqual({ count: 1, complete: true });
+});
+
+test("two native boundaries normalize to compact traces for each engine", () => {
+  const claude = writeJsonl("claude-native-compactions.jsonl", [
+    { type: "system", subtype: "compact_boundary", compactMetadata: { preTokens: 180_000 } },
+    { type: "summary", summary: "A summary is not another compaction" },
+    { type: "system", subtype: "compact_boundary", compactMetadata: { preTokens: 190_000 } },
+  ]);
+  const codex = writeJsonl("codex-native-compactions.jsonl", [
+    { type: "event_msg", payload: { type: "item_started", item: { type: "ContextCompaction", id: "a" } } },
+    { type: "event_msg", payload: { type: "item_completed", item: { type: "ContextCompaction", id: "a" } } },
+    { type: "response_item", payload: { type: "ContextCompaction", id: "b" } },
+  ]);
+  for (const [pathname, engine] of [[claude, "claude"], [codex, "codex"]] as const) {
+    expect(readSession(pathname, engine).traces.filter((trace) => trace.name === "compact")).toHaveLength(2);
+  }
+});

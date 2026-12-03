@@ -1,0 +1,193 @@
+import { shortId } from "@/lib/shortIds";
+import { DELEGATUS_MECHANICS, OPERATOR_CORRECTION_RULE } from "@/lib/roles/defaults";
+import { memoryKillText, type AgentMemoryKill } from "@/lib/runtime/agentMemoryState";
+import type { EffectivePipelineRole, Pipeline, PipelineDecisionAnswer, PipelineStage } from "./types";
+import { pipelineStageSandbox } from "./stageSandbox";
+import { isReleasePublishStage } from "./releaseTagPolicy";
+
+const RELAY_PLACEHOLDER = "{{prev.output}}";
+
+export function pipelineDeliveryGuidance(pipeline: Pipeline): string[] {
+  if (pipeline.delivery?.publish !== "disabled") return [];
+  return [
+    `Delivery target ${pipeline.delivery.target.branch} is owned by ${pipeline.delivery.ownerId} at epoch ${pipeline.delivery.epoch}. ${pipeline.delivery.disposition === "comparison" ? "This is a comparison lane." : "This lane's publication claim has been released."} Do not push to that branch. Delegatus publication is disabled for this lane.`,
+    "This instruction is guidance; your host tools and network access are unchanged. Local tests and commits remain available.",
+  ];
+}
+
+function replaceAll(source: string, token: string, value: string): string {
+  return source.split(token).join(value);
+}
+
+/** Persist this input with the new attempt so launch replay is byte-stable. */
+export function renderDecisionInput(previousInput: string | null, decision: PipelineDecisionAnswer): string {
+  return [
+    previousInput ?? "",
+    `Decision continuation for stage ${decision.stageId}, settled attempt ${decision.attempt}:`,
+    "Question / prior result:", decision.question,
+    "Answer:", decision.answer,
+    /* agent-prompt-contract.md N5: an answer that replaced a spec item lost to
+       the pinned specification rendered below it. */
+    "Where the answer differs from the brief or the pinned specification, the answer governs. Continue the stage from where the prior attempt stopped and report the final result with stage_report.",
+  ].filter(Boolean).join("\n\n");
+}
+
+/** Roles that build or judge prototype frames; a stage with no role runs as a
+    builder. */
+const PROTOTYPE_STAGE_ROLES: readonly (string | null)[] = [null, "builder", "architect", "visual-critic"];
+
+/** A fix stage, by its role and params or by the fail edge that leads to it.
+    The edge reads stored lanes too: their scaffolds are frozen at creation,
+    and the blocked rule below is what they read every launch. */
+function isFixStage(pipeline: Pipeline, stage: PipelineStage): boolean {
+  return (stage.role?.roleId === "builder" && stage.role.params?.mode === "apply-fixes")
+    || pipeline.stages.some((candidate) => candidate.onFail?.to === stage.id);
+}
+
+export interface StagePromptContext {
+  taskDetails?: string;
+  /** Repository-relative paths already verified as tracked by the caller. */
+  skillPaths?: readonly string[];
+  /** A caller-produced handoff summary, never the source transcript. */
+  handoffDigest?: string;
+}
+
+export function isStagePromptContext(value: unknown): value is StagePromptContext {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const context = value as StagePromptContext;
+  return Object.keys(context).every(key => ["taskDetails", "skillPaths", "handoffDigest"].includes(key))
+    && [context.taskDetails, context.handoffDigest].every(text => text === undefined || typeof text === "string")
+    && (context.skillPaths === undefined || Array.isArray(context.skillPaths)
+      && context.skillPaths.every(skill => typeof skill === "string" && !!skill
+        && !/^(?:[/\\]|[A-Za-z]:)/.test(skill) && !skill.includes("\0") && !skill.split(/[/\\]/).includes("..")));
+}
+
+export function renderStagePrompt(
+  pipeline: Pipeline,
+  stage: PipelineStage,
+  role: EffectivePipelineRole,
+  previousOutput: string,
+  /** The live machine/project worker limit. Only server launch paths know it
+      (the store reads Viewer state), so the client previews pass nothing and
+      show the scaffold as persisted. */
+  workerLimit?: number,
+  /** Resolved by server assembly; browser previews cannot inspect tooling. */
+  testGuidance = "Use the project's test command from its instruction files or package scripts, selecting test files by explicit path. Gate wrapper availability and its installed path are resolved when this stage launches.",
+  context?: StagePromptContext,
+): string {
+  let body = replaceAll(stage.prompt, "{{task}}", pipeline.task);
+  body = replaceAll(body, RELAY_PLACEHOLDER, previousOutput);
+  let roleScaffold = role.promptScaffold ? replaceAll(role.promptScaffold, "{{task}}", pipeline.task) : null;
+  if (roleScaffold && role.roleId === "orchestrator" && workerLimit !== undefined) {
+    roleScaffold = replaceAll(roleScaffold, "{{maxWorkers}}", String(workerLimit));
+    roleScaffold = roleScaffold.replace(/\bat most \d+ workers\b/gu, `at most ${workerLimit} workers`);
+  }
+  if (roleScaffold) roleScaffold = replaceAll(roleScaffold, RELAY_PLACEHOLDER, previousOutput);
+  if (roleScaffold) {
+    // Retained pipelines carry the scaffold they were created with.
+    roleScaffold = roleScaffold
+      .replace("Change role memory only through curate_rules.", "Change role memory through curate_rules; use leave_lesson correction:true for an operator correction of your own work.")
+      .replace("Never publish: the only write is issue_report with action preview.", "Never publish: writes are issue_report with action preview and leave_lesson correction:true for an operator correction.");
+    if (!roleScaffold.includes(OPERATOR_CORRECTION_RULE)) roleScaffold = `${OPERATOR_CORRECTION_RULE}\n\n${roleScaffold}`;
+  }
+
+  /* The controller persists the predecessor's output on the attempt whether or
+     not the author placed the placeholder (#1678): a prompt that never names it
+     used to render nothing, and the stage truthfully reported a missing input.
+     A prompt or scaffold that places the relay keeps sole control of where. */
+  const relayPlaced = stage.prompt.includes(RELAY_PLACEHOLDER) || (role.promptScaffold?.includes(RELAY_PLACEHOLDER) ?? false);
+  const relayed = previousOutput.trim();
+  const relaySection = !relayPlaced && relayed
+    ? ["", "Relayed by the controller (a previous stage's output, or the answer to this stage's earlier question):", relayed]
+    : [];
+  const declaredOutputs = stage.outputs?.length ? stage.outputs.map((output) => `\`${output}\``).join(", ") : null;
+  const access = role.access === "read-only"
+    ? declaredOutputs
+      ? `Access: read-only. Inspect and validate freely. You may write only these declared worktree outputs: ${declaredOutputs}. Do not commit, stage, push, edit any other repository path, or mutate production.`
+      : "Access: read-only. Inspect and validate freely. Do not edit, stage, commit, push, or otherwise mutate the repository or production."
+    : "Access: read-write. Work only inside this pipeline's dedicated worktree and commit-ready scope.";
+  const hostAccess = pipelineStageSandbox(stage) === "restricted"
+    ? "Host access: restricted. This stage runs inside the engine sandbox."
+    : "Host access: full. Network, SSH, installed command-line tools and the pipeline worktree are available.";
+  /* The reviewer's scaffold reviews "the commits since the pipeline's base
+     commit" when its brief names no change; this line names that commit. */
+  const baseLine = pipeline.baseRef
+    ? [`This pipeline's worktree started from commit ${shortId(pipeline.baseRef)}${pipeline.baseBranch ? ` on ${pipeline.baseBranch}` : ""}.`]
+    : [];
+  const branchContract = [
+    `Pipeline branch: ${pipeline.branch}. Never create or switch branches. This controller instruction overrides any branch instruction in the brief, pinned specification, relayed input or role scaffold.`,
+    ...(pipeline.delivery?.disposition === "owner" && pipeline.delivery.target.branch !== `refs/heads/${pipeline.branch}`
+      ? [`If the worktree is already checked out on its owned delivery branch ${pipeline.delivery.target.branch}, keep that branch checked out and use it for the commits below.`] : []),
+    ...(role.access === "read-write"
+      ? [`Commit your changes on ${pipeline.branch} (or its already checked-out owned delivery branch). Edit, stage and commit only in this stage worktree. Scratch exports are for builds, tests, probes and renders; never create commits in another checkout and import them. ${isReleasePublishStage(stage, role)
+        ? "Release tag publication is this stage's responsibility after current approval and release preflight. Push only the annotated vX.Y.Z tag matching package.json at the lane's reviewed, published HEAD, using git push origin refs/tags/vX.Y.Z. An existing matching local tag from an earlier attempt may be pushed without recreating it. Never move or delete a remote tag. Never push a branch; the pipeline publishes branches."
+        : "Never push; the pipeline publishes."} This controller instruction overrides any instruction to work or commit in a scratch checkout or to push${isReleasePublishStage(stage, role) ? " outside that path" : ""} in the brief, pinned specification, relayed input or role scaffold.`,
+        ...(pipeline.delivery && !pipeline.delivery.target.remote ? ["This repository has no delivery remote: keep the commits on this local branch and do not push."] : [])]
+      : []),
+  ];
+  const roleContext = role.roleId
+    ? [
+        `Role preset: ${role.roleId} (${role.engine}${role.model ? `/${role.model}` : ""}${role.effort ? `, ${role.effort}` : ""}).`,
+        ...(roleScaffold ? ["", "Role prompt scaffold:", roleScaffold] : []),
+      ]
+    : [];
+  return [
+    body.trim(),
+    ...relaySection,
+    "",
+    "Pinned task:",
+    pipeline.task,
+    "",
+    "Pinned specification and acceptance criteria:",
+    pipeline.spec?.trim() || "No separate pinned specification was supplied.",
+    "",
+    ...(context?.taskDetails ? ["", "Task details:", context.taskDetails] : []),
+    ...(context?.skillPaths?.length ? ["", "Read the referenced tracked skills:", ...context.skillPaths] : []),
+    ...(context?.handoffDigest ? ["", "Source conversation handoff digest:", context.handoffDigest] : []),
+    ...roleContext,
+    ...(PROTOTYPE_STAGE_ROLES.includes(role.roleId)
+      ? ["Prototype stages write numbered frames under $LLV_EVIDENCE_DIR and report their directory. A prototype lane is prototype → visual-critic (onFail proto-fix, maxRounds 2, onExhausted park) → publish. Exhausted critic rounds park the lane and require a critic pass before publication. Saved advance (including legacy omitted policies) or stop-after-fix policies also allow publication after the declared fix passes following the failed critic. Only its publish stage calls publish_prototype_review; omit taskId. Use read_prototype_review to read the operator's choice and exact comment."]
+      : []),
+    access,
+    hostAccess,
+    ...baseLine,
+    ...branchContract,
+    ...pipelineDeliveryGuidance(pipeline),
+    "Pipeline nesting is forbidden. Never create or start another pipeline from this stage.",
+    DELEGATUS_MECHANICS,
+    testGuidance,
+    "",
+    /* One completion channel, one fallback (#1797): asking for the call AND an
+       unconditional fenced block let a stage treat the block as the real answer
+       and skip the call, which is where every unreadable-verdict park fell. The
+       engine still reads the block exactly as before when no report arrived.
+       One vocabulary (agent-prompt-contract.md §2.1): the markers a brief may
+       still ask for are retired here, where every stage reads it last. */
+    "Report this stage's completion with the Delegatus MCP tool stage_report: { verdict, findings: [{ severity: P0 | P1 | P2 | P3, text }], summary, result?, taskSummary?, blocked?, blockedReason? }. That call is the only way to complete this stage, and it replaces any other ending the brief above asks for (REVIEW_READY, VERDICT: APPROVE, VERDICT: REQUEST_CHANGES, NO FINDINGS): write none of them.",
+    "Add result: one line of at most 160 characters, in the operator's language, saying what this stage concluded (what changed, what it found, or why it stopped), for the task's timeline.",
+    ...(!pipeline.refreshOf && pipeline.taskIds.length && (stage.next === null || pipeline.stages.some(gate => gate.onFail?.to === stage.id && gate.next === null))
+      ? ["This stage can finish its lane. With a pass, also add taskSummary { headline, text, left? } for the person who returns to the task: headline one line (120 characters at most), text two or three sentences (600 at most) on what was done and how it works now, left one line on what remains (200 at most, omitted when nothing does). It describes the whole task as it now stands, in the operator's language, and replaces the task's summary when the lane completes."]
+      : []),
+    ...(isFixStage(pipeline, stage)
+      ? ["For a blocked fix stage, return fail with blocked:true and a non-empty blockedReason (at most 2000 characters) in stage_report or the fallback JSON. Set blocked only when you cannot proceed: cannot build, cannot run required checks, or a handed finding is impossible within the specification. Otherwise omit blocked or set it false; the fixer returns pass unless blocked."]
+      : []),
+    "The server resolves your conversation to this stage's attempt and reads the head, the branch's pull request and the declared outputs itself, so claim none of them.",
+    "The call records your intent. The stage settles when this turn ends, so you may keep working after it, and calling again before then replaces the report.",
+    "Verdicts: pass when the stage's contract is complete; notes that block nothing go in the summary. fail when the work is not done: for a review, one finding per defect the fix stage must address; for any other stage, what stopped it. needs_decision when only the operator can unblock the stage: put the question, what you tried, the options and your recommendation in the summary and attach no findings, because findings on a stage with a fail edge send it to the fix stage.",
+    "",
+    "Fallback, only when the stage_report call returned an error or the tool is absent from this session: quote that error, then end the turn with one fenced JSON object as the final block, with nothing after it.",
+    "```json",
+    '{"status":"pass","findings":[]}',
+    "```",
+    "Its status uses the same three words. In the block each finding is a string that starts with its severity, such as \"P1 — what is wrong and where\"; the block has no summary key, so write the summary as prose above it.",
+  ].join("\n");
+}
+
+export function renderOutOfMemoryRetryInput(previousInput: string | null, attempt: number, kill: Pick<AgentMemoryKill, "limitBytes" | "limit">): string {
+  return [previousInput ?? "", `The previous attempt of this stage (attempt ${attempt}) was ${memoryKillText(kill)}. Its changes are still in this worktree; continue from them. Keep memory-heavy commands (benchmarks, browsers, large test runs) within the limit: smaller inputs, or one at a time.`].filter(Boolean).join("\n\n");
+}
+
+/** A cut attempt keeps its worktree and receives a durable recovery note. */
+export function renderCutRetryInput(previousInput: string | null, n: number, reason: string): string {
+  return `${previousInput ?? ""}\n\nAttempt ${n} was cut by ${reason}. Its changes remain in this worktree. Continue from them, keeping uncommitted work, and report when the stage is complete.`;
+}

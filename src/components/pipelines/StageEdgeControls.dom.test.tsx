@@ -1,0 +1,191 @@
+import { afterEach, expect, test } from "bun:test";
+import { Window } from "happy-dom";
+import { createRoot, type Root } from "react-dom/client";
+import { flushSync } from "react-dom";
+
+import type { Pipeline, PipelineStage } from "@/lib/pipelines/types";
+
+import { StageEdgeControls as RealStageEdgeControls } from "./StageEdgeControls";
+import { stageDigest, stageDigests, graphDigest } from "@/lib/pipelines/stageDigest";
+import { browserPipelinePorts } from "@/components/kanban/pipelinePorts";
+
+function StageEdgeControls(props: React.ComponentProps<typeof RealStageEdgeControls>) {
+  const pipeline = props.pipeline;
+  return <RealStageEdgeControls {...props} ports={props.ports ?? { ...browserPipelinePorts, read: async () => ({ pipeline, stageDigests: stageDigests(pipeline.stages), graphDigest: graphDigest(pipeline.stages) }) }} />;
+}
+
+const dom = new Window();
+Object.assign(globalThis, {
+  window: dom,
+  document: dom.document,
+  navigator: dom.navigator,
+  Node: dom.Node,
+  HTMLElement: dom.HTMLElement,
+  HTMLSelectElement: dom.HTMLSelectElement,
+  HTMLInputElement: dom.HTMLInputElement,
+  Event: dom.Event,
+});
+
+const realFetch = globalThis.fetch;
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  document.body.replaceChildren();
+});
+
+function oneStagePipeline(): { pipeline: Pipeline; stage: PipelineStage } {
+  const stage: PipelineStage = {
+    id: "implement",
+    kind: "run",
+    "prompt": "{{task}}",
+    next: null,
+    onFail: null,
+    effectiveRole: { roleId: null, engine: "claude", model: null, effort: null, access: "read-write", promptScaffold: null },
+  } as PipelineStage;
+  const pipeline = {
+    id: "p1",
+    task: "Lone stage",
+    taskIds: [],
+    project: "demo",
+    repoDir: "/r",
+    worktreeDir: "/w",
+    branch: "b",
+    baseBranch: "main",
+    baseRef: "a",
+    lastPassedCommit: "a",
+    stages: [stage],
+    runs: [{ stageId: "implement", attempts: [] }],
+    cursor: { stageId: "implement", state: "pending", input: null, activatedBy: null },
+    state: "draft",
+    pausedState: null,
+    stateDetail: null,
+    srcPath: null,
+    srcConversationId: null,
+    createdAt: "1970",
+    closedAt: null,
+  } as Pipeline;
+  return { pipeline, stage };
+}
+
+function mount(node: React.ReactNode): { host: HTMLElement; root: Root } {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  flushSync(() => root.render(node));
+  return { host, root };
+}
+
+test("a one-stage pipeline offers a self-targeting fail edge and configures it (#353)", async () => {
+  const patches: Array<{ url: string; body: Record<string, unknown> }> = [];
+  globalThis.fetch = (async (url: string, init?: { method?: string; body?: string }) => {
+    if (init?.method === "PATCH") patches.push({ url, body: JSON.parse(init.body ?? "{}") as Record<string, unknown> });
+    return { ok: true, json: async () => ({}) };
+  }) as unknown as typeof fetch;
+
+  const { pipeline, stage } = oneStagePipeline();
+  const { host, root } = mount(<StageEdgeControls pipeline={pipeline} stage={stage} />);
+
+  const selects = [...host.querySelectorAll("select")] as HTMLSelectElement[];
+  expect(selects).toHaveLength(2);
+  const [passSelect, failSelect] = selects as [HTMLSelectElement, HTMLSelectElement];
+
+  /* The pass picker excludes the stage itself: the pass graph stays acyclic, so
+     the lone stage's only option is the terminal end. */
+  expect([...passSelect.options].map((option) => option.value)).toEqual([""]);
+  /* The fail picker offers the stage itself: a self-loop is the only cycle a
+     one-stage pipeline can carry. */
+  expect([...failSelect.options].map((option) => option.value)).toEqual(["", "implement"]);
+
+  /* Selecting the self target emits the set-edge fail mutation. */
+  flushSync(() => {
+    Object.getOwnPropertyDescriptor(dom.HTMLSelectElement.prototype, "value")!.set!.call(failSelect, "implement");
+    failSelect.dispatchEvent(new dom.Event("change", { bubbles: true }) as unknown as Event);
+  });
+  await Bun.sleep(0);
+
+  expect(patches).toHaveLength(1);
+  expect(patches[0]!.url).toBe("/api/pipelines/p1");
+  expect(patches[0]!.body).toEqual({ action: "set-edge", stageId: "implement", expectedStageDigest: stageDigest(stage), edge: "fail", to: "implement" });
+
+  flushSync(() => root.unmount());
+  host.remove();
+});
+
+test("a fail edge offers what a spent budget does, fix then continue or fix then wait, defaulting to continue, and keeps its rounds when it changes (#1868, #2187)", async () => {
+  const patches: Array<Record<string, unknown>> = [];
+  globalThis.fetch = (async (_url: string, init?: { method?: string; body?: string }) => {
+    if (init?.method === "PATCH") patches.push(JSON.parse(init.body ?? "{}") as Record<string, unknown>);
+    return { ok: true, json: async () => ({}) };
+  }) as unknown as typeof fetch;
+
+  const { pipeline, stage } = oneStagePipeline();
+  stage.onFail = { to: "implement", maxRounds: 3 };
+  const { host, root } = mount(<StageEdgeControls pipeline={pipeline} stage={stage} />);
+
+  const selects = [...host.querySelectorAll("select")] as HTMLSelectElement[];
+  expect(selects).toHaveLength(3);
+  const exhausted = selects[2]!;
+  expect([...exhausted.options].map((option) => [option.value, option.textContent])).toEqual([
+    ["advance", "Fix, then continue"],
+    ["stop-after-fix", "Fix, then wait for me"],
+  ]);
+  expect(exhausted.value).toBe("advance");
+  expect(host.querySelector("[data-edge-exhausted-hint]")?.textContent).toContain("moves on or completes");
+
+  flushSync(() => {
+    Object.getOwnPropertyDescriptor(dom.HTMLSelectElement.prototype, "value")!.set!.call(exhausted, "stop-after-fix");
+    exhausted.dispatchEvent(new dom.Event("change", { bubbles: true }) as unknown as Event);
+  });
+  await Bun.sleep(0);
+
+  expect(patches).toEqual([{ action: "set-edge", stageId: "implement", expectedStageDigest: stageDigest(stage), edge: "fail", to: "implement", maxRounds: 3, onExhausted: "stop-after-fix" }]);
+
+  flushSync(() => root.unmount());
+  host.remove();
+});
+
+test("a stored park edge shows a third, disabled option so the select never misreports the record (#2187)", () => {
+  const { pipeline, stage } = oneStagePipeline();
+  stage.onFail = { to: "implement", maxRounds: 2, onExhausted: "park" };
+  const { host, root } = mount(<StageEdgeControls pipeline={pipeline} stage={stage} />);
+  const exhausted = [...host.querySelectorAll("select")][2] as HTMLSelectElement;
+  expect(exhausted.value).toBe("park");
+  const park = [...exhausted.options].find((option) => option.value === "park")!;
+  expect(park.textContent).toBe("Stop without fixing");
+  expect(park.disabled).toBe(true);
+  expect(host.querySelector("[data-edge-exhausted-hint]")?.getAttribute("data-edge-exhausted-hint")).toBe("park");
+  flushSync(() => root.unmount());
+  host.remove();
+});
+
+test("board fail edge displays the default budget and retains a selected higher value", () => {
+  const { pipeline, stage } = oneStagePipeline();
+  stage.onFail = { to: "implement", maxRounds: 7 };
+  const { host, root } = mount(<StageEdgeControls pipeline={pipeline} stage={stage} />);
+  try {
+    expect(host.textContent).toContain("default 3");
+    expect((host.querySelector('input[type="number"]') as HTMLInputElement).value).toBe("7");
+  } finally { flushSync(() => root.unmount()); }
+});
+
+test.each([
+  ["running", false, false], ["failed", false, false], ["committing", false, true],
+  ["passed", false, true], ["skipped", false, true], ["passed", true, false],
+] as const)("pass edge for %s, historical=%s, follows traversal evidence", (state, historical, frozen) => {
+  const { pipeline, stage } = oneStagePipeline();
+  pipeline.state = "running";
+  pipeline.runs[0]!.attempts = [{ n: 1, state, historical }] as Pipeline["runs"][number]["attempts"];
+  const { host, root } = mount(<StageEdgeControls pipeline={pipeline} stage={stage} />);
+  try {
+    expect(host.querySelector("select")?.disabled).toBe(frozen);
+    expect(host.textContent?.includes("This pass edge has already been taken")).toBe(frozen);
+  } finally { flushSync(() => root.unmount()); }
+});
+
+test("a traversed pass edge freezes even before the source attempt settles", () => {
+  const { pipeline, stage } = oneStagePipeline();
+  pipeline.state = "running";
+  pipeline.cursor!.activatedBy = { stageId: stage.id, attempt: 1, edge: "pass" };
+  const { host, root } = mount(<StageEdgeControls pipeline={pipeline} stage={stage} />);
+  try { expect(host.querySelector("select")?.disabled).toBe(true); }
+  finally { flushSync(() => root.unmount()); }
+});

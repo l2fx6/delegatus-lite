@@ -1,0 +1,331 @@
+import { expect, mock, test } from "bun:test";
+
+import { NextRequest } from "next/server";
+import { soloBrowserSession } from "@/lib/agent/operatorSession";
+import { internalServiceHeaders } from "@/lib/agent/operatorAuthority";
+
+const pipeline = {
+  id: "pipeline-1",
+  task: "read one pipeline",
+  spec: "Return the full durable record.",
+  stages: [{ id: "build", kind: "run", prompt: "Build the route", next: null, effectiveRole: { roleId: null, engine: "codex", model: null, effort: null, access: "read-write", promptScaffold: null } }],
+  runs: [{
+    stageId: "build",
+    attempts: [{ attempt: 1, input: "Implement", output: "Complete", verdict: { status: "pass", findings: [] },
+      effectiveRole: { roleId: "builder", engine: "codex", model: "historical-model", effort: "high", access: "read-write",
+        promptScaffold: "Frozen instructions remain available in the full detail response." } }],
+  }],
+};
+const closeReport = {
+  status: "pending",
+  stopped: [],
+  pending: [{ stageId: "build", attempt: 1, conversationId: "conversation_stage_1", agentPath: null, paneId: null }],
+  alreadyStopped: [],
+  unconfirmed: [],
+  acknowledged: [],
+  reviewers: [],
+  stillRunning: [],
+  worktree: { dir: "/repo-pipeline-1", uncommitted: ["notes.md"], truncated: false },
+};
+const refusedClose = {
+  ...closeReport,
+  status: "settled",
+  pending: [],
+  stopped: [],
+  stillRunning: [{ stageId: "build", attempt: 1, conversationId: "conversation_stage_1", agentPath: null, paneId: null, error: "host is unreachable" }],
+};
+let forwardedActor: unknown;
+let patchCalls = 0;
+mock.module("@/lib/pipelines/engine", () => ({
+  getPipelines: () => ({ pipelines: [pipeline] }),
+  getPipeline: (id: string) => {
+    if (id === "pipeline-unreadable") throw new Error("pipeline registry unreadable");
+    return id === pipeline.id ? pipeline : null;
+  },
+  createPipelineFromRequest: () => ({ pipeline }),
+  tickPipelines: async () => ({ pipelines: [], changed: false }),
+  patchPipeline: async (id: string, body: unknown, _ports: unknown, actor: unknown) => {
+    patchCalls++;
+    forwardedActor = actor;
+    if (id !== pipeline.id) return { error: "pipeline not found", status: 404 };
+    if ((body as { repoDir?: string }).repoDir === "/blocked") {
+      return { error: "Git metadata is not writable: /blocked/.git", status: 403, code: "git_metadata_unwritable", field: "repoDir", path: "/blocked/.git" };
+    }
+    if ((body as { expectedAttempt?: unknown }).expectedAttempt === -1) {
+      return { error: "expectedAttempt must be an attempt number, or 0 for a stage with no attempt of its own yet", status: 400, field: "expectedAttempt" };
+    }
+    if ((body as { expectedStageDigest?: string }).expectedStageDigest === "0".repeat(64)) {
+      return { error: "the stage changed since it was read; read it again before overriding it", status: 409, code: "STAGE_CHANGED", field: "expectedStageDigest" };
+    }
+    if ((body as { action?: string }).action === "close") {
+      if ((body as { stageId?: string }).stageId === "stuck") {
+        return { error: "could not stop stage build attempt 1", status: 409, close: refusedClose };
+      }
+      return { pipeline: { ...pipeline, body }, close: closeReport };
+    }
+    return { pipeline: { ...pipeline, body } };
+  },
+}));
+
+const { DELETE, GET, PATCH } = await import("./route");
+const { pipelineRevision } = await import("@/lib/pipelines/store");
+const { graphDigest, stageDigest } = await import("@/lib/pipelines/stageDigest");
+const { GET: GET_COLLECTION } = await import("../route");
+const { registerPipelineTick } = await import("@/lib/pipelines/controllerSignal");
+
+test("pipeline GET returns the full record for a known id", async () => {
+  const response = await GET(
+    new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1"),
+    { params: Promise.resolve({ id: "pipeline-1" }) },
+  );
+  expect(response.status).toBe(200);
+  /* #1695 C7 and graph slice 1: the stage digests and the plan's digest ride along, for guarded graph edits. */
+  expect(await response.json()).toEqual({ ok: true, pipeline, revision: pipelineRevision(pipeline as never), stageDigests: { build: stageDigest(pipeline.stages[0] as never) }, graphDigest: graphDigest(pipeline.stages as never) });
+});
+
+test("pipeline PATCH forwards a malformed guard's field without a code", async () => {
+  const response = await PATCH(
+    new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", {
+      method: "PATCH",
+      headers: { host: "127.0.0.1" },
+      body: JSON.stringify({ action: "retry-stage", expectedStageId: "build", expectedAttempt: -1 }),
+    }),
+    { params: Promise.resolve({ id: "pipeline-1" }) },
+  );
+  expect(response.status).toBe(400);
+  expect(await response.json()).toEqual({
+    error: "expectedAttempt must be an attempt number, or 0 for a stage with no attempt of its own yet",
+    field: "expectedAttempt",
+  });
+});
+
+test("pipeline PATCH forwards a guard refusal's code and field", async () => {
+  const response = await PATCH(
+    new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", {
+      method: "PATCH",
+      headers: { host: "127.0.0.1" },
+      body: JSON.stringify({ action: "override-stage", stageId: "build", prompt: "x", expectedStageDigest: "0".repeat(64) }),
+    }),
+    { params: Promise.resolve({ id: "pipeline-1" }) },
+  );
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({
+    error: "the stage changed since it was read; read it again before overriding it",
+    code: "STAGE_CHANGED",
+    field: "expectedStageDigest",
+  });
+});
+
+test("pipeline GET returns 404 for an unknown id", async () => {
+  const response = await GET(
+    new NextRequest("http://127.0.0.1/api/pipelines/pipeline-missing"),
+    { params: Promise.resolve({ id: "pipeline-missing" }) },
+  );
+  expect(response.status).toBe(404);
+  expect(await response.json()).toEqual({ error: "pipeline not found" });
+});
+
+test("pipeline GET record matches the same id in the collection response", async () => {
+  const collection = await (await GET_COLLECTION(new NextRequest("http://127.0.0.1/api/pipelines"))).json() as { pipelines: Array<{ id: string }> };
+  const response = await GET(
+    new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1"),
+    { params: Promise.resolve({ id: "pipeline-1" }) },
+  );
+  const body = await response.json() as { pipeline: unknown };
+  expect(body.pipeline).toEqual(collection.pipelines.find((candidate) => candidate.id === pipeline.id));
+});
+
+test("pipeline GET returns 500 when the registry is unreadable", async () => {
+  const response = await GET(
+    new NextRequest("http://127.0.0.1/api/pipelines/pipeline-unreadable"),
+    { params: Promise.resolve({ id: "pipeline-unreadable" }) },
+  );
+  expect(response.status).toBe(500);
+  expect(await response.json()).toEqual({ error: "pipeline registry unreadable" });
+});
+
+test("pipeline PATCH accepts control and task-link actions", async () => {
+  let ticks = 0;
+  const unregister = registerPipelineTick(async () => { ticks += 1; });
+  for (const action of ["start", "update-draft", "set-position", "add-stage", "remove-stage", "reorder-stage", "set-edge", "pause", "resume", "retry-stage", "skip-stage", "resolve-decision", "override-stage", "link-task", "unlink-task", "set-src", "delete", "close"]) {
+    const response = await PATCH(
+      new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", { method: "PATCH", headers: { host: "127.0.0.1" }, body: JSON.stringify({ action }) }),
+      { params: Promise.resolve({ id: "pipeline-1" }) },
+    );
+    expect(response.status).toBe(200);
+    await Promise.resolve();
+  }
+  expect(ticks).toBe(5);
+  unregister();
+});
+
+test("pipeline DELETE discards a draft through the delete action", async () => {
+  const response = await DELETE(
+    new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", { method: "DELETE", headers: { host: "127.0.0.1" } }),
+    { params: Promise.resolve({ id: "pipeline-1" }) },
+  );
+  expect(response.status).toBe(200);
+  expect(await response.json()).toEqual({ ok: true, pipeline: { ...pipeline, body: { action: "delete" } } });
+});
+
+test("pipeline close forwards its host-teardown report on success and on refusal (#670)", async () => {
+  const response = await PATCH(
+    new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", { method: "PATCH", headers: { host: "127.0.0.1" }, body: JSON.stringify({ action: "close" }) }),
+    { params: Promise.resolve({ id: "pipeline-1" }) },
+  );
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ ok: true, close: closeReport });
+
+  const refused = await PATCH(
+    new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", { method: "PATCH", headers: { host: "127.0.0.1" }, body: JSON.stringify({ action: "close", stageId: "stuck" }) }),
+    { params: Promise.resolve({ id: "pipeline-1" }) },
+  );
+  expect(refused.status).toBe(409);
+  expect(await refused.json()).toEqual({ error: "could not stop stage build attempt 1", close: refusedClose });
+});
+
+test("pipeline PATCH rejects unknown actions", async () => {
+  const response = await PATCH(
+    new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", { method: "PATCH", headers: { host: "127.0.0.1" }, body: JSON.stringify({ action: "branch" }) }),
+    { params: Promise.resolve({ id: "pipeline-1" }) },
+  );
+  expect(response.status).toBe(400);
+});
+
+test("pipeline PATCH rejects non-object JSON", async () => {
+  for (const body of ["null", "[]"]) {
+    const response = await PATCH(
+      new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", { method: "PATCH", headers: { host: "127.0.0.1" }, body }),
+      { params: Promise.resolve({ id: "pipeline-1" }) },
+    );
+    expect(response.status).toBe(400);
+  }
+});
+
+test("decision PATCH explicitly attributes requests without an agent capability to the operator", async () => {
+  const response = await PATCH(
+    new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", {
+      method: "PATCH",
+      headers: { host: "127.0.0.1" },
+      body: JSON.stringify({ action: "resolve-decision", actor: { kind: "agent", conversationId: "spoofed" } }),
+    }),
+    { params: Promise.resolve({ id: "pipeline-1" }) },
+  );
+  expect(response.status).toBe(200);
+  expect(forwardedActor).toEqual({ kind: "operator" });
+});
+
+test("publish passes the admitted caller, which a custody acceptance authorizes", async () => {
+  forwardedActor = undefined;
+  const response = await PATCH(new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", { method: "PATCH", headers: { host: "127.0.0.1" },
+    body: JSON.stringify({ action: "publish", acceptedSha: "a".repeat(40) }) }), { params: Promise.resolve({ id: "pipeline-1" }) });
+  expect(response.status).toBe(200);
+  expect(forwardedActor).toEqual({ kind: "operator" });
+});
+
+test("pipeline PATCH forwards repository-admission fields from final revalidation", async () => {
+  const response = await PATCH(
+    new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", {
+      method: "PATCH",
+      headers: { host: "127.0.0.1", cookie: `llv_operator=${soloBrowserSession()}` },
+      body: JSON.stringify({ action: "update-draft", repoDir: "/blocked" }),
+    }),
+    { params: Promise.resolve({ id: "pipeline-1" }) },
+  );
+  expect(response.status).toBe(403);
+  expect(await response.json()).toEqual({
+    error: "Git metadata is not writable: /blocked/.git",
+    code: "git_metadata_unwritable",
+    field: "repoDir",
+    path: "/blocked/.git",
+  });
+});
+
+test("pipeline close forwards the operator's host acknowledgement to the engine (#670)", async () => {
+  const response = await PATCH(
+    new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", {
+      method: "PATCH",
+      headers: { host: "127.0.0.1" },
+      body: JSON.stringify({ action: "close", acknowledgeHosts: true }),
+    }),
+    { params: Promise.resolve({ id: "pipeline-1" }) },
+  );
+  expect(response.status).toBe(200);
+  /* The dismissal has to survive the route, or the operator's only way out of
+     an unidentifiable pane never reaches the close. */
+  expect(await response.json()).toMatchObject({
+    ok: true,
+    pipeline: { body: { action: "close", acknowledgeHosts: true } },
+  });
+});
+
+test("apply-now passes the admitted operator actor into the pipeline mutation", async () => {
+  const response = await PATCH(new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", { method: "PATCH", headers: { host: "127.0.0.1", "content-type": "application/json" }, body: JSON.stringify({ action: "override-stage", stageId: "build", model: "gpt-6.1-sol", applyNow: true }) }), { params: Promise.resolve({ id: "pipeline-1" }) });
+  expect(response.status).toBe(200);
+  expect(forwardedActor).toEqual({ kind: "operator" });
+});
+
+
+test("changing a draft root requires a session or verified MCP dispatch before the engine runs", async () => {
+  const untrustedHeaders: Record<string, string>[] = [{}, { "sec-fetch-site": "same-origin" }, { "x-llv-internal-service": "mcp.invalid" }];
+  for (const headers of untrustedHeaders) {
+    const before = patchCalls;
+    const response = await PATCH(new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", {
+      method: "PATCH", headers: { host: "127.0.0.1", ...headers },
+      body: JSON.stringify({ action: "update-draft", repoDir: "/private" }),
+    }), { params: Promise.resolve({ id: "pipeline-1" }) });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("verified session") });
+    expect(patchCalls).toBe(before);
+  }
+  for (const headers of [{ cookie: `llv_operator=${soloBrowserSession()}` }, internalServiceHeaders("mcp")]) {
+    const response = await PATCH(new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", {
+      method: "PATCH", headers: { host: "127.0.0.1", ...headers },
+      body: JSON.stringify({ action: "update-draft", repoDir: "/project" }),
+    }), { params: Promise.resolve({ id: "pipeline-1" }) });
+    expect(response.status).toBe(200);
+  }
+});
+
+test("a draft root edit rechecks session authority after resolving route parameters", async () => {
+  const previous = process.env.LLV_TOKEN;
+  const request = new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", {
+    method: "PATCH", headers: { host: "127.0.0.1", cookie: `llv_operator=${soloBrowserSession()}` },
+    body: JSON.stringify({ action: "update-draft", repoDir: "/project" }),
+  });
+  // Resolve only when the handler awaits params, after its body has been read.
+  const params = {
+    then(resolve: (value: { id: string }) => void) {
+      process.env.LLV_TOKEN = "changed-fixture-generation";
+      resolve({ id: "pipeline-1" });
+    },
+  } as Promise<{ id: string }>;
+  const before = patchCalls;
+  try {
+    const response = await PATCH(request, { params });
+    expect(response.status).toBe(403);
+    expect(await response.json()).toMatchObject({ error: expect.stringContaining("verified session") });
+    expect(patchCalls).toBe(before);
+  } finally {
+    if (previous === undefined) delete process.env.LLV_TOKEN; else process.env.LLV_TOKEN = previous;
+  }
+});
+
+
+test("an operator merge press requires direct operator authority before the engine", async () => {
+  for (const headers of [{}, internalServiceHeaders("mcp"), { "x-llv-spawn-capability": "invalid-agent" }]) {
+    const before = patchCalls;
+    const response = await PATCH(new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", {
+      method: "PATCH", headers: { host: "127.0.0.1", ...headers },
+      body: JSON.stringify({ action: "retry-merge", operatorRequest: true }),
+    }), { params: Promise.resolve({ id: "pipeline-1" }) });
+    expect(response.status).toBe(403);
+    expect(patchCalls).toBe(before);
+  }
+  const response = await PATCH(new NextRequest("http://127.0.0.1/api/pipelines/pipeline-1", {
+    method: "PATCH", headers: { host: "127.0.0.1", cookie: `llv_operator=${soloBrowserSession()}` },
+    body: JSON.stringify({ action: "retry-merge", operatorRequest: true }),
+  }), { params: Promise.resolve({ id: "pipeline-1" }) });
+  expect(response.status).toBe(200);
+  expect(forwardedActor).toEqual({ kind: "operator" });
+});

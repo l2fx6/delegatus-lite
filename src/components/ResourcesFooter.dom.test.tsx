@@ -1,0 +1,485 @@
+import { afterEach, expect, test } from "bun:test";
+import { Window } from "happy-dom";
+import { flushSync } from "react-dom";
+import { createRoot, type Root } from "react-dom/client";
+
+import type { ResourceSession, ResourcesViewer } from "@/lib/types";
+
+import { CleanupPanel, DiskPressureNotice, ResourcesFooter, stickySnap } from "./ResourcesFooter";
+
+const dom = new Window();
+Object.assign(globalThis, {
+  window: dom,
+  document: dom.document,
+  navigator: dom.navigator,
+  Node: dom.Node,
+  HTMLElement: dom.HTMLElement,
+  HTMLInputElement: dom.HTMLInputElement,
+  Event: dom.Event,
+  KeyboardEvent: dom.KeyboardEvent,
+  MouseEvent: dom.MouseEvent,
+  PointerEvent: dom.MouseEvent,
+});
+
+const NOW = Date.parse("2026-08-26T12:00:00.000Z") / 1_000;
+const hoursAgo = (hours: number) => new Date((NOW - hours * 3_600) * 1_000).toISOString();
+
+function host(over: Partial<ResourceSession> & Pick<ResourceSession, "target">): ResourceSession {
+  return {
+    panePid: 4_100,
+    kind: "structured",
+    path: null,
+    engine: "claude",
+    title: "Structured lane",
+    project: "live-log-viewer-next",
+    activity: "idle",
+    lastActiveAt: hoursAgo(6),
+    cwd: "/repo/worktree",
+    rssBytes: 600 * 1024 * 1024,
+    swapBytes: 0,
+    procCount: 3,
+    model: "opus",
+    role: "builder",
+    conversationId: null,
+    stage: "implement",
+    ownership: "owned",
+    seat: false,
+    turnBusy: false,
+    ...over,
+  };
+}
+
+interface KillCall {
+  url: string;
+  body: { action?: string; target?: string; includeSeat?: boolean; intent?: string; idleHours?: number };
+}
+
+function stubFetch(): KillCall[] {
+  const calls: KillCall[] = [];
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ url: String(input), body: JSON.parse(String(init?.body ?? "{}")) });
+    return Response.json({ ok: true });
+  }) as typeof fetch;
+  return calls;
+}
+
+const mounted: Array<() => void> = [];
+
+function mount(
+  sessions: ResourceSession[],
+  extra: { sessionsStale?: boolean; sessionsCapturedAt?: string | null; viewer?: ResourcesViewer | null } = {},
+): HTMLElement {
+  const element = document.createElement("div");
+  document.body.append(element);
+  const root: Root = createRoot(element);
+  flushSync(() => {
+    root.render(<CleanupPanel sessions={sessions} now={NOW} {...extra} onRefresh={async () => {}} onClose={() => {}} />);
+  });
+  mounted.push(() => {
+    flushSync(() => { root.unmount(); });
+    element.remove();
+  });
+  return element as unknown as HTMLElement;
+}
+
+function click(element: Element | null): void {
+  expect(element).not.toBeNull();
+  flushSync(() => {
+    element!.dispatchEvent(new dom.MouseEvent("click", { bubbles: true, cancelable: true }) as unknown as Event);
+  });
+}
+
+/** Bulk kills run one request at a time; let the sequence drain. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+function buttonLabelled(view: HTMLElement, text: string): HTMLElement | null {
+  return [...view.querySelectorAll("button")].find((button) => button.textContent?.includes(text)) as HTMLElement ?? null;
+}
+
+afterEach(() => {
+  for (const unmount of mounted.splice(0)) unmount();
+  document.body.replaceChildren();
+});
+
+test("structured hosts get a row each, with role, stage, model and ownership", () => {
+  const view = mount([
+    host({ target: "structured:claude:lane" }),
+    host({ target: "structured:codex:released", engine: "codex", title: "Released host", ownership: "released", role: null, stage: null, model: null }),
+    host({ target: "structured:claude:orphan", title: null, ownership: "orphaned", cwd: "/repo/deleted-worktree" }),
+    { target: "agents:4.0", panePid: 100, path: null, engine: "codex", title: "Legacy pane", project: null, activity: "idle", lastActiveAt: hoursAgo(6), cwd: "/repo", rssBytes: 1024, swapBytes: 0, procCount: 1 },
+  ]);
+
+  const rows = view.querySelectorAll('[data-testid="resource-host-row"]');
+  expect([...rows].map((row) => row.getAttribute("data-target"))).toEqual([
+    "structured:claude:lane",
+    "structured:codex:released",
+    "structured:claude:orphan",
+  ]);
+  expect(view.querySelectorAll('[data-testid="resource-pane-row"]')).toHaveLength(1);
+
+  const lane = rows[0]!.textContent ?? "";
+  expect(lane).toContain("Structured lane");
+  expect(lane).toContain("builder");
+  expect(lane).toContain("implement");
+  expect(lane).toContain("opus");
+  expect(lane).toContain("owned");
+  expect(rows[1]!.textContent).toContain("released");
+  expect(rows[2]!.textContent).toContain("orphaned");
+  /* The empty state used to name tmux; the list is transport-neutral now. */
+  expect(view.textContent).not.toContain("tmux");
+});
+
+test("the header counts hosts, idle hosts and the memory they hold", () => {
+  const view = mount([
+    host({ target: "structured:claude:lane" }),
+    host({ target: "structured:claude:live", activity: "live", lastActiveAt: hoursAgo(0), rssBytes: 400 * 1024 * 1024 }),
+  ]);
+
+  const counts = view.querySelector('[data-testid="resources-counts"]')?.textContent ?? "";
+  expect(counts).toContain("2 hosts");
+  expect(counts).toContain("1 idle");
+  expect(counts).toContain("1000 MiB");
+});
+
+test("an empty list says so without naming a transport", () => {
+  const view = mount([]);
+
+  expect(view.textContent).toContain("no agent sessions running");
+  expect(view.textContent).not.toContain("tmux");
+});
+
+test("a per-row kill posts the host target to the structured kill endpoint", async () => {
+  const calls = stubFetch();
+  const view = mount([host({ target: "structured:claude:lane" })]);
+
+  click(buttonLabelled(view, "Kill"));
+  await settle();
+
+  expect(calls).toEqual([{
+    url: "/api/runtime/hosts",
+    body: { action: "kill", target: "structured:claude:lane", intent: "row", includeSeat: true },
+  }]);
+});
+
+test("kill idle skips the live host and the unticked orchestrator seat", async () => {
+  const calls = stubFetch();
+  const view = mount([
+    host({ target: "structured:claude:lane" }),
+    host({ target: "structured:claude:live", activity: "live", lastActiveAt: hoursAgo(0) }),
+    host({ target: "structured:codex:seat", engine: "codex", seat: true }),
+  ]);
+
+  const bulk = buttonLabelled(view, "Kill idle");
+  expect(bulk?.textContent).toContain("(1)");
+  click(bulk);
+  await settle();
+
+  /* The threshold travels with the request: the server re-proves the idle age
+     against it rather than trusting the snapshot the rail polled. */
+  expect(calls.map((call) => call.body)).toEqual([
+    { action: "kill", target: "structured:claude:lane", intent: "idle", includeSeat: false, idleHours: 2 },
+  ]);
+});
+
+test("kill idle reports every target outcome and summary counts", async () => {
+  globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { target?: string };
+    if (body.target === "structured:codex:gone") {
+      return Response.json({ ok: true, via: "already-exited", killed: 0 });
+    }
+    if (body.target === "structured:claude:refused") {
+      return Response.json({ error: "recorded process identity no longer matches" }, { status: 409 });
+    }
+    return Response.json({ ok: true, via: "process-group", killed: 2 });
+  }) as typeof fetch;
+  const view = mount([
+    host({ target: "structured:claude:killed", title: "Killed lane" }),
+    host({ target: "structured:codex:gone", engine: "codex", title: "Gone lane", ownership: "released" }),
+    host({ target: "structured:claude:refused", title: "Refused lane" }),
+  ]);
+
+  click(buttonLabelled(view, "Kill idle"));
+  for (let index = 0; index < 4; index += 1) await settle();
+
+  const summary = view.querySelector('[data-testid="bulk-kill-summary"]')?.textContent ?? "";
+  expect(summary).toContain("1 killed");
+  expect(summary).toContain("1 already gone");
+  expect(summary).toContain("1 refused");
+  expect([...view.querySelectorAll('[data-testid="bulk-kill-outcome"]')].map((row) => row.textContent)).toEqual([
+    expect.stringContaining("Killed lane · killed"),
+    expect.stringContaining("Gone lane · already gone"),
+    expect.stringContaining("Refused lane · refused: recorded process identity no longer matches"),
+  ]);
+});
+
+test("a scan-only host shows its unknown seat status and stays row-kill only", () => {
+  const view = mount([host({
+    target: "structured:pid:4100",
+    ownership: "orphaned",
+    seat: null,
+    turnBusy: null,
+  })]);
+
+  expect(view.textContent).toContain("seat unknown");
+  expect((buttonLabelled(view, "Kill all agents") as HTMLButtonElement).disabled).toBeTrue();
+  expect(buttonLabelled(view, "Kill")).not.toBeNull();
+});
+
+test("ticking an orchestrator seat brings it into the bulk kills", async () => {
+  const calls = stubFetch();
+  const view = mount([
+    host({ target: "structured:claude:lane" }),
+    host({ target: "structured:codex:seat", engine: "codex", seat: true }),
+  ]);
+
+  click(view.querySelector('[data-target="structured:codex:seat"] input[type="checkbox"]'));
+  const bulk = buttonLabelled(view, "Kill idle");
+  expect(bulk?.textContent).toContain("(2)");
+  click(bulk);
+  await settle();
+
+  expect(calls.map((call) => [call.body.target, call.body.includeSeat, call.body.intent])).toEqual([
+    ["structured:claude:lane", false, "idle"],
+    ["structured:codex:seat", true, "idle"],
+  ]);
+});
+
+test("kill all arms first, then force-kills the live hosts too but never an unticked seat", async () => {
+  const calls = stubFetch();
+  const view = mount([
+    host({ target: "structured:claude:live", activity: "live", lastActiveAt: hoursAgo(0) }),
+    host({ target: "structured:codex:seat", engine: "codex", seat: true }),
+  ]);
+
+  const nuke = buttonLabelled(view, "Kill all agents");
+  expect(nuke?.textContent).toContain("(1)");
+  click(nuke);
+  expect(calls).toEqual([]);
+
+  click(buttonLabelled(view, "Confirm"));
+  await settle();
+  expect(calls.map((call) => [call.body.target, call.body.intent])).toEqual([["structured:claude:live", "all"]]);
+});
+
+const VIEWER: ResourcesViewer = {
+  actionable: false,
+  capturedAt: hoursAgo(0),
+  rssBytes: 4 * 1024 ** 3,
+  swapBytes: 512 * 1024 ** 2,
+  procCount: 5,
+  processes: [
+    { pid: 10, role: "server", name: "bun-container", rssBytes: 1_300 * 1024 ** 2, swapBytes: 0, procCount: 1 },
+    { pid: 20, role: "runtime-host", name: "main", rssBytes: 700 * 1024 ** 2, swapBytes: 0, procCount: 1 },
+    { pid: 11, role: "worker", name: "accountMigrationController.worker", rssBytes: 1_000 * 1024 ** 2, swapBytes: 512 * 1024 ** 2, procCount: 1 },
+  ],
+};
+
+test("a stale table is marked in the header, which never scrolls, and on every row (#2110)", () => {
+  /* fmtAge reads the wall clock, so the capture is four days before it. */
+  const sessions = [
+    host({ target: "structured:claude:lane", activity: "live" }),
+    host({ target: "structured:codex:seat", engine: "codex" }),
+    host({ target: "structured:claude:idle" }),
+  ];
+  const view = mount(sessions, { sessionsStale: true, sessionsCapturedAt: new Date(Date.now() - 96 * 3_600_000).toISOString() });
+
+  const header = view.querySelector("[data-resources-panel] > header")!;
+  const banner = header.querySelector('[data-testid="resources-sessions-stale"]')?.textContent ?? "";
+  expect(banner).toContain("the last refresh failed");
+  expect(banner).toContain("4d");
+  /* The list is the only scrolling box; the stale text sits outside it. */
+  const list = view.querySelector('[data-resources-panel] > div[class*="overflow-y-auto"]')!;
+  expect(list.querySelector('[data-testid="resources-sessions-stale"]')).toBeNull();
+
+  const rows = [...view.querySelectorAll('[data-testid="resource-host-row"]')];
+  expect(rows).toHaveLength(3);
+  for (const row of rows) {
+    expect(row.getAttribute("data-stale")).toBe("true");
+    expect(row.querySelector('[data-testid="resource-row-stale"]')?.textContent).toBe("stale capture");
+    /* No green pulse: the capture says nothing about a turn running now. */
+    expect(row.querySelector(".bg-success")).toBeNull();
+  }
+});
+
+test("a current table carries no stale mark (#2110)", () => {
+  const view = mount([host({ target: "structured:claude:lane", activity: "live" })]);
+
+  expect(view.querySelector('[data-testid="resources-sessions-stale"]')).toBeNull();
+  expect(view.querySelector('[data-testid="resource-row-stale"]')).toBeNull();
+  expect(view.querySelector('[data-testid="resource-host-row"]')!.hasAttribute("data-stale")).toBe(false);
+  expect(view.querySelector(".bg-success")).not.toBeNull();
+});
+
+test("an empty table after a failed collection never reads as no agents running (#2110)", () => {
+  const view = mount([], { sessionsStale: true, sessionsCapturedAt: null });
+
+  expect(view.textContent).toContain("the session list could not be collected");
+  expect(view.textContent).not.toContain("no agent sessions running");
+});
+
+test("Delegatus's own processes are listed with their memory and no kill control (#1817)", () => {
+  const view = mount([host({ target: "structured:claude:lane" })], { viewer: VIEWER });
+
+  const section = view.querySelector('[data-testid="resources-viewer-section"]')!;
+  expect(section.textContent).toContain("Delegatus itself");
+  expect(section.textContent).toContain("4.0 GiB");
+  expect(section.textContent).toContain("nothing here can be killed");
+  const rows = [...section.querySelectorAll('[data-testid="resources-viewer-process"]')].map((row) => row.textContent);
+  expect(rows).toEqual([
+    "web server1.3 GiB",
+    "runtime host700 MiB",
+    "worker · accountMigrationController.worker1000 MiB + 512 MiB swap",
+  ]);
+  expect(section.querySelectorAll("button")).toHaveLength(0);
+  /* The bulk kills count agent rows only. */
+  expect(buttonLabelled(view, "Kill all agents")?.textContent).toContain("(1)");
+});
+
+test("the rail keeps the table's stamp and the Viewer section between polls", () => {
+  const first = stickySnap(null, { system: null, sessions: [], sessionsStale: true, sessionsCapturedAt: null, viewer: VIEWER }, NOW);
+  expect(first.data).toMatchObject({ sessionsStale: true, sessionsCapturedAt: null, viewer: VIEWER });
+});
+
+test("the System panel names the low volume, the largest consumers first, and the waiting checkouts", () => {
+  const GiB = 1024 ** 3;
+  const element = document.createElement("div");
+  document.body.append(element);
+  const root: Root = createRoot(element);
+  mounted.push(() => {
+    flushSync(() => { root.unmount(); });
+    element.remove();
+  });
+  const pressure = {
+    at: "2026-10-06T10:05:00.000Z", episode: "2026-10-06T10:00:00.000Z", warningBytes: 10 * GiB, criticalBytes: 2 * GiB,
+    volumes: [
+      { roles: ["state", "worktrees"], freeBytes: 1.5 * GiB, level: "critical" as const },
+      { roles: ["temp"], freeBytes: 40 * GiB, level: "ok" as const },
+    ],
+    consumers: [
+      { kind: "state" as const, bytes: 2 * GiB, measuredAt: "2026-10-06T10:04:00.000Z" },
+      { kind: "worktrees" as const, bytes: 90 * GiB, measuredAt: "2026-10-06T10:04:00.000Z" },
+    ],
+  };
+  flushSync(() => { root.render(<DiskPressureNotice pressure={pressure} />); });
+  const notice = element.querySelector("[data-disk-pressure]")!;
+  expect(notice.getAttribute("role")).toBe("status");
+  expect(notice.textContent).toContain("Disk space low");
+  expect(notice.textContent).toContain("State / Worktrees: 1.5 GiB free");
+  expect(notice.textContent).not.toContain("Temp:");
+  expect(notice.textContent).toContain("Most space: Worktrees 90 GiB, State 2.0 GiB");
+  expect(notice.textContent).not.toContain("lower bound");
+  expect(notice.textContent).toContain("New checkouts wait for space");
+  flushSync(() => { root.render(<DiskPressureNotice pressure={{ ...pressure, volumes: [{ roles: ["temp"], freeBytes: 0.5 * GiB, level: "critical" }] }} />); });
+  expect(element.textContent).toContain("Temp: 512 MiB free");
+  expect(element.textContent).not.toContain("New checkouts wait");
+  flushSync(() => { root.render(<DiskPressureNotice pressure={{ ...pressure, volumes: [{ roles: ["temp"], freeBytes: 0.5 * GiB, level: "critical", provisioning: true }] }} />); });
+  expect(element.textContent).toContain("New checkouts wait for space");
+  /* Back above the warning threshold, still inside the episode: nothing shown. */
+  flushSync(() => { root.render(<DiskPressureNotice pressure={{ ...pressure, volumes: [{ ...pressure.volumes[0]!, freeBytes: 11 * GiB, level: "ok" as const }] }} />); });
+  expect(element.querySelector("[data-disk-pressure]")).toBeNull();
+});
+
+/* The sidebar draws the same warning on the system block's grid (docs/design/sidebar-redesign.md):
+   a line per low volume, one line of what takes the space, and a short line while new checkouts wait.
+   Behind "All windows" only the lines fit, and their tooltips say the rest. */
+for (const density of ["line", "detail"] as const) {
+  test(`the ${density} System block draws low disk space as grid lines, coloured by level`, () => {
+    const GiB = 1024 ** 3;
+    const element = document.createElement("div");
+    document.body.append(element);
+    const root: Root = createRoot(element);
+    mounted.push(() => {
+      flushSync(() => { root.unmount(); });
+      element.remove();
+    });
+    const errors: unknown[][] = [];
+    const consoleError = console.error;
+    console.error = (...args: unknown[]) => { errors.push(args); };
+    mounted.push(() => { console.error = consoleError; });
+    const pressure = {
+      at: "2026-10-06T10:05:00.000Z", episode: "2026-10-06T10:00:00.000Z", warningBytes: 10 * GiB, criticalBytes: 2 * GiB,
+      /* Two low volumes with the same roles, as two host temp views are: each keeps its own line. */
+      volumes: [
+        { roles: ["state", "worktrees"], freeBytes: 1.5 * GiB, totalBytes: 100 * GiB, level: "critical" as const },
+        { roles: ["temp"], freeBytes: 8 * GiB, totalBytes: 64 * GiB, level: "warning" as const },
+        { roles: ["temp"], freeBytes: 6 * GiB, level: "warning" as const },
+        { roles: ["repository"], freeBytes: 40 * GiB, level: "ok" as const },
+      ],
+      consumers: [
+        { kind: "state" as const, bytes: 2 * GiB, measuredAt: "2026-10-06T10:04:00.000Z" },
+        { kind: "worktrees" as const, bytes: 90 * GiB, measuredAt: "2026-10-06T10:04:00.000Z" },
+      ],
+    };
+    flushSync(() => { root.render(<DiskPressureNotice pressure={pressure} density={density} />); });
+    const notice = element.querySelector("[data-disk-pressure]")!;
+    expect(notice.getAttribute("role")).toBe("status");
+    expect(notice.getAttribute("aria-label")).toBe("Disk space low · State / Worktrees: 1.5 GiB free · Temp: 8.0 GiB free · Temp: 6.0 GiB free · Most space: Worktrees 90 GiB, State 2.0 GiB · New checkouts wait for space and retry automatically.");
+    const lines = [...notice.querySelectorAll<HTMLElement>("[data-disk-level]")];
+    expect(lines.map((line) => line.dataset.diskLevel)).toEqual(["critical", "warning", "warning"]);
+    expect(lines.map((line) => line.querySelector("[data-meter-label]")!.textContent)).toEqual(["Disk", "Disk", "Disk"]);
+    expect(lines.map((line) => line.querySelector("[data-meter-value]")!.textContent)).toEqual(["1.5 GiB free", "8.0 GiB free", "6.0 GiB free"]);
+    const rest = density === "line" ? "" : " · Most space: Worktrees 90 GiB, State 2.0 GiB · New checkouts wait for space and retry automatically.";
+    expect(lines.map((line) => line.title)).toEqual(["Disk space low · State / Worktrees: 1.5 GiB free", "Disk space low · Temp: 8.0 GiB free", "Disk space low · Temp: 6.0 GiB free"].map((title) => title + rest));
+    /* The bar is the free share of a volume whose size is known; a critical volume is red and a warning amber, the reading and the bar alike. */
+    expect(lines.map((line) => line.querySelector("[data-meter-bar]")?.getAttribute("data-meter-bar") ?? null)).toEqual(["2", "13", null]);
+    expect(lines.map((line) => line.querySelector("[data-meter-value] span")!.className)).toEqual(["text-danger", "text-warning", "text-warning"]);
+    expect(lines.slice(0, 2).map((line) => (line.querySelector("[data-meter-bar] span") as HTMLElement).style.backgroundColor)).toEqual(["var(--color-danger)", "var(--color-warning)"]);
+    const notes = [...notice.querySelectorAll<HTMLElement>("[data-meter-note]")];
+    expect(notes.map((note) => note.textContent)).toEqual(density === "line" ? ["Most space: Worktrees 90 GiB, State 2.0 GiB", "New checkouts wait for space"] : []);
+    expect(notes.map((note) => note.title)).toEqual(density === "line" ? ["Delegatus files, at least: Worktrees 90 GiB, State 2.0 GiB", "New checkouts wait for space and retry automatically."] : []);
+    /* Two volumes with the same roles are two keyed lines. */
+    expect(errors.filter((args) => String(args[0]).includes("same key"))).toEqual([]);
+    /* A warning admits new checkouts, so nothing waits; unmeasured consumers say so in the same line. */
+    flushSync(() => { root.render(<DiskPressureNotice pressure={{ ...pressure, volumes: [pressure.volumes[1]!], consumers: [] }} density={density} />); });
+    expect([...element.querySelectorAll("[data-meter-note]")].map((note) => note.textContent)).toEqual(density === "line" ? ["Measuring Delegatus disk use…"] : []);
+    expect(element.querySelector<HTMLElement>("[data-disk-level]")!.title).toBe("Disk space low · Temp: 8.0 GiB free" + (density === "line" ? "" : " · Measuring Delegatus disk use…"));
+    flushSync(() => { root.render(<DiskPressureNotice pressure={{ ...pressure, volumes: [pressure.volumes[3]!] }} density={density} />); });
+    expect(element.querySelector("[data-disk-pressure]")).toBeNull();
+  });
+}
+
+/* The desktop sidebar's drawings (docs/design/sidebar-redesign.md): the amber dot of an aged reading says why,
+   on the one-line block and behind "All windows", as the phone's full block does. */
+for (const density of ["line", "detail"] as const) {
+  test(`a ${density} footer names why its memory reading is stale`, async () => {
+    const realTimeout = globalThis.setTimeout;
+    const realFetch = globalThis.fetch;
+    /* The footer's first probe waits 1.5 s and the next 30 s; the test keeps the order and drops the wait. */
+    globalThis.setTimeout = ((handler: () => void, delay?: number) => realTimeout(handler, Math.min(delay ?? 0, 10))) as typeof setTimeout;
+    let polls = 0;
+    globalThis.fetch = (async () => {
+      polls += 1;
+      if (polls > 1) return new Response("{}", { status: 503 });
+      return Response.json({
+        system: { ramTotal: 32 * 1024 ** 3, ramAvailable: 9 * 1024 ** 3, swapTotal: 8 * 1024 ** 3, swapUsed: 1024 ** 3, capturedAt: new Date().toISOString() },
+        sessions: [],
+      });
+    }) as unknown as typeof fetch;
+    const element = document.createElement("div");
+    document.body.append(element);
+    const root: Root = createRoot(element);
+    try {
+      flushSync(() => { root.render(<ResourcesFooter density={density} />); });
+      for (let waited = 0; waited < 100 && !element.querySelector('[data-testid="resources-stale-dot"]'); waited += 1) await new Promise((resolve) => realTimeout(resolve, 20));
+
+      const dot = element.querySelector<HTMLElement>('[data-testid="resources-stale-dot"]')!;
+      expect(dot.title).toContain("resource data is stale");
+      expect(element.querySelector("button")!.title).toContain("resource data is stale");
+      /* What is left, in words: the bar beside it draws the same share. */
+      expect(element.querySelector("button")!.title).toContain("RAM 9.0 GiB free");
+      expect(element.querySelector("button")!.title).toContain("Swap 7.0 GiB free");
+      expect([...element.querySelectorAll("[data-meter-bar]")].map((bar) => bar.getAttribute("data-meter-bar"))).toEqual(["28", "88"]);
+      expect(element.textContent).toContain("9.0 GiB free");
+      /* How old the reading is stands on the screen only behind "All windows". */
+      expect(element.querySelector("[data-meter-note]")?.textContent ?? "").toContain(density === "detail" ? "captured" : "");
+      expect(Boolean(element.querySelector("[data-meter-note]"))).toBe(density === "detail");
+    } finally {
+      flushSync(() => { root.unmount(); });
+      element.remove();
+      globalThis.setTimeout = realTimeout;
+      globalThis.fetch = realFetch;
+    }
+  });
+}

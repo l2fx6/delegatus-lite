@@ -1,0 +1,2832 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { seatTickCheckErrorAlarm, seatTickDeliveryAlarm } from "./seatTickWatchdog";
+import { SeatTickWork, outsideSeatTickWork, seatTickMutation, seatTickWorkRemainingMs, seatTickWorkDetail, seatTickSkippedSources, assertSeatTickWork, guardedSeatTickPort, seatTickYield as yieldToRuntime } from "./seatTickWork";
+import { waitForStateLock } from "@/lib/state/lockWait";
+import { StateSnapshotChangedError } from "@/lib/state/sqliteStateStore";
+import type { DeadlineScheduler } from "@/lib/deadline";
+import type { SeatTickInstructionLine } from "./seatTickInstructions";
+import { withViewerOperation } from "@/lib/viewerLoopMonitor";
+import { seatMessageKeys } from "@/lib/orchestrator/seatDeliveryKeys";
+import { pendingAutonomyReports, autonomyActive } from "./autonomy";
+import { turboShownRevision } from "./turbo";
+import { expireSeatAutonomy, expireSeatSchedule } from "./seatTickSettings";
+import { releaseControllerForSources } from "@/lib/release/production";
+import type { ReleaseController } from "@/lib/release/run";
+import { runSeatAutoRotation, type SeatAutoRotationPorts } from "./seatAutoRotation";
+import { DeliveryAdmissionRefusedError, type DeliveryAdmissionGuard } from "@/lib/deliveryAdmission";
+import type { SeatCommandResult } from "@/lib/orchestrator/seatCommand";
+import { seatHostRecoveryKey, seatHostRecoveryCard, type SeatHostRecovery, type SeatHostRecoveryPorts } from "./seatHostRecovery";
+import { recoverSeatAuthentication, type SeatAuthRecoveryPorts } from "./seatAuthRecovery";
+import { openSeatAuthIncident } from "./seatAuthIncident";
+import { productionCurationController, type CurationController } from "@/lib/memory/curation/run";
+import { machinePass } from "@/lib/memory/curation/store";
+import { productionBoardMaintenanceController, type BoardMaintenanceController } from "@/lib/boardMaintenance/run";
+import crypto from "node:crypto";
+import path from "node:path";
+
+import { SeatTickAccounting } from "./seatTickAccounting";
+
+import { statePath } from "@/lib/configDir";
+import { operatorLocale, operatorTimeZone } from "@/lib/operator/settings";
+import { activeDrain } from "@/lib/selfUpdate/drain";
+import { activeRestartGate } from "@/lib/selfUpdate/restartGate";
+import { deliverConversationMessage, type DeliveryOutcome } from "@/lib/delivery";
+import { canonicalOrchestratorProject, type StillbornSeatRollback } from "@/lib/orchestrator/seats";
+import { recordSeatProjectSuccessions } from "@/lib/orchestrator/seatProjectIdentity";
+import { RUNTIME_IDEMPOTENCY_KEY_LIMIT, runtimeIdempotencyKeyAdmissible } from "@/lib/runtime/contracts";
+import { delegatusMessageOrigin } from "@/lib/runtime/agentMessageAuthor";
+import { createTask, patchTask } from "@/lib/tasks/commands";
+import { loadTasksForList, mutateTasksFile } from "@/lib/tasks/store";
+import type { BoardTask } from "@/lib/tasks/types";
+
+import {
+  MONITOR_REF_PREFIX,
+  monitorClientRequestId,
+  monitorRefIn,
+  taskMonitorRef,
+  orchestratorAlertCardText,
+  seatTickRetryGuardCardText,
+  seatTickSettingsCardText,
+  seatTickSourceGapCardText,
+  seatTickSourceGapRef,
+} from "./cards";
+import type { ProposalIssue } from "./githubEvidence";
+import { forgeCacheView } from "@/lib/forge/cache";
+import { githubRepositoryOfRemote } from "@/lib/forge/workLinks";
+import { recordedProjectRemote } from "@/lib/projects/aliases";
+import { appendSeatTickRecord, readSeatTickRecords, SEAT_TICK_RUN_HISTORY } from "./journalStore";
+import { redactBounded, redactMonitorText } from "./redact";
+import { seatMcpHealth, type SeatMcpHealth } from "./seatMcpHealth";
+import { withChildFinalMessages } from "./childFinalMessage";
+import { seatTickNoteRevision, seatTickProposalMessage, seatTickWakePayload } from "./report";
+import { SEAT_TICK_WAKE_INTERVAL_MS, seatTickCatchUpItemCursor, seatTickDecision, seatTickPolicy, seatTickWakeCommit, seatTickWakeCommitPlan, seatTurnProgressing } from "./seatTick";
+import { seatTickFenceBoundMs, seatTickFenceLapsesAt, seatTickFenceRetirableOnAge, seatTickFenceSentence, seatTickReportedFence, seatTickWakeFence } from "./seatTickFence";
+import { effectiveSeatTickSettings, readSeatTickSettingsFile, readTurboSettings, seatTickSettingsAfterLapse, writeSeatTickSettings } from "./seatTickSettings";
+import { readSeatTickState, readSeatTickStateFile, seatTickStateForEpoch, writeSeatTickState } from "./seatTickState";
+import {
+  defaultSeatTickSources,
+  gatherSeatTickInput,
+  gatherSeatTickDeployInput,
+  seatTickDeployPending,
+  refreshSeatTickEvidence,
+  seatInput,
+  seatTickProjects,
+  SeatTickEvidenceRefreshCanceledError,
+  type SeatTickSources,
+  type SeatTickWakeEvidence,
+  type SeatTickWakeState,
+} from "./seatTickSources";
+import {
+  seatTickActiveRefusalRun,
+  seatTickNextRefusalRun,
+  seatTickPermanentRefusal,
+  seatTickRefusalCardDetail,
+  seatTickRefusalCircuitOpen,
+  seatTickRefusalCircuitSentence,
+  seatTickRefusalReleaseDetail,
+  type SeatTickRefusalBasis,
+} from "./seatTickRefusal";
+import { SEAT_TICK_RETIRED_WAKE_LIMIT, type SeatTickRefusalRun } from "./types";
+import type {
+  SeatTickCard,
+  SeatTickCheckInput,
+  SeatTickOutstandingWake,
+  SeatTickPolicy,
+  SeatTickProjectState,
+  SeatTickRetiredWake,
+  SeatTickRetirementReason,
+  SeatTickRunRecord,
+  SeatTickVerdict,
+  SeatTickVerdictKind,
+} from "./types";
+
+/**
+ * The seat tick controller (issue #1245).
+ *
+ * One in-process clock, started by the release that owns traffic beside the
+ * flow pipeline controller, the Telegram scheduler and the host retirement
+ * sweep. There is no scheduler service, no cron entry, no timer unit, no
+ * external process and no cross-process lock. "Exactly one active ticker per
+ * seat" rests on two refusals instead, because one process is not one process
+ * for ever — a deploy promotes a successor beside the incumbent:
+ *
+ * - A second start inside THIS process is refused out loud rather than
+ *   silently ignored.
+ * - Every sweep re-asks whether this release still owns traffic, and a release
+ *   that has been replaced refuses the sweep, says so in the journal and stops
+ *   its own clock. Authority is durable and re-readable, so it answers across
+ *   processes what a process-local flag cannot answer at all.
+ *
+ * What the thing this replaces got wrong, and what this does instead:
+ *
+ * - It lived in a session, so every rotation dropped it and the successor could
+ *   not tell. Here the clock is the Viewer's and the state is on disk, so a
+ *   rotation is a new epoch on a row that already exists.
+ * - It could act under a seat that had been revoked minutes earlier. Here the
+ *   seat epoch is re-read immediately before the send, and a seat that moved in
+ *   between is refused — the wake is journaled as refused, and nothing about it
+ *   is recorded as a wake the successor received. A send the layer accepted but
+ *   kept (held behind a migration, queued with a runtime host) is remembered as
+ *   outstanding, because a retained payload outlives the check that made it,
+ *   and every later check asks the layer HOLDING it what became of it: still
+ *   waiting, delivered after all, or settled unsent. That one question answers
+ *   both halves of the tick's accounting — when a stamp may move, and what a
+ *   revocation has to reach — so the two cannot drift apart.
+ * - It queued its fires and then double-fired into a finished turn. Here a seat
+ *   whose turn is genuinely progressing is skipped and the tick is dropped;
+ *   nothing is ever held.
+ * - Its empty log was equally consistent with perfect operation and with total
+ *   failure. Here every check leaves a line, including a check that threw.
+ */
+
+export interface SeatTickControllerDependencies {
+  /** One budget for all phases and the one immediate evidence retry. */
+  workBudgetMs?: number;
+  workClock?: () => number;
+  workScheduler?: DeadlineScheduler;
+  workStarted?: (work: SeatTickWork) => void;
+  /** Turbo's sweep for a project whose episode needs work; the MCP tool writes from another process. */
+  turbo?: (project: string) => void;
+  seatRecovery?: SeatHostRecoveryPorts;
+  seatAuth?: SeatAuthRecoveryPorts;
+  seatAutoRotation?: SeatAutoRotationPorts;
+  maintenance?: BoardMaintenanceController | null;
+  release?: ReleaseController | null;
+  curation?: CurationController | null;
+  sources?: SeatTickSources;
+  /** Records the identity successions seated projects owe (#1874); the sweep
+      runs it before it lists the projects to check. */
+  recordSuccessions?: () => unknown[];
+  policy?: SeatTickPolicy | null;
+  readState?: typeof readSeatTickState;
+  writeState?: typeof writeSeatTickState;
+  /** Persists a tick setting that reached its expiry (#1275). The reading is
+      already correct without it — the expiry is applied wherever the record is
+      read — so this only makes the record on disk say what the tick is
+      already doing. */
+  writeSettings?: typeof writeSeatTickSettings;
+  appendRecord?: typeof appendSeatTickRecord;
+  /** The same project's journal, paired with an overridden appendRecord. */
+  readRecords?: (project: string, limit: number) => SeatTickRunRecord[];
+  deliver?: typeof deliverConversationMessage;
+  /** Whether the board now carries the card. See {@link ensureSeatTickCard}. */
+  ensureCard?: (project: string, card: SeatTickCard, at: string) => boolean;
+  proposalIssues?: (project: string, sources: SeatTickSources) => Promise<ProposalIssue[]>;
+  /** Whether this release still owns viewer traffic, re-asked per sweep. */
+  ownsTraffic?: () => boolean | Promise<boolean>;
+  /** Reconcile this project's ACTIVE seat against the launch it was activated
+      on, before the check reads a seat (#1757). See
+      {@link reconcileProvisionalSeat}. */
+  reconcileSeat?: (project: string) => Promise<StillbornSeatRollback | null> | StillbornSeatRollback | null;
+  /** Override the stdio MCP heartbeat read in a focused controller test. */
+  mcpHealth?: (conversationId: string, designatedAt: string | null, now: number) => SeatMcpHealth;
+}
+
+/**
+ * The ref of the ONE card a project carries for its unresolved wakes.
+ *
+ * #1594 made this ref per attempt, because a board card is re-found by its ref
+ * alone and one project-wide slot let the first attempt carded shadow every
+ * later one — a retired attempt's card saying the project's wakes flowed,
+ * standing in front of the outstanding attempt that was holding all of them.
+ * The price was one card per attempt: a seat the delivery layer refused for a
+ * fortnight minted a card every two hours, 35 of them on one board.
+ *
+ * The shadowing is answered here instead by what the card says. The controller
+ * decides once per check which attempt the card describes — the refusal run if
+ * one stands, else the attempt that fences the project, else the newest — and
+ * the card is kept in step with it, counting the attempts it has absorbed.
+ * Per-attempt cards left on a board by the earlier scheme carry the
+ * `-<hash>` suffix, and the standing card closes them when it is written.
+ */
+export const SEAT_TICK_WAKE_UNRESOLVED_REF = "seat-tick-wake-unresolved";
+const CARD_TEXT_LIMIT = 5_000;
+
+/**
+ * The card for the children source when it cannot be fully accounted for
+ * (#1465). The pull-request card's shape, with the consequence this source has:
+ * what cannot be named while it stands is a finished worker whose outcome is
+ * owed, or a stalled one. The detail already names the condition and what it
+ * means, so an operator reading the board knows which hand it calls for.
+ */
+function seatTickChildrenGapCardText(project: string, detail: string, ref: string, at: string): string {
+  return redactBounded(
+    [
+      "Seat tick cannot fully account for the seat's spawned children",
+      "",
+      `${detail}.`,
+      "Wakes continue on every reason that does not depend on it, and each one names the missing evidence;"
+        + " a finished worker whose outcome is owed, or a stalled one, is what cannot be named while this stands.",
+      "The tick keeps asking on every check and reports nothing further until every child is accounted for"
+        + " — this card is raised once per outage.",
+      `Project ${project}. Observed ${at.slice(0, 16).replace("T", " ")} UTC.`,
+      "",
+      `${MONITOR_REF_PREFIX} ${ref}`,
+    ].join("\n"),
+    CARD_TEXT_LIMIT,
+  );
+}
+
+/**
+ * The card for a project's prepared wakes nobody can account for (#1465).
+ *
+ * The issue this closes is a wake the layer failed to deliver going silent for
+ * ever. The attempt keeps its identity — see {@link reconcileOutstandingWake} —
+ * and this is where the wait is made visible: the operator sees which attempt,
+ * since when, what its holder last said, and whether the tick is holding the
+ * project's wakes behind it. It carries no check instant, so a check that
+ * changes nothing rewrites nothing.
+ */
+function seatTickWakeUnresolvedCardText(project: string, detail: string, ref: string, attempts: number, key: string): string {
+  return redactBounded(
+    [
+      "Seat tick wake unresolved under its original key",
+      "",
+      /* Above the detail, so the bound on the body can never cut the line the
+         next write reads its count back from. */
+      `${ATTEMPTS_LINE} ${attempts}; newest key: ${key}`,
+      `Project ${project}.`,
+      "",
+      `${detail}.`,
+      "Nothing the wake carried is acknowledged: every outcome and lane event it named stays owed until a wake that lands names it.",
+      "",
+      `${MONITOR_REF_PREFIX} ${ref}`,
+    ].join("\n"),
+    CARD_TEXT_LIMIT,
+  );
+}
+
+const ATTEMPTS_LINE = "Attempts on this card:";
+
+/** How many attempts the standing card has absorbed once it names `key`: one
+    more than it says when the key is new to it, as many as it says otherwise. */
+function absorbedAttempts(existing: BoardTask | undefined, key: string): number {
+  if (!existing) return 1;
+  const line = existing.text.split("\n").find((entry) => entry.startsWith(ATTEMPTS_LINE));
+  const match = line?.match(/^Attempts on this card: (\d+); newest key: (.*)$/);
+  if (!match) return 1;
+  const count = Number(match[1]);
+  if (!Number.isSafeInteger(count) || count < 1) return 1;
+  return match[2] === redactBounded(key, CARD_TEXT_LIMIT) ? count : count + 1;
+}
+
+function cardText(project: string, card: SeatTickCard, at: string, existing?: BoardTask): string {
+  if (card.kind === "check-errors") return redactBounded([
+    "Seat tick checks keep failing", "", card.detail,
+    "The next check retries. Inspect the latest failure and restore the failing source so wakes can resume.",
+    "", `${MONITOR_REF_PREFIX} ${card.ref}`,
+  ].join("\n"), CARD_TEXT_LIMIT);
+  if (card.kind === "auto-rotation" || card.kind === "host-recovery") return redactBounded(card.detail, CARD_TEXT_LIMIT);
+  if (card.kind === "auth-failed" || card.kind === "disk-pressure") return redactBounded(`${card.detail}\n\n${MONITOR_REF_PREFIX} ${card.ref}`, CARD_TEXT_LIMIT);
+  if (card.kind === "no-seat") return orchestratorAlertCardText(card.detail, at);
+  if (card.kind === "mcp-unavailable") return redactBounded([
+    "Orchestrator seat cannot use its Viewer MCP",
+    "",
+    `${card.detail}. A proven dead host is recovered through ordinary delivery. Wakes to a live host with broken MCP remain withheld.`,
+    `Project ${project}.`,
+    "",
+    `${MONITOR_REF_PREFIX} ${card.ref}`,
+  ].join("\n"), CARD_TEXT_LIMIT);
+  if (card.kind === "source-unreadable") {
+    return card.ref === seatTickSourceGapRef("children")
+      ? seatTickChildrenGapCardText(project, card.detail, card.ref, at)
+      : seatTickSourceGapCardText(project, card.detail, card.ref, at);
+  }
+  if (card.kind === "wake-unresolved") {
+    const key = card.attempt ?? card.instance ?? "";
+    return seatTickWakeUnresolvedCardText(project, card.detail, card.ref, absorbedAttempts(existing, key), key);
+  }
+  if (card.kind === "tick-settings") {
+    return seatTickSettingsCardText({
+      project,
+      detail: card.detail,
+      reason: card.settings?.reason ?? null,
+      until: card.settings?.until ?? null,
+      setBy: card.settings?.setBy ?? null,
+      updatedAt: card.settings?.updatedAt ?? null,
+      schedule: { enabled: card.settings?.enabled ?? true, wakeIntervalMinutes: Math.round((card.settings?.wakeIntervalMs ?? SEAT_TICK_WAKE_INTERVAL_MS) / 60_000) },
+      locale: operatorLocale() ?? "uk",
+      timeZone: operatorTimeZone() ?? undefined,
+    });
+  }
+  return seatTickRetryGuardCardText(project, card.detail, card.ref, at);
+}
+
+/** Durable fact identity alongside any agent-facing record. Rotation and
+    host-recovery keep their monitor ref here as well. */
+function cardDetails(card: SeatTickCard): string {
+  const fact = `${CARD_FACT_PREFIX} ${cardFact(card)}`;
+  if (card.kind !== "auto-rotation" && card.kind !== "host-recovery") return fact;
+  const marker = `${MONITOR_REF_PREFIX} ${card.ref}`;
+  return [fact, card.record ? redactBounded(card.record, CARD_TEXT_LIMIT) : "", marker].filter(Boolean).join("\n\n");
+}
+
+const CARD_FACT_PREFIX = "monitor-fact:";
+
+/** Stable across checks and restarts, including after the create receipt expires.
+    Recovery notices also distinguish an intermediate outcome from its terminal one. */
+function cardFact(card: SeatTickCard): string {
+  const identity = card.kind === "tick-settings" ? card.settings
+    : card.kind === "host-recovery"
+      ? [card.instance, card.record?.split("; ", 1)[0] ?? card.detail]
+      : card.attempt ?? card.instance ?? card.ref;
+  return crypto.createHash("sha256").update(JSON.stringify([card.ref, identity])).digest("hex");
+}
+
+function completedSeatTickCard(tasks: readonly BoardTask[], project: string, card: SeatTickCard, at: string, recentCreates: readonly { taskId: string; clientRequestId: string }[] = []): boolean {
+  const expected = cardFact(card);
+  return tasks.some(task => {
+    if (task.status !== "done" || canonicalOrchestratorProject(task.project) !== project || taskMonitorRef(task) !== card.ref) return false;
+    // A monitor-resolved condition can recur. A later board move replaces its
+    // timestamp or names its actor, so a seat/operator dismissal still holds.
+    if (!task.statusBy && task.details?.split("\n").includes(`monitor-resolved-at: ${task.updatedAt}`)) return false;
+    const fact = task.details?.match(/^monitor-fact: ([a-f0-9]{64})$/m)?.[1];
+    if (fact) return fact === expected;
+    // Legacy creates stored their occurrence identity in the receipt. Use it
+    // where available so an old closed card cannot mask a later occurrence.
+    const receipt = recentCreates.find(row => row.taskId === task.id);
+    if (receipt) {
+      const legacyIdentity = card.instance ?? card.attempt;
+      const requestId = monitorClientRequestId(legacyIdentity
+        ? `${card.ref}:${project}:${legacyIdentity}` : `${card.ref}:${project}`);
+      if (receipt.clientRequestId !== requestId) return false;
+      // The original settings receipt names only the project, so it cannot
+      // distinguish revisions. Its rendered card is the only surviving
+      // evidence of which settings were dismissed.
+      if (card.kind === "tick-settings" && !legacyIdentity) {
+        return task.text === cardText(project, card, at);
+      }
+      return true;
+    }
+    // Some older card kinds kept their identity in the rendered body.
+    if (card.kind === "tick-settings") return task.text === cardText(project, card, at);
+    if (card.kind === "wake-unresolved") return task.text.split("\n").some(line =>
+      line.match(/^Attempts on this card: \d+; newest key: (.*)$/)?.[1] === redactBounded(card.attempt ?? card.instance ?? "", CARD_TEXT_LIMIT));
+    if (card.kind === "source-unreadable" && card.instance) return task.text.includes(`since ${card.instance.slice(0, 16).replace("T", " ")} UTC`);
+    if (card.kind === "host-recovery" || card.kind === "auto-rotation") return task.text === cardText(project, card, at);
+    // MCP and check-error cards carried no occurrence in their legacy body.
+    // Without a receipt there is no proof that the current fact was dismissed.
+    return false;
+  });
+}
+
+/**
+ * One board card per condition, found by its `monitor-ref:` line rather than by
+ * a receipt — so the idempotency survives a restart, and an operator who edits
+ * the text above the marker keeps it.
+ *
+ * Two kinds of card meet here. A condition that HAPPENED (no seat, a wake
+ * reason the guard stopped) is written once and left for the operator to
+ * close. A STANDING state — a project's tick settings (#1275) — is instead
+ * kept in step with the state it describes: its text is rewritten when the
+ * setting changes, and the card is closed by the first check that reads the
+ * project back on its defaults, so the board never claims a quiet tick that is
+ * ticking again. The card body is stamped with when the SETTING was recorded,
+ * so a settled state rewrites nothing check after check.
+ *
+ * It answers whether the board now carries what the card asked for, because one
+ * caller has to know: the source-gap row records that the operator was told
+ * (#1298), and that may only be written when the telling happened. A create the
+ * board refused is a false, and so is a close that did not take; an open card
+ * already standing for this condition is a true, as is a replayed create — with
+ * a per-outage receipt (see {@link SeatTickCard.instance}) a replay means this
+ * very outage was carded by an earlier check.
+ */
+export function ensureSeatTickCard(project: string, card: SeatTickCard, at: string): boolean {
+  // Authentication and automatic rotation notices are separate occurrences. An older owed card can
+  // finish beside a newer incident without rewriting or closing its notice.
+  if ((card.kind === "auth-failed" || card.kind === "auto-rotation" || card.kind === "host-recovery" || card.kind === "disk-pressure") && card.instance) card = { ...card, ref: `${card.ref}-${crypto.createHash("sha256").update(card.instance).digest("hex").slice(0, 32)}` };
+  /* The board file is resolved HERE, per call, rather than taken from the
+     module-load default `mutateTasksFile` would otherwise use. That default is
+     frozen the first time `@/lib/tasks/store` is imported anywhere in the
+     process, so which file this writes to would depend on which module got
+     imported first — the same reason `root/store.ts`, `flows/store.ts` and
+     `session/titleStore.ts` each resolve their own path at call time. The tick
+     is the one writer here that runs on a timer against whatever state dir the
+     process is pointed at, so a stale path would put a real board card in
+     someone else's board. In the Viewer both readings are identical. */
+  const file = statePath("tasks.json");
+  /* Most checks decide nothing new: the condition is still clear, or its card
+     already says what it should. Such a check is answered from a read, and
+     only a real create, close or rewrite takes the write below, which rebuilds
+     and fingerprints every task under the lease (#1987). A card that changes
+     between this read and a later check is simply seen by that check. */
+  if (seatTickCardIsCurrent(project, card, at, loadTasksForList(file))) return true;
+  return mutateTasksFile<boolean>((loaded) => {
+    const absorbed = closeAttemptCards(loaded.tasks, project, card);
+    const state = { ...loaded, tasks: absorbed ?? loaded.tasks };
+    /* The per-attempt cards this write closed are a change of their own, kept
+       whatever the card itself turns out to need. */
+    const unchanged = absorbed ? { state, result: true } : { state: undefined, result: true };
+    const existing = standingSeatTickCard(state.tasks, project, card);
+    if (card.state === "resolved") {
+      if (!existing) return unchanged;
+      const resolvedAt = new Date().toISOString();
+      const closed = patchTask(state.tasks, existing.id, { status: "done",
+        details: `monitor-resolved-at: ${resolvedAt}\n\n${existing.details ?? ""}`.trim(),
+      }, resolvedAt);
+      return closed.ok
+        ? { state: { tasks: closed.tasks, recentCreates: state.recentCreates }, result: true }
+        : { state: absorbed ? state : undefined, result: false };
+    }
+    if (completedSeatTickCard(state.tasks, project, card, at, state.recentCreates)) return unchanged;
+    const text = cardText(project, card, at, existing);
+    const details = cardDetails(card);
+    if (existing) {
+      /* A card for something that HAPPENED is left exactly as it stands: its
+         body carries the instant it was observed, so rewriting it would churn
+         the board once per check for as long as the condition holds. Only a
+         card that tracks a standing state — the one kind that declares its
+         `state` — is kept in step with what it describes. */
+      if (card.state !== "open") return unchanged;
+      if (existing.text === text && existing.details === details) return unchanged;
+      const updated = patchTask(state.tasks, existing.id, { text, details });
+      return updated.ok
+        ? { state: { tasks: updated.tasks, recentCreates: state.recentCreates }, result: true }
+        /* The condition is on the board either way; only its wording is stale. */
+        : unchanged;
+    }
+    if ((card.kind === "mcp-unavailable" || card.kind === "auto-rotation" || card.kind === "host-recovery" || card.kind === "check-errors") && card.state === "open") {
+      /* Reopen the same card after a later outage or when a recovery's terminal
+         outcome follows a closed intermediate notice. Creating with its durable
+         receipt would replay the completed task without updating the notice. */
+      const completed = state.tasks.findLast((task) =>
+        canonicalOrchestratorProject(task.project) === project
+        && task.status === "done"
+        && taskMonitorRef(task) === card.ref);
+      if (completed) {
+        const reopened = patchTask(state.tasks, completed.id, { status: "inbox", text, details });
+        return reopened.ok
+          ? { state: { tasks: reopened.tasks, recentCreates: state.recentCreates }, result: true }
+          : { state: absorbed ? state : undefined, result: false };
+      }
+    }
+    const created = createTask(state.tasks, {
+      project,
+      text,
+      details,
+      placement: "unplaced",
+      // New facts have independent receipts even while a completed fact's receipt remains.
+      clientRequestId: monitorClientRequestId(`${card.ref}:${project}:${cardFact(card)}`),
+    }, state.recentCreates);
+    if (!created.ok) return { state: absorbed ? state : undefined, result: false };
+    if (created.replay) return unchanged;
+    return { state: { tasks: created.tasks, recentCreates: created.recentCreates }, result: true };
+  }, file);
+}
+
+function standingSeatTickCard(tasks: readonly BoardTask[], project: string, card: SeatTickCard): BoardTask | undefined {
+  return tasks.find((task) =>
+    canonicalOrchestratorProject(task.project) === project
+    && task.status !== "done"
+    && taskMonitorRef(task) === card.ref);
+}
+
+/** Whether the board already holds exactly what {@link ensureSeatTickCard}
+    would leave there, so the check has nothing to write. */
+function seatTickCardIsCurrent(project: string, card: SeatTickCard, at: string, tasks: readonly BoardTask[]): boolean {
+  if (card.kind === "wake-unresolved" && tasks.some((task) => isAttemptCard(task, project))) return false;
+  const existing = standingSeatTickCard(tasks, project, card);
+  if (card.state === "resolved") return !existing;
+  if (completedSeatTickCard(tasks, project, card, at)) return true;
+  if (!existing) return false;
+  if (card.state !== "open") return true;
+  const details = cardDetails(card);
+  return existing.text === cardText(project, card, at, existing) && existing.details === details;
+}
+
+/** An open card the per-attempt scheme left for this project (#1594), whose
+    ref is the standing one with the attempt's hash after it. */
+function isAttemptCard(task: BoardTask, project: string): boolean {
+  if (task.status === "done" || canonicalOrchestratorProject(task.project) !== project) return false;
+  return monitorRefIn(task.text)?.startsWith(`${SEAT_TICK_WAKE_UNRESOLVED_REF}-`) === true;
+}
+
+/** Close the per-attempt cards the standing card replaces, or null when there
+    are none. Only a `wake-unresolved` write absorbs them. */
+function closeAttemptCards(tasks: BoardTask[], project: string, card: SeatTickCard): BoardTask[] | null {
+  if (card.kind !== "wake-unresolved") return null;
+  let next: BoardTask[] | null = null;
+  for (const task of tasks) {
+    if (!isAttemptCard(task, project)) continue;
+    const closed = patchTask(next ?? tasks, task.id, { status: "done" });
+    if (closed.ok) next = closed.tasks;
+  }
+  return next;
+}
+
+/**
+ * Whether the seat actually has the message, judged at the moment of the send.
+ *
+ * A send the delivery layer accepted is not the same as a wake the seat
+ * received. `held` parks it behind an account migration, `queued` and
+ * `delivering` leave it with the runtime host and not the audience, and
+ * `pending` has not reached a host at all. Recording any of those as a wake
+ * starts the hourly clock on a message nobody read, and — worse — acknowledges
+ * the lifecycle events that produced it, which are then never offered again.
+ *
+ * `queued` is the one worth spelling out, because a structured host admits
+ * EVERY send as queued whether it is idle or mid-turn: the answer here is not
+ * "the host is busy", it is "the runtime host has this and the seat does not
+ * yet". Which is exactly why a false is not the end of the story. The wake is
+ * recorded against the operation the runtime host queued it under, and
+ * {@link reconcileOutstandingWake} asks that host what became of it — so the
+ * message the host does deliver is credited at the next check instead of being
+ * disbelieved for ever, and the message it has not delivered yet can still be
+ * taken back out of its queue.
+ */
+export function wakeReached(outcome: DeliveryOutcome): boolean {
+  if (!outcome.ok) return false;
+  switch (outcome.outcome) {
+    case "held":
+    case "queued":
+    case "delivering":
+    case "pending":
+      return false;
+    default:
+      return true;
+  }
+}
+
+function deliveryOutcomeLabel(outcome: DeliveryOutcome): string {
+  return outcome.ok ? outcome.outcome ?? "delivered" : "failed";
+}
+
+/**
+ * What the delivery layer said when it would not take the wake (#1771), or
+ * null when it took it.
+ *
+ * The layer's own words, redacted and bounded like every other reason the
+ * monitor writes down. It goes on the check's journal line, which is what the
+ * seat surface reads back as the last run's detail — so a refusal is legible
+ * where the mute tick is noticed, without asking the seat.
+ */
+function sendRefusalDetail(outcome: DeliveryOutcome): string | null {
+  if (outcome.ok) return null;
+  return `the delivery layer would not take the wake: ${redactBounded(outcome.error || "no reason was returned", REASON_LIMIT)}`;
+}
+
+function verdictDetail(verdict: SeatTickVerdict): string | null {
+  if (verdict.kind === "skipped") return "the seat's turn is progressing; the tick is dropped, never queued";
+  if (verdict.kind === "wake") {
+    /* The gap is journaled beside the reasons, not in place of them (#1298):
+       a wake that went out over an unreadable source has to be readable back
+       as exactly that, or the journal shows a healthy hour where one reason
+       was blind. */
+    return [...verdict.reasons.map((reason) => reason.detail), ...verdict.gaps.map((gap) => gap.detail)].join("; ");
+  }
+  return verdict.detail;
+}
+
+/**
+ * The wake's identity, and with it its idempotency.
+ *
+ * `clientMessageId` is the delivery layer's idempotency key, so this decides
+ * which two sends are the same message. Both halves matter:
+ *
+ * - What the wake SAYS — the seat epoch, the reasons, the state fingerprint
+ *   they were raised against — so a wake that never landed is re-raised at the
+ *   next check under the same key and replays instead of stacking a second
+ *   copy of a message the seat may still receive. A wake RELEASED as proven
+ *   never executed is the one exception, and the reverse: its key is spent in
+ *   the layers that refused it, so its replacement folds it in and is a new
+ *   message to them (see {@link releasedWakeIdentity}).
+ * - WHICH wake it is — the stamp of the last delivered one, which only a
+ *   landed send advances. Without it the hourly wake on an unchanged board
+ *   would carry the previous hour's key and be swallowed as a replay: silence
+ *   the seat could not tell from a healthy board.
+ *
+ * The project's monitor prompt is part of what the wake says, so it belongs in
+ * the first half — see {@link wakePromptIdentity} for why it is folded in as a
+ * digest and why a promptless wake keeps the key it always had.
+ */
+function wakeClientMessageId(
+  project: string,
+  seatEpoch: number,
+  verdict: SeatTickVerdict,
+  context: { fingerprint: string; lastWakeAt: string | null; monitorPrompt: string | null; operatorInstructions: string | null; instructionLines?: SeatTickInstructionLine[]; releasedWake?: SeatTickProjectState["releasedWake"] },
+): string {
+  const shape = verdict.kind === "wake"
+    ? verdict.reasons.map((reason) => reason.kind).sort().join(",")
+    : "proposal";
+  // Fold instructions into the fixed-size board digest so edits change the
+  // payload identity without lengthening a key already near the runtime bound.
+  const fingerprint = context.operatorInstructions
+    ? crypto.createHash("sha512").update(JSON.stringify([context.fingerprint, context.operatorInstructions, context.instructionLines])).digest("hex").slice(0, context.fingerprint.length)
+    : context.fingerprint;
+  return boundedWakeIdentity(`${seatMessageKeys.tick}${project}:${seatEpoch}:${context.lastWakeAt ?? "first"}:${shape}:${fingerprint}`
+    + wakePromptIdentity(context.monitorPrompt)
+    + releasedWakeIdentity(context.releasedWake ?? null), project, seatEpoch);
+}
+
+/**
+ * THE SAME IDENTITY, INSIDE THE BOUND THE DELIVERY LAYERS ENFORCE (#1771).
+ *
+ * The composition above is readable on purpose — every part of it is a fact an
+ * operator reads straight off the key — and it grew one clause at a time
+ * (#1280's prompt digest, #1672's released-wake digest) while nothing measured
+ * it. The runtime journal refuses a key over
+ * {@link RUNTIME_IDEMPOTENCY_KEY_LIMIT} characters inside its own admission,
+ * before it writes an operation, an outbox effect or a ledger entry. So a
+ * project whose name, stamp, reason list and two digests together crossed that
+ * bound had every wake refused at the journal: nothing reached the seat,
+ * nothing landed, `lastWakeAt` never moved, and the age-bound retirement then
+ * appended the released-wake digest — making the replacement key LONGER than
+ * the key it replaced. That loop cost a live seat a day of wakes.
+ *
+ * So the readable form is kept wherever it fits, byte for byte, and an
+ * outstanding wake prepared under it still replays under it. A composition
+ * that does not fit collapses into a digest of ITSELF behind the two parts an
+ * operator needs to find the row at all — the project and the seat epoch. It
+ * is derived from the whole composition, so two wakes are the same message
+ * here exactly when they were the same message before, and the project name is
+ * truncated rather than the digest when even that does not fit.
+ */
+function boundedWakeIdentity(identity: string, project: string, seatEpoch: number): string {
+  if (runtimeIdempotencyKeyAdmissible(identity)) return identity;
+  const tail = `:${seatEpoch}:digest-${crypto.createHash("sha256").update(identity).digest("hex").slice(0, 32)}`;
+  const head = `${seatMessageKeys.tick}${project}`;
+  return `${head.slice(0, Math.max(0, RUNTIME_IDEMPOTENCY_KEY_LIMIT - tail.length))}${tail}`;
+}
+
+/**
+ * The released attempt's share of the next wake's identity (#1672).
+ *
+ * A wake released as proven never executed leaves its key bound in the
+ * runtime journal to the operation the journal refused, and the delivery
+ * record re-arms that same operation for the same key. The wake raised in its
+ * place carries the same obligations and, with nothing landed, the same stamp
+ * and fingerprint — so without this it would be the same key, and the journal
+ * would answer it by replaying the refusal, check after check, delivering
+ * nothing. Folding the released key in makes the replacement a new message to
+ * both layers, and keeps it one: the marker stands until a landing moves the
+ * stamp, so an unlanded replacement still replays under its own key.
+ */
+function releasedWakeIdentity(released: SeatTickProjectState["releasedWake"]): string {
+  if (!released) return "";
+  return `:after-${crypto.createHash("sha256").update(released.clientMessageId).digest("hex").slice(0, 16)}`;
+}
+
+/**
+ * The prompt's share of the wake's identity (#1280).
+ *
+ * The prompt is text the wake carries, and the delivery layer refuses a CHANGED
+ * payload sent under a key it is already holding. So without this, a wake
+ * carrying one prompt that the layer held or queued, followed by the record
+ * being changed to another, produced the same key with different text at the
+ * very next check: the replacement was refused, over and over, until the
+ * outstanding wake settled on its own. Replacing and clearing a standing
+ * instruction is the ordinary use of the field, so that is the ordinary case.
+ *
+ * A digest, because the key is a durable identifier written into the row, the
+ * journal and the delivery layer's reservation, and a thousand characters of a
+ * project's own prose has no business in any of them. Bounded, and derived from
+ * the prompt alone, so the same prompt is the same identity at every later
+ * check — which is what keeps an unlanded wake a replay the layer recognizes.
+ *
+ * A project with no prompt contributes NOTHING here, not the digest of an empty
+ * string: the promptless key is byte for byte the key it was before the field
+ * existed, so a promptless wake already outstanding still replays under it.
+ * Nothing here decides WHEN a seat is woken; this decides which two sends the
+ * delivery layer is entitled to treat as one message.
+ */
+function wakePromptIdentity(monitorPrompt: string | null): string {
+  if (!monitorPrompt) return "";
+  return `:prompt-${crypto.createHash("sha256").update(monitorPrompt).digest("hex").slice(0, 16)}`;
+}
+
+const REVOKED_WAKE_REASON = "the seat tick revoked a wake raised for a seat that has since been replaced";
+/** The same revocation for the other retirement (#1746): the attempt was
+    retired unresolved on its age, a later wake carries everything it named, and
+    the payload is worth taking back out of the queue precisely because the seat
+    it is addressed to is still the seat — the one duplicate this issue accepts
+    is a duplicate it need not accept where the holder will still give it up. */
+const RETIRED_ON_AGE_WAKE_REASON = "the seat tick revoked a wake it retired unresolved after its age bound, whose obligations a later wake carries";
+
+/** What the holder answered about an attempt, with the evidence it showed. A
+    holder that could not answer at all is `unreadable`, with why. */
+interface WakeObservation {
+  observed: SeatTickWakeState | "unreadable";
+  evidence: SeatTickWakeEvidence | null;
+  reason: string;
+}
+
+/** Ask the holder, and never let its failure take the check down: a holder
+    that cannot answer is not evidence either way, so the attempt stays
+    outstanding and the next check asks again. */
+async function observeWake(sources: SeatTickSources, wake: SeatTickOutstandingWake): Promise<WakeObservation> {
+  try {
+    const answer = await sources.wakeState(wake);
+    return typeof answer === "string"
+      ? { observed: answer, evidence: null, reason: "" }
+      : { observed: answer.state, evidence: answer.evidence, reason: "" };
+  } catch (error) {
+    return { observed: "unreadable", evidence: null, reason: redactMonitorText(error instanceof Error ? error.message : "unknown error") };
+  }
+}
+
+/** Bounded prose for a reason the delivery layer wrote. */
+const REASON_LIMIT = 200;
+
+/**
+ * The evidence behind a holder's answer, in one clause an operator can check:
+ * the operation the record holds under the key, what the record says of it,
+ * and what the runtime journal answered. Null when the answer showed none.
+ */
+function evidenceSummary(evidence: SeatTickWakeEvidence | null): string | null {
+  if (!evidence) return null;
+  const parts: string[] = [];
+  if (evidence.record) {
+    const record = evidence.record;
+    const ending = record.state === "delivered" ? "delivered"
+      : record.state === "in-flight" ? "in flight"
+        : record.resend === "safe" ? "failed, proven lost" : "failed, unverified";
+    parts.push(`delivery record: ${ending}${record.reason ? ` — ${redactBounded(record.reason, REASON_LIMIT)}` : ""}`);
+  } else {
+    parts.push("delivery record: nothing under the key");
+  }
+  parts.push(evidence.operationId ? `operation ${evidence.operationId}` : "no operation named");
+  const journal = evidence.journal;
+  parts.push(journal === "no-record" ? "runtime journal holds no record of it"
+    : journal === "unreachable" ? "runtime journal unreachable"
+      : journal === "unasked" ? "runtime journal not asked"
+        : `runtime journal: ${journal.status}${journal.reason ? ` — ${redactBounded(journal.reason, REASON_LIMIT)}` : ""}`);
+  if (evidence.recorded === "lost") parts.push("the delivery record was settled lost on the journal's own verdict");
+  if (evidence.confirmation === "destination-transcript") parts.push("the destination transcript contains the frozen wake");
+  if (evidence.confirmation === "claude-ledger") parts.push("the Claude delivery ledger confirms the original operation's arrival");
+  if (evidence.recorded === "delivered") parts.push(evidence.confirmation === "claude-ledger"
+    ? "the delivery record was settled delivered on that confirmation"
+    : "the delivery record was settled delivered on the journal's own verdict");
+  if (evidence.recorded === "refused") parts.push("the delivery record could not take the journal's verdict and keeps its own answer; the release rests on the journal alone");
+  return parts.join("; ");
+}
+
+/** The holder's last word for a card or a journal line. */
+function holderAnswer(observation: WakeObservation): string {
+  if (observation.observed === "unreadable") return `could not be read${observation.reason ? ` (${observation.reason})` : ""}`;
+  const summary = evidenceSummary(observation.evidence);
+  return `answered "${observation.observed}"${summary ? ` (${summary})` : ""}`;
+}
+
+/** A settlement's own detail, with the evidence it rests on beside it. */
+function withEvidence(detail: string, observation: WakeObservation): string {
+  const summary = evidenceSummary(observation.evidence);
+  return summary ? `${detail}; ${summary}` : detail;
+}
+
+/**
+ * What ends a kept attempt, one exit per line. An attempt fenced for days is
+ * a fence an operator has to be able to reason about, so every exit the tick
+ * will take on its own is named — and, when the journal holds no record of
+ * the operation, it says plainly that an operator discard cannot reach it
+ * either. Read by the card that carries the attempt and by the diagnostic
+ * surface, so the two never disagree about what would end it.
+ */
+export function seatTickAttemptExits(evidence: SeatTickWakeEvidence | null, lapsesAt?: string | null): string[] {
+  const exits = [
+    "the delivery record or the runtime journal reporting the operation delivered, which credits the plan the wake was raised on",
+    "the journal reporting it rejected or failed before actuation, or the record proving it lost, which releases the key and lets the next check raise the wake again",
+    "the seat being superseded by a different conversation at a higher epoch, which retires the attempt and lets the successor's own wake go out",
+    /* #1746 replaced the line that stood here — "age alone ends nothing" — and
+       the replacement has to say what the age does end. Not the obligation: an
+       attempt retired on age keeps its key and its payload, is never re-sent
+       and credits nothing whatever becomes of it. What ends is the fence. */
+    `its age bound${lapsesAt ? ` at ${lapsesAt.slice(0, 16).replace("T", " ")} UTC` : " — two of this project's wake intervals, and never less than an hour, from when it was prepared"}, which retires it unresolved: it is never re-sent and credits nothing, and the obligations it named are re-derived by the next check, which may wake the seat`,
+  ];
+  if (evidence?.journal === "no-record" && evidence.operationId) {
+    exits.push(`the runtime journal holds no record under operation ${evidence.operationId}, so an operator discard of that operation cannot reach it; supersession and the age bound are the exits left that need no new evidence`);
+  }
+  return exits;
+}
+
+function keptAttemptExits(evidence: SeatTickWakeEvidence | null, lapsesAt: string | null): string {
+  return ` What ends it: ${seatTickAttemptExits(evidence, lapsesAt).join("; ")}.`;
+}
+
+/**
+ * Positive proof that the seat an attempt was addressed to has been replaced
+ * (#1594), or null.
+ *
+ * This is deliberately stricter than the `replaced` test that decides whether
+ * to REVOKE an attempt, because it licenses something else: releasing the fence
+ * that keeps a second wake out of flight. Revocation is safe on weak evidence —
+ * taking a payload back from a seat that turns out to still be there costs one
+ * wake. Releasing the fence on weak evidence puts two wakes in flight to one
+ * seat, which is the failure the fence exists for. So it takes all three:
+ *
+ * - a seat that is actually there, because a seat file that reads empty or
+ *   could not be read is an absence of evidence, not a successor;
+ * - a strictly higher epoch, which is the project's own monotonic proof that
+ *   the seat moved on rather than a row that disagrees about which seat it is;
+ * - a different conversation, because a re-designation of the SAME conversation
+ *   at a higher epoch is one seat: a payload still in the queue for it would
+ *   reach the live seat, and a second wake beside it is exactly a duplicate.
+ */
+function supersededSeat(
+  seat: { conversationId: string | null; seatEpoch: number } | null,
+  wake: SeatTickOutstandingWake,
+): SeatTickRetiredWake["supersededBy"] | null {
+  if (!seat?.conversationId) return null;
+  if (seat.seatEpoch <= wake.seatEpoch || seat.conversationId === wake.conversationId) return null;
+  return { conversationId: seat.conversationId, seatEpoch: seat.seatEpoch };
+}
+
+/** What retirement this check owes the attempt, or null to keep it where it
+    is. The two reasons and what each rests on are in
+    {@link SeatTickRetirementReason}. */
+type Retirement = { reason: SeatTickRetirementReason; supersededBy: SeatTickRetiredWake["supersededBy"] };
+
+/**
+ * Whether this check moves the attempt out of the fence, and on what evidence
+ * (#1594, #1746).
+ *
+ * The supersession half is #1594's and unchanged: positive proof that the
+ * conversation the payload was addressed to no longer holds the seat.
+ *
+ * The age half is #1746's, and it is three conditions rather than one, because
+ * each of them is the fence doing a job worth keeping:
+ *
+ * - The holder has proved nothing either way. `retained` is deliberately not
+ *   here: a holder that affirms it still HAS the payload is going to deliver
+ *   it, and retiring that would turn a wake still on its way into a guaranteed
+ *   duplicate. What the bound ends is an attempt no evidence can settle — the
+ *   #1672 shape, where the record is `unverified` for ever and the runtime
+ *   journal has been compacted past the operation.
+ * - No transport call is out. A send whose call has not returned may still be
+ *   reserving or actuating, and retiring it would let a second wake go to ONE
+ *   seat while the first is mid-flight. That is the rule the fence is actually
+ *   for, and it is the rule that stays.
+ * - The attempt has been fenced for its whole bound, measured from an instant
+ *   the row records. An attempt with no such instant is stamped by this same
+ *   check, one bound before it can be retired on age.
+ */
+function retirementFor(context: {
+  seat: { conversationId: string | null; seatEpoch: number } | null;
+  wake: SeatTickOutstandingWake;
+  observed: SeatTickWakeState | "unreadable";
+  now: number;
+  wakeIntervalMs: number;
+}): Retirement | null {
+  const superseded = supersededSeat(context.seat, context.wake);
+  if (superseded) return { reason: "seat-superseded", supersededBy: superseded };
+  if (!seatTickFenceRetirableOnAge(context.wake, context.observed, context.now, context.wakeIntervalMs)) return null;
+  return { reason: "unresolved-age", supersededBy: null };
+}
+
+/**
+ * What a check has to say about a retired attempt, and whether it ended.
+ *
+ * The verdicts are the outstanding reconcile's own, read the same way off the
+ * journal — with one thing removed. A retired attempt never commits: it was
+ * addressed to a seat this project has replaced, so even `landed` acknowledges
+ * nothing, moves no stamp and harvests no child. Everything it named is still
+ * owed, and the successor's own wake is what carries it.
+ */
+interface RetiredSettlement {
+  verdict: SeatTickVerdictKind;
+  outcome: string;
+  detail: string;
+}
+
+/** What took this attempt out of the fence, in one clause an operator reads.
+    Both retirements are the same row under the same rule — never re-sent,
+    crediting nothing — and differ only in the evidence that moved them. */
+function retiredAs(entry: SeatTickRetiredWake): string {
+  return entry.supersededBy ? "retired to a superseded seat" : "retired unresolved on its age bound";
+}
+
+/** An attempt a reconcile found still unresolved past its interval, or ended
+    unverified. `fencing` is the attempt that holds this project's wakes back. */
+interface UnresolvedAttempt {
+  key: string;
+  preparedAt: string;
+  detail: string;
+  fencing: boolean;
+}
+
+/**
+ * Ask, every check, what became of the attempts a superseded seat left behind
+ * (#1594).
+ *
+ * This is the whole of what retirement keeps: the holder is still asked, a
+ * holder that still HAS the payload is still asked to give it back, and a wait
+ * that has outlived the interval is still on the board. What it deliberately
+ * does not do is re-dispatch. The payload was prepared for a conversation that
+ * no longer holds the project, and there is no answer — not `absent`, not a
+ * refusal, not age — that makes sending it again the right thing: the only
+ * caller that could admit it reads {@link SeatTickProjectState.outstandingWake},
+ * which a retired attempt is no longer in.
+ */
+async function reconcileRetiredWakes(context: {
+  project: string;
+  state: SeatTickProjectState;
+  sources: SeatTickSources;
+  appendRecord: typeof appendSeatTickRecord;
+  writeState: typeof writeSeatTickState;
+  /** Where an attempt still unresolved past its interval is reported, for the
+      project's one standing card. */
+  unresolved: UnresolvedAttempt[];
+  at: string;
+  now: number;
+  wakeIntervalMs: number;
+}): Promise<SeatTickProjectState> {
+  let state = context.state;
+  const entries = [...state.retiredWakes];
+  if (!entries.length) return state;
+  for (const entry of entries) {
+    const wake = entry.wake;
+    const observation = await observeWake(context.sources, wake);
+    const observed = observation.observed;
+    let settlement: RetiredSettlement | null = null;
+    /* The divergence named at the outstanding path's own `landed` branch: there
+       a landing commits even when the seat has been replaced, here it credits
+       nothing. This is the safe half of the disagreement and the reason it is
+       tolerable while #1604 is open — an obligation kept owed costs the
+       successor a repeat, an obligation discharged on a seat that never held it
+       costs the successor the instruction entirely. */
+    if (observed === "landed") {
+      settlement = { verdict: "landed", outcome: "landed",
+        detail: entry.supersededBy
+          ? "a wake retired to a superseded seat was delivered to it after all; nothing it carried is credited, because the seat that received it no longer holds this project, so every obligation it named is still owed and the successor's own wake carries it"
+          /* An age retirement's landing reached the seat that still holds the
+             project, and it still credits nothing: the check that retired it
+             re-derived everything it named into a wake of its own, and
+             crediting both would acknowledge the same obligations twice. */
+          : "a wake retired unresolved on its age bound was delivered after all; nothing it carried is credited, because the check that retired it re-derived every obligation it named into a later wake" };
+    } else if (observed === "dropped") {
+      settlement = { verdict: "dropped", outcome: "dropped",
+        detail: `the layer holding a wake ${retiredAs(entry)} settled it without delivering it; the obligations it named were never credited and remain owed` };
+    } else if (observed === "retained") {
+      let withdrawal: Awaited<ReturnType<SeatTickSources["withdrawWake"]>>;
+      try { withdrawal = await context.sources.withdrawWake(wake, entry.supersededBy ? REVOKED_WAKE_REASON : RETIRED_ON_AGE_WAKE_REASON); }
+      catch { withdrawal = "unknown"; }
+      if (withdrawal === "withdrawn") {
+        settlement = { verdict: "revoked", outcome: "withdrawn",
+          detail: entry.supersededBy
+            ? "a wake retired to a superseded seat was taken out of the queue holding it before it could reach that seat"
+            : "a wake retired unresolved on its age bound was taken out of the queue holding it, so the wake that replaced it is the only one this seat receives" };
+      }
+    } else if (observed === "absent" && !wake.operationId && wake.dispatch?.state !== "active") {
+      /* The holder affirms it is holding nothing under this key, and no
+         transport call is out. Where an outstanding attempt would be
+         re-dispatched on that answer, this one is released and never sent:
+         the seat it names is gone, or a later wake already carries what it
+         named. */
+      settlement = { verdict: "revoked", outcome: "unsent",
+        detail: `the layer holding a wake ${retiredAs(entry)} affirms it holds nothing under its key and no transport call is outstanding: the attempt is released unsent, and it is never re-dispatched because `
+          + (entry.supersededBy ? "the seat it was prepared for has been replaced" : "the check that retired it already re-derived every obligation it named") };
+    }
+    /* An answer that settles nothing leaves the board and no journal line —
+       which is where this path parts company with the outstanding one, and on
+       purpose. There a keep-verdict (`too-late`, `unknown`, `uncertain`) writes
+       a line every check, and it can afford to: a project has at most ONE
+       outstanding attempt, so that is one extra line per check. Here a project
+       may hold {@link SEAT_TICK_RETIRED_WAKE_LIMIT} of them, and twenty lines
+       per five-minute check would evict the journal's whole
+       `SEAT_TICK_RUN_HISTORY` of history in two checks — the audit trail
+       spent on repeating what has not changed. The standing condition is the
+       card's to carry, and the retirement line already recorded what the holder
+       last answered at the moment the attempt was retired. */
+    if (!settlement) {
+      const preparedAt = Date.parse(wake.preparedAt ?? entry.retiredAt);
+      const overdue = Number.isFinite(preparedAt) && context.now - preparedAt >= context.wakeIntervalMs;
+      if (overdue || observed === "uncertain") {
+        const detail = `A wake prepared ${(wake.preparedAt ?? entry.retiredAt).slice(0, 16).replace("T", " ")} UTC for seat epoch ${wake.seatEpoch},`
+          + `${entry.supersededBy ? ` which epoch ${entry.supersededBy.seatEpoch} has since replaced,` : " retired unresolved on its age bound,"}`
+          + ` is still unresolved under its original key; the layer holding it last ${holderAnswer(observation)}.`
+          + " The attempt is never re-sent and nothing it named is credited, and it no longer holds back this project's wakes."
+          + ` Check the delivery record under its client message id ${wake.clientMessageId}`;
+        context.unresolved.push({ key: wake.clientMessageId, preparedAt: wake.preparedAt ?? entry.retiredAt, detail, fencing: false });
+      }
+      continue;
+    }
+    if (state.accounting) {
+      const accounting = tickAccounting(state.accounting.filename, context.project);
+      if (!(await seatTickMutation("settleRetired", () => accounting.settleRetired(wake.clientMessageId)))) {
+        state = accounting.readState();
+        continue;
+      }
+      state = accounting.readState();
+    } else {
+      state = { ...state, retiredWakes: state.retiredWakes.filter((held) => held.wake.clientMessageId !== wake.clientMessageId) };
+      await seatTickMutation("writeState", () => context.writeState(context.project, state));
+    }
+    context.appendRecord({
+      schemaVersion: 1,
+      at: context.at,
+      project: context.project,
+      seatEpoch: wake.seatEpoch,
+      verdict: settlement.verdict,
+      reasons: [],
+      items: 0,
+      deferred: 0,
+      eventsThrough: state.eventsThrough ?? 0,
+      delivery: { clientMessageId: wake.clientMessageId, outcome: settlement.outcome },
+      detail: withEvidence(settlement.detail, observation),
+    });
+  }
+  return state;
+}
+
+/** What the reconcile concluded: the journal line it owes, and what the row
+    does with the wake — credit it, forget it, or keep it for the next check.
+    Null is the answer that settles nothing and is worth no line of its own. */
+interface WakeSettlement {
+  verdict: SeatTickVerdictKind;
+  outcome: string;
+  detail: string;
+  /** Only landed evidence commits; only proven non-delivery clears. Everything
+      else keeps the attempt under its original identity. */
+  row: "commit" | "clear" | "keep";
+}
+
+/** Reconcile the frozen attempt against its delivery record. Arrival commits
+ * its plan; fenced loss releases it. Everything else retains identity and
+ * receives attention after the wake interval.
+ *
+ * An absent key alone proves no ending. Rotation may release a no-handle
+ * attempt only after its admitted transport returned a refusal, and only if
+ * the dispatch token still matches in the accounting transaction. All sends,
+ * including same-key retries, claim that token before entering transport.
+ * A paused old caller therefore either blocks replacement or fails admission
+ * after replacement. Ended callers are reconciled after a finite deadline;
+ * retained destination payloads keep their fence.
+ */
+async function reconcileOutstandingWake(context: {
+  project: string;
+  state: SeatTickProjectState;
+  /** The seat as it stands NOW. A seat row with no conversation id is nobody
+      the wake could have been addressed to, so it reads as a replacement. */
+  seat: { conversationId: string | null; seatEpoch: number; path?: string | null } | null;
+  sources: SeatTickSources;
+  appendRecord: typeof appendSeatTickRecord;
+  writeState: typeof writeSeatTickState;
+  /** See {@link reconcileRetiredWakes}. */
+  unresolved: UnresolvedAttempt[];
+  /** The transport, for the same-key re-dispatch. Absent means this reconcile
+      never re-dispatches — the one that follows a send in the same check. */
+  deliver?: typeof deliverConversationMessage;
+  /** Rebuild only after a returned refusal and proven absence. */
+  refreshWake?: (state: SeatTickProjectState, wake: SeatTickOutstandingWake) => Promise<Pick<SeatTickOutstandingWake, "text" | "commit"> | null>;
+  /** Recheck authentication and MCP immediately before a same-key dispatch. */
+  mayDispatch?: () => boolean | Promise<boolean>;
+  admissionReason?: () => string | null;
+  attemptReason?: string | null;
+  retryIntervalMs: number;
+  /** When the project's tick settings were last written, which a refusal run
+      is counted against. Only the re-dispatching reconcile needs it. */
+  settingsUpdatedAt?: string | null;
+  at: string;
+  now: number;
+  wakeIntervalMs: number;
+}): Promise<SeatTickProjectState> {
+  const outstanding = context.state.outstandingWake;
+  if (!outstanding) return context.state;
+  let state = context.state;
+  const persist = async (next: SeatTickProjectState): Promise<SeatTickProjectState> => {
+    if (next.accounting) {
+      const accounting = tickAccounting(next.accounting.filename, context.project);
+      await seatTickMutation("writeState", () => accounting.writeState(next));
+      return accounting.readState();
+    }
+    await seatTickMutation("writeState", () => context.writeState(context.project, next));
+    return next;
+  };
+  /* An attempt written before the instant existed is stamped when first seen,
+     so the attention bound below is measured from a fact. */
+  if (!outstanding.preparedAt) state = await persist({ ...state, outstandingWake: { ...outstanding, preparedAt: context.at } });
+  if (!state.wakeDecidedSince && state.outstandingWake!.seatEpoch === context.seat?.seatEpoch
+    && state.outstandingWake!.conversationId === context.seat?.conversationId) {
+    state = await persist({ ...state, wakeDecidedSince: state.outstandingWake!.preparedAt ?? context.at });
+  }
+  let wake = state.outstandingWake!;
+  const preparedAt = Date.parse(wake.preparedAt!);
+  const overdue = Number.isFinite(preparedAt) && context.now - preparedAt >= context.wakeIntervalMs;
+  const replaced = !context.seat
+    || context.seat.conversationId !== wake.conversationId
+    || context.seat.seatEpoch !== wake.seatEpoch;
+
+  /* A holder that cannot answer must not take the check down with it, and it
+     is not evidence either way: the wake stays outstanding, so the next check
+     asks again rather than crediting or discarding it on a failed read. */
+  // A short arrival interval must not inherit three whole check intervals of
+  // delay. The recorded caller deadline still fences a caller allowed longer.
+  const recoveryBound = Math.min(3 * context.retryIntervalMs, context.wakeIntervalMs);
+  let fencedAbsent = false;
+  if (state.accounting && (wake.dispatch?.state === "active" || (wake.dispatch?.state === "returned" && !wake.dispatch.deadlineAt))
+    && context.now - preparedAt >= recoveryBound) {
+    const accounting = tickAccounting(state.accounting.filename, context.project);
+    await seatTickMutation("dispatch.fence", () => accounting.fenceExpiredDispatch(wake, context.at, preparedAt + recoveryBound));
+    state = accounting.readState();
+    if (state.outstandingWake?.clientMessageId !== wake.clientMessageId) return state;
+    wake = state.outstandingWake;
+  }
+  const observation = await observeWake(context.sources, wake);
+  if (state.accounting) {
+    const fresh = tickAccounting(state.accounting.filename, context.project).readState();
+    const current = fresh.outstandingWake;
+    if (!current || current.clientMessageId !== wake.clientMessageId || current.dispatch?.token !== wake.dispatch?.token
+      || current.dispatch?.state !== wake.dispatch?.state || current.operationId !== wake.operationId) return fresh;
+    state = fresh;
+    wake = current;
+  }
+  let observed = observation.observed;
+  if (observed === "absent" && !wake.operationId && wake.dispatch?.state === "returned" && state.accounting
+    && context.now - preparedAt >= recoveryBound && context.now >= Date.parse(wake.dispatch.deadlineAt ?? "")) {
+    const accounting = tickAccounting(state.accounting.filename, context.project);
+    fencedAbsent = await seatTickMutation("dispatch.absent", () => accounting.confirmFencedAbsent(wake));
+    state = accounting.readState();
+    if (state.outstandingWake?.clientMessageId !== wake.clientMessageId || state.outstandingWake.dispatch?.token !== wake.dispatch?.token) return state;
+    wake = state.outstandingWake;
+  }
+  if (fencedAbsent && wake.dispatch?.legacy) context.appendRecord({ schemaVersion: 1, at: context.at, project: context.project,
+    seatEpoch: wake.seatEpoch, verdict: "dropped", reasons: [], items: 0, deferred: 0, eventsThrough: state.eventsThrough ?? 0,
+    delivery: { clientMessageId: wake.clientMessageId, outcome: "dispatch-expired" },
+    detail: "legacy dispatch expired without destination evidence of delivery; recovery keeps the original key and frozen payload so the reservation fences both callers" });
+  if (observation.evidence?.operationId && !wake.operationId) {
+    state = await persist({ ...state, outstandingWake: { ...wake, operationId: observation.evidence.operationId } });
+    wake = state.outstandingWake!;
+  }
+  let reason = observation.reason;
+  let settlement: WakeSettlement | null = null;
+  let redispatched: string | null = null;
+  /* And why, when the re-dispatch was refused (#1771): the same-key recovery
+     answering "failed" check after check with nothing saying what refused it
+     is the silence this issue was filed for. */
+  let redispatchReason: string | null = null;
+  /* A landing is asked about before a replacement, so a wake that reaches a
+     conversation the project has since replaced still commits here — the stamp,
+     the cursor and every child it named. That is not what the retired path
+     does with the same physical event (see `reconcileRetiredWakes`), and the
+     two are reachable for one attempt depending only on whether an earlier
+     check retired it first. Both readings are defensible: this one discharges
+     the obligation because SOMEONE was told, the retired one keeps it owed
+     because the successor was not, and the retired one is the safe direction —
+     at worst the successor is told again. What decides between them is a
+     question about what "told" means across a rotation, not a question about
+     this branch, so it is not settled here: #1604. */
+  if (fencedAbsent && !wake.dispatch?.legacy) {
+    settlement = { verdict: "dropped", outcome: "dispatch-expired", row: "clear",
+      detail: `the dispatch ended without a delivery: ${wake.dispatch?.reason ?? "caller ended"}; the caller is fenced and the destination has no reservation; the current wake is re-derived once` };
+  } else if (observed === "landed") {
+    settlement = { verdict: "landed", outcome: "landed", row: "commit",
+      detail: "a wake the delivery layer had kept reached the seat; the wake stamp and the event cursor move now, on the plan the check that raised it wrote down" };
+  } else if (observed === "dropped") {
+    settlement = { verdict: "dropped", outcome: "dropped", row: "clear",
+      detail: "the layer holding the wake settled it without delivering it, so no stamp moves and the next check may raise it again" };
+  } else if (replaced) {
+    if (observed === "retained") {
+      let withdrawal: Awaited<ReturnType<SeatTickSources["withdrawWake"]>>;
+      try { withdrawal = await context.sources.withdrawWake(wake, REVOKED_WAKE_REASON); }
+      catch (error) { withdrawal = "unknown"; reason = redactMonitorText(error instanceof Error ? error.message : "unknown error"); }
+      settlement = withdrawal === "withdrawn"
+        ? { verdict: "revoked", outcome: "withdrawn", row: "clear",
+          detail: "a wake the delivery layer had accepted but not landed was taken out of its queue before it could reach the replaced seat" }
+        : withdrawal === "too-late"
+          ? { verdict: "revoked", outcome: "too-late", row: "keep",
+            detail: "the wake raised for the replaced seat could not be taken back: the layer holding it had already let it go, so the replaced seat may have received it; the attempt is kept under its original key until the holder settles it" }
+          : { verdict: "revoked", outcome: "unknown", row: "keep",
+            detail: `the wake raised for the replaced seat could not be revoked: the layer holding it did not answer${reason ? ` (${reason})` : ""}; it is asked again at the next check` };
+    } else if (observed === "uncertain") {
+      settlement = { verdict: "uncertain", outcome: "uncertain", row: "keep",
+        detail: "the layer holding the wake raised for the replaced seat ended it without proving arrival; the original key and all obligations remain outstanding, and no wake replaces it" };
+    } else if (observed === "absent" && !wake.operationId && wake.text && wake.dispatch?.state === "refused" && state.accounting) {
+      const accounting = tickAccounting(state.accounting.filename, context.project);
+      if (!(await seatTickMutation("settleAbsent", () => accounting.settleAbsent(wake)))) return accounting.readState();
+      state = accounting.readState();
+      settlement = { verdict: "revoked", outcome: "unsent", row: "clear",
+        detail: "the wake raised for the replaced seat was refused by the delivery layer before it reserved anything, and the record holds nothing under its key and the returned dispatch token was fenced atomically: the attempt is released unsent with nothing it named acknowledged, and the successor's next check raises its own wake" };
+    } else {
+      settlement = { verdict: "revoked", outcome: "unknown", row: "keep",
+        detail: `the wake raised for the replaced seat could not be revoked: no holder could account for it${reason ? ` (${reason})` : ""}; it is asked again at the next check` };
+    }
+  } else if (observed === "uncertain" && wake.dispatch?.state !== "active"
+    && (wake.dispatch?.state === "returned" || overdue)
+    && context.now >= (wake.dispatch?.deadlineAt ? Date.parse(wake.dispatch.deadlineAt) : preparedAt + recoveryBound)
+    && !!wake.operationId && observation.evidence?.operationId === wake.operationId
+    && ((typeof observation.evidence?.journal === "object" && observation.evidence.journal !== null
+      && ["uncertain", "interrupted", "failed"].includes(observation.evidence.journal.status))
+      || (observation.evidence?.journal === "no-record" && observation.evidence.record?.state === "failed"))) {
+    // The caller ended and either the journal or the matching destination
+    // reservation is terminal. A pruned receipt is distinct from a live or
+    // unreachable operation. Release the slot without crediting any work.
+    const terminalReason = typeof observation.evidence.journal === "object" && observation.evidence.journal
+      ? observation.evidence.journal.reason : observation.evidence.record?.reason;
+    settlement = { verdict: "dropped", outcome: "terminal-unverified", row: "clear",
+      detail: `the dispatch passed its arrival deadline and its operation ended without proof of arrival: ${redactBounded(terminalReason ?? wake.dispatch?.reason ?? "arrival unverified", REASON_LIMIT)}; nothing is credited and the current wake carries the uncredited obligations` };
+  } else if (observed === "uncertain") {
+    settlement = { verdict: "uncertain", outcome: "uncertain", row: "keep",
+      detail: "the layer holding the wake ended it without proving arrival; the original key and all obligations remain outstanding, and no wake replaces it" };
+  } else if (observed === "absent" && !wake.operationId && wake.text && (!wake.dispatch || wake.dispatch.state === "refused") && context.deliver) {
+    /* The same-identity recovery described above: the layer affirms it holds
+       nothing under this key and the send never received an operation, so the
+       alarm goes out again under the key it was prepared with — if,
+       at this instant, the row still carries this attempt and the seat is
+       still the one it was prepared for. A row that moved on belongs to the
+       controller that moved it; a seat that moved is the next check's to
+       release. */
+    if (context.refreshWake && state.accounting && !wake.dispatch?.legacy) {
+      const payload = await context.refreshWake(state, wake);
+      const accounting = tickAccounting(state.accounting.filename, context.project);
+      const fresh = accounting.readState();
+      const current = fresh.outstandingWake;
+      if (!current || current.clientMessageId !== wake.clientMessageId || current.conversationId !== wake.conversationId
+        || current.seatEpoch !== wake.seatEpoch || current.operationId !== wake.operationId
+        || current.dispatch?.state !== wake.dispatch?.state || current.dispatch?.token !== wake.dispatch?.token) return fresh;
+      if (!payload) {
+        if (wake.dispatch?.state === "refused") await seatTickMutation("settleAbsent", () => accounting.settleAbsent(wake));
+        else await seatTickMutation("cancelUndispatched", () => accounting.cancelUndispatched(wake));
+        return accounting.readState();
+      }
+      // The state revision and dispatch identity fence concurrent refreshes and admissions.
+      await seatTickMutation("writeState", () => accounting.writeState({ ...fresh, outstandingWake: { ...current, ...payload } }));
+      state = accounting.readState();
+      wake = state.outstandingWake!;
+    } else if (!wake.dispatch) {
+      /* A durable wake with no admission record may be the exact restart
+         boundary between preparation and dispatch. Without a fresh source
+         reader it cannot safely replay its frozen agenda. */
+      return state;
+    }
+    const held = state.accounting ? tickAccounting(state.accounting.filename, context.project).readState() : state;
+    if (held.outstandingWake?.clientMessageId !== wake.clientMessageId) return held;
+    const mayDispatch = !context.mayDispatch || await context.mayDispatch();
+    if (!mayDispatch) {
+      redispatched = "admission-closed";
+      redispatchReason = context.admissionReason?.() ?? "recovery admission is closed";
+    } else {
+      // The admission read can await transcript evidence. Re-read authority
+      // afterward so a designation during that wait fences the old retry.
+      const authority = context.sources.seatFor(context.project).active;
+      if (!authority || authority.conversationId !== wake.conversationId || authority.seatEpoch !== wake.seatEpoch) return state;
+      const accounting = state.accounting ? tickAccounting(state.accounting.filename, context.project) : null;
+      if (!accounting) return state;
+      const token = await seatTickMutation("dispatch.begin", () => accounting.beginDispatch(wake, new Date(context.sources.now() + (seatTickWorkRemainingMs() ?? context.retryIntervalMs / 4)).toISOString()));
+      state = accounting.readState();
+      if (!token) return state;
+      wake = state.outstandingWake!;
+      let outcome: DeliveryOutcome | null = null;
+      try {
+        outcome = await dispatchCall.run({ clientMessageId: wake.clientMessageId, token }, () => context.deliver!({
+          pid: null, path: authority.path ?? context.seat?.path ?? "", conversationId: wake.conversationId,
+          clientMessageId: wake.clientMessageId, text: wake.text!, images: [], origin: delegatusMessageOrigin("seat-tick", context.project), policy: "queue" }));
+        redispatched = deliveryOutcomeLabel(outcome);
+        redispatchReason = sendRefusalDetail(outcome);
+      } catch (error) {
+        redispatched = "unreturned";
+        redispatchReason = `the transport call did not return: ${redactBounded(error instanceof Error ? error.message : "unknown error", REASON_LIMIT)}`;
+      }
+      // The return observer also records exceptions and may have advanced the
+      // revision even when transport produced no outcome.
+      state = accounting.readState();
+      if (state.outstandingWake?.clientMessageId !== wake.clientMessageId || state.outstandingWake.dispatch?.token !== token) return state;
+      wake = state.outstandingWake!;
+      if (outcome && wakeReached(outcome)) {
+        settlement = { verdict: "landed", outcome: "landed", row: "commit",
+          detail: "a wake the delivery layer had refused without keeping a record was re-dispatched under its original key and reached the seat; the wake stamp and the event cursor move now, on the plan the check that raised it wrote down" };
+      } else if (outcome?.operationId) {
+        /* The layer now holds it: the next check asks that holder. */
+        state = await persist({ ...state, outstandingWake: { ...wake, operationId: outcome.operationId } });
+        wake = state.outstandingWake!;
+        // The absence read preceded admission. This operation now owns the wake.
+        observed = "retained";
+      } else {
+        /* A refusal waiting cannot change, on a dispatch the accounting recorded
+           as refused with nothing actuated: the record holds nothing under this
+           key and the transport reserved nothing, which is the proof of
+           non-actuation that releases a key. Kept instead, the attempt would be
+           re-dispatched into the same refusal every check for its whole age
+           bound and then replaced by a fresh one that meets it again. */
+        const refusal = outcome && wake.dispatch?.state === "refused" ? seatTickPermanentRefusal(outcome) : null;
+        if (refusal) {
+          const run = seatTickNextRefusalRun(state,
+            { seatEpoch: wake.seatEpoch, lastWakeAt: state.lastWakeAt, settingsUpdatedAt: context.settingsUpdatedAt ?? null },
+            refusal, { clientMessageId: wake.clientMessageId, preparedAt: wake.preparedAt! }, context.at);
+          state = { ...state, refusals: run };
+          settlement = { verdict: "dropped", outcome: "refused", row: "clear", detail: seatTickRefusalReleaseDetail(refusal, run) };
+        }
+      }
+    }
+  }
+  /* `retained` is the steady state between two checks; `unknown`, `absent` and
+     an unreadable holder proved nothing. None settles anything, and none is
+     worth a line of its own beside the check's — the check's line carries the
+     deferral, and the board carries the wait once it has outlived the interval. */
+
+  /* Durable attention (#1465): an attempt kept past the project's wake interval,
+     and a receipt the host ended unverified the moment it is seen, are reported
+     for the project's one standing card, which the check writes once it knows
+     every attempt it found. The card says what the holder last answered and
+     what the operator can check; the tick itself dispatches nothing new for
+     this project until the attempt settles. */
+  if (settlement?.row === "clear" && wake.dispatch?.state === "active") {
+    settlement = { ...settlement, row: "keep", outcome: "unknown",
+      detail: "the delivery record was fenced, but its admitted transport call has not returned; the original attempt remains outstanding until that call is accounted for" };
+  }
+  const kept = !settlement || settlement.row === "keep";
+  // Recovery diagnostics advance only while retrying this seat's unsent wake.
+  // Retained, uncertain and superseded attempts keep their recorded evidence.
+  const recoveryChecked = kept && !replaced && (redispatched !== null
+    || (wake.dispatch?.state === "refused" && !wake.operationId
+      && (observed === "absent" || observed === "unknown" || observed === "unreadable")));
+  if (recoveryChecked) {
+    state = await persist({ ...state, outstandingWake: { ...wake, recovery: {
+      checkedAt: context.at,
+      lastAttemptAt: (redispatched && redispatched !== "admission-closed") || context.attemptReason !== undefined
+        ? context.at : wake.recovery?.lastAttemptAt ?? null,
+      nextRetryAt: new Date(context.now + context.retryIntervalMs).toISOString(),
+      deadlineAt: new Date(preparedAt + context.wakeIntervalMs).toISOString(),
+      reason: redactBounded(redispatchReason || (redispatched ? `dispatch ${redispatched}` : null)
+        || context.attemptReason || reason || observed || "unknown", 500),
+    } } });
+    if (state.outstandingWake?.clientMessageId !== wake.clientMessageId
+      || state.outstandingWake.operationId !== wake.operationId
+      || state.outstandingWake.dispatch?.token !== wake.dispatch?.token
+      || state.outstandingWake.dispatch?.state !== wake.dispatch?.state) return state;
+    wake = state.outstandingWake;
+  }
+  /* #1594, #1746. A kept attempt is an obligation, and it is also a fence on
+     the next wake — two jobs one field was doing at once. The obligation is
+     right and survives; the fence is only sound while the attempt can still
+     reach the seat the tick is about to wake AND could still be settled by
+     evidence. Given either proof — the seat superseded, or the age bound spent
+     with nothing proved — the attempt moves to the retired slot: same key,
+     same payload, same landing plan, still asked after every check, crediting
+     nothing whatever becomes of it — and out of the way of a wake that would
+     otherwise wait behind an answer that is never coming. */
+  const retirement = kept ? retirementFor({ seat: context.seat, wake, observed, now: context.now, wakeIntervalMs: context.wakeIntervalMs }) : null;
+  let retired = false;
+  let evicted: string | null = null;
+  if (retirement) {
+    if (state.accounting) {
+      const accounting = tickAccounting(state.accounting.filename, context.project);
+      const moved = await seatTickMutation("retire", () => accounting.retire(wake, context.at, retirement, context.now - seatTickFenceBoundMs(context.wakeIntervalMs)));
+      retired = moved.retired;
+      evicted = moved.evicted;
+      state = accounting.readState();
+    } else if (state.retiredWakes.length < SEAT_TICK_RETIRED_WAKE_LIMIT) {
+      state = await persist({ ...state, outstandingWake: null,
+        retiredWakes: [...state.retiredWakes, { wake, retiredAt: context.at, ...retirement }],
+        releasedWake: { clientMessageId: wake.clientMessageId, releasedAt: context.at } });
+      retired = true;
+    }
+  }
+  const lapsesAt = seatTickFenceLapsesAt(wake.preparedAt ?? null, context.wakeIntervalMs);
+  if (kept && (overdue || observed === "uncertain")) {
+    const detail = `A wake prepared ${wake.preparedAt!.slice(0, 16).replace("T", " ")} UTC for ${replaced ? "a seat that has since been replaced" : "this seat"}`
+      + ` is still unresolved under its original key; the layer holding it last ${holderAnswer(observation)}${redispatched ? `, and a re-dispatch under the same key answered "${redispatched}"${redispatchReason ? ` — ${redispatchReason}` : ""}` : ""}.`
+      + (retired
+        ? (retirement!.reason === "seat-superseded"
+          ? " The attempt is kept under that seat, never re-sent and crediting nothing, and it no longer holds back this project's wakes."
+          : " The attempt is retired unresolved on its age bound, never re-sent and crediting nothing: it no longer holds back this project's wakes, and the next check re-derives everything it named.")
+        : " The tick keeps the attempt and dispatches no replacement wake for this project until it lands or the delivery record proves it never actuated."
+          + keptAttemptExits(observation.evidence, lapsesAt))
+      + ` Arrival deadline: ${new Date(preparedAt + context.wakeIntervalMs).toISOString()}.`
+      + (recoveryChecked ? ` Next check: ${wake.recovery!.nextRetryAt}.` : "")
+      + ` Check the seat's conversation for the wake and the delivery record under its client message id ${wake.clientMessageId}`;
+    context.unresolved.push({ key: wake.clientMessageId, preparedAt: wake.preparedAt!, detail, fencing: !retired });
+  }
+  /* A retirement is worth a line even when the holder's answer was not: it is
+     the instant this project's wakes started flowing again, and an operator
+     reading the journal for the silence has to find its end there. */
+  if (!settlement && !retired) return state;
+
+  const next: SeatTickProjectState = settlement?.row === "commit"
+    /* The wake reached the seat when its delivery record settled, which can
+       be well before this check credits it (§5.1). */
+    ? seatTickWakeCommit(state, wake.commit, context.now, observation.evidence?.record?.settledAt ?? null)
+    : settlement?.row === "clear"
+      /* Released, and remembered as such: the key stays bound in the layers
+         that refused it, so the wake raised in its place must not be it. */
+      ? { ...state, outstandingWake: null, releasedWake: { clientMessageId: wake.clientMessageId, releasedAt: context.at } }
+      : state;
+
+  context.appendRecord({
+    schemaVersion: 1,
+    at: context.at,
+    project: context.project,
+    seatEpoch: wake.seatEpoch,
+    /* One line, both facts: what the holder answered is the outcome, and the
+       verdict says the attempt stopped fencing this project's wakes. */
+    verdict: retired ? "retired" : settlement!.verdict,
+    reasons: [],
+    items: 0,
+    deferred: 0,
+    eventsThrough: next.eventsThrough ?? 0,
+    delivery: { clientMessageId: wake.clientMessageId, outcome: settlement?.outcome ?? observed },
+    detail: withEvidence(retired ? retirementDetail(settlement?.detail ?? null, retirement!, wake, evicted) : settlement!.detail, observation),
+  });
+  if (retired) return state;
+  if (settlement!.row === "keep") return next;
+  if (state.accounting) {
+    const accounting = tickAccounting(state.accounting.filename, context.project);
+    await seatTickMutation("settle", () => accounting.settle(wake.clientMessageId, next, settlement!.row === "commit" ? "landed" : "unsent", observation.evidence?.record?.settledAt ?? null, wake));
+    return accounting.readState();
+  }
+  await seatTickMutation("writeState", () => context.writeState(context.project, next));
+  return next;
+}
+
+/** The retirement's own clause, after whatever the holder's answer said. */
+function retirementDetail(settled: string | null, retirement: Retirement, wake: SeatTickOutstandingWake, evicted: string | null): string {
+  const moved = retirement.reason === "seat-superseded"
+    ? `the attempt is retired to seat epoch ${wake.seatEpoch}, which epoch ${retirement.supersededBy!.seatEpoch} has replaced`
+    : `the attempt is retired unresolved on its age bound: it has been fenced since ${(wake.preparedAt ?? "").slice(0, 16).replace("T", " ")} UTC with nothing proving its delivery either way`;
+  const kept = "it keeps its original key, is never re-sent, credits nothing whatever becomes of it, and no longer withholds this project's wakes";
+  const rederived = retirement.reason === "unresolved-age"
+    ? "; every obligation it named is still owed and the next check derives its own wake from them"
+    : "";
+  const room = evicted
+    ? `; the retained-attempt bound was full, so the entry fenced longest ago, under key ${evicted}, was dropped from the row — it credited nothing and fenced nothing, and its own retirement stands in this journal`
+    : "";
+  return `${settled ? `${settled}; ` : ""}${moved}: ${kept}${rederived}${room}`;
+}
+
+function tickAccounting(filename: string, project: string): SeatTickAccounting {
+  assertSeatTickWork();
+  return guardedSeatTickPort(new SeatTickAccounting(filename, project), "accounting");
+}
+
+/** Each check owns its deadline. A late source can finish, but its old
+ * continuation cannot mutate accounting or enter delivery after this scope. */
+// Bind the admitted token across awaits before transport as well as inside it.
+// A later dispatch of the same key must never lend its token to an old caller.
+const dispatchCall = new AsyncLocalStorage<{ clientMessageId: string; token: string }>();
+
+export async function runSeatTickCheck(project: string, dependencies: SeatTickControllerDependencies = {}): Promise<SeatTickRunRecord | null> {
+  const policy = dependencies.policy === undefined ? seatTickPolicy() : dependencies.policy;
+  if (!policy) return null;
+  project = canonicalOrchestratorProject(project);
+  const work = new SeatTickWork(project, Math.min(dependencies.workBudgetMs ?? policy.checkIntervalMs / 4, policy.checkIntervalMs / 4),
+    dependencies.workClock, dependencies.workScheduler);
+  dependencies.workStarted?.(work);
+  const append = dependencies.appendRecord ?? appendSeatTickRecord;
+  const sourcePorts = dependencies.sources ?? defaultSeatTickSources();
+  let snapshotRetried = false;
+  const sources = new Proxy(sourcePorts, { get: (target, key, receiver) => {
+    if (key === "liveness") return (...args: Parameters<SeatTickSources["liveness"]>) =>
+      work.source("liveness", () => target.liveness(...args), []);
+    if (key === "workerAsks" && target.workerAsks) return (project: string) =>
+      work.source("workerAsks", () => target.workerAsks!(project), null);
+    if (key === "recordRuleReports" && target.recordRuleReports) return (project: string, at: string) =>
+      work.source("recordRuleReports", () => target.recordRuleReports!(project, at), undefined);
+    if (key === "prepareRead" && target.prepareRead) return async () => {
+      for (;;) {
+        try { await target.prepareRead!(); return; }
+        catch (error) {
+          if (snapshotRetried || !(error instanceof StateSnapshotChangedError)) throw error;
+          snapshotRetried = true;
+          console.error(`[seat tick] preparation snapshot changed; retrying: ${work.detail()}`);
+          await yieldToRuntime();
+        }
+      }
+    };
+    return Reflect.get(target, key, receiver);
+  } });
+  const scoped = work.ports({ ...dependencies, policy,
+    sources,
+    readState: dependencies.readState ?? readSeatTickState,
+    writeState: dependencies.writeState ?? writeSeatTickState,
+    ensureCard: dependencies.ensureCard ?? ensureSeatTickCard,
+    deliver: (message: Parameters<typeof deliverConversationMessage>[0]) => {
+      const state = (dependencies.readState ?? readSeatTickState)(project);
+      const caller = dispatchCall.getStore();
+      const token = caller && caller.clientMessageId === message.clientMessageId ? caller.token : null;
+      const accounting = state.accounting && token ? new SeatTickAccounting(state.accounting.filename, project) : null;
+      const returned = async (outcome: DeliveryOutcome | null, error?: unknown) => {
+        if (!accounting || !token || !message.clientMessageId) return;
+        await outsideSeatTickWork(() => waitForStateLock("seat-tick.dispatch.return", () => accounting.returnedDispatch(
+          message.clientMessageId!, token, !!outcome && !outcome.ok && !outcome.operationId
+            && outcome.actuation !== "started" && outcome.resend !== "verify-first",
+          outcome?.operationId, outcome ? sendRefusalDetail(outcome) ?? undefined
+            : redactBounded(error instanceof Error ? error.message : "transport threw", REASON_LIMIT),
+          !!outcome && !outcome.ok && (outcome.actuation === "started" || outcome.resend === "verify-first")), { waitMs: 5_000 }));
+      };
+      return Promise.resolve().then(() => (dependencies.deliver ?? deliverConversationMessage)(message)).then(
+        async outcome => { await returned(outcome); return outcome; },
+        async error => { await returned(null, error); throw error; });
+    },
+    appendRecord: append,
+  }, "check");
+  let record: SeatTickRunRecord | null;
+  try {
+    record = await work.run(() => work.wait("check", (async () => {
+      for (let attempt = 0; ; attempt++) {
+        const record = await runSeatTickAttempt(project, scoped);
+        if (attempt || !record?.detail?.includes("Seat alarm sources changed")) return record;
+        console.error(`[seat tick] evidence retry: ${work.detail()}`);
+        await yieldToRuntime();
+      }
+    })()));
+  } catch (error) {
+    record = { schemaVersion: 1, at: new Date().toISOString(), project,
+      seatEpoch: null, verdict: "error", reasons: [], items: 0, deferred: 0, eventsThrough: 0, delivery: null,
+      detail: `the check overflowed or was canceled: ${work.detail()}; ${redactMonitorText(error instanceof Error ? error.message : "unknown error")}; retry within one interval` };
+    console.error(`[seat tick] ${record.detail}`);
+    append(record);
+  } finally { work.close(); }
+  if (record) {
+    // This notice must survive the deadline that ended the failed check. It
+    // gets one separate, bounded admission and carries no delivery authority.
+    try {
+      const recent = dependencies.readRecords
+        ? dependencies.readRecords(project, SEAT_TICK_RUN_HISTORY)
+        : readSeatTickRecords(SEAT_TICK_RUN_HISTORY, undefined, project);
+      const alarm = seatTickCheckErrorAlarm(recent);
+      const read = dependencies.readState ?? readSeatTickState;
+      const pending = read(project).checkErrorAlarmPending;
+      // Older writers have no marker. Their recent errors can still owe a
+      // close; once reconciled the explicit false ends this compatibility read.
+      if (alarm || (record.verdict !== "error" && (pending === true || (pending === undefined && recent.some(row => row.verdict === "error"))))) {
+        const mark = (pending: boolean) => {
+          const state = read(project);
+          const episodeActive = alarm !== null;
+          const version = (state.checkErrorAlarmVersion ?? 0) + (alarm && state.checkErrorAlarmEpisodeActive !== true ? 1 : 0);
+          if (state.checkErrorAlarmPending === pending && state.checkErrorAlarmEpisodeActive === episodeActive && state.checkErrorAlarmVersion === version) return;
+          (dependencies.writeState ?? writeSeatTickState)(project, { ...state, checkErrorAlarmPending: pending,
+            checkErrorAlarmEpisodeActive: episodeActive, checkErrorAlarmVersion: version });
+        };
+        // Persist debt before touching the board. An interrupted/refused close
+        // is retried by the successor even after errors leave journal retention.
+        await waitForStateLock("seat-tick.check-alarm.pending", () => mark(true), { waitMs: 1_000 });
+        const written = await waitForStateLock("seat-tick.check-alarm", () =>
+          (dependencies.ensureCard ?? ensureSeatTickCard)(project, {
+            ref: "seat-tick-check-errors", kind: "check-errors", state: alarm ? "open" : "resolved", detail: alarm?.detail ?? "",
+            instance: alarm ? String(read(project).checkErrorAlarmVersion ?? 0) : undefined,
+          }, record.at), { waitMs: 1_000 });
+        if (written && !alarm) await waitForStateLock("seat-tick.check-alarm.closed", () => mark(false), { waitMs: 1_000 });
+      }
+    } catch (error) {
+      console.error("[seat tick] check alarm write deferred", error instanceof Error ? error.name : "unknown");
+    }
+  }
+  return record;
+}
+
+/**
+ * One check of one project: read, decide, maybe wake, journal.
+ *
+ * Returns the journal line it wrote, so a caller — a test, or a future status
+ * surface — reads exactly what was recorded rather than a parallel summary. It
+ * throws only if the journal append itself fails; every other failure becomes
+ * an `error` line, because a check that vanished silently is the ambiguity this
+ * journal exists to remove.
+ */
+async function runSeatTickAttempt(
+  project: string,
+  dependencies: SeatTickControllerDependencies = {},
+): Promise<SeatTickRunRecord | null> {
+  const policy = dependencies.policy === undefined ? seatTickPolicy() : dependencies.policy;
+  if (!policy) return null;
+  const appendRecord = dependencies.appendRecord ?? appendSeatTickRecord;
+  /* Canonical before the read, because the write below is keyed by the
+     canonical name: an alias read against a canonical write would find an empty
+     row every check, and an empty row has never been woken, so the tick would
+     wake on every check instead of hourly. */
+  const canonical = canonicalOrchestratorProject(project);
+
+  try {
+    await seatTickMutation("state.open", () => (dependencies.readState ?? readSeatTickState)(canonical));
+    return await withViewerOperation("seat-tick.check", () => check(canonical, policy, dependencies, appendRecord));
+  } catch (error) {
+    let detail = `the check failed: ${redactMonitorText(error instanceof Error ? error.message : "unknown error")}`;
+    const progress = seatTickWorkDetail();
+    if (progress) detail += `; ${progress}`;
+    if (error instanceof SeatTickEvidenceRefreshCanceledError) {
+      const readState = dependencies.readState ?? readSeatTickState;
+      const writeState = dependencies.writeState ?? writeSeatTickState;
+      try {
+        /* Merge only the refreshed source gap into the latest row. Another
+           check may have advanced the rest of this project's state while this
+           alarm was being canceled. Accounting-backed rows use their revision
+           fence and retry a stale read once against the new row. */
+        for (let attempt = 0; ; attempt += 1) {
+          const fresh = readState(canonical);
+          const updated = { ...fresh, pullRequestGap: error.pullRequestGap };
+          if (!fresh.accounting) {
+            await seatTickMutation("writeState", () => writeState(canonical, updated));
+            break;
+          }
+          try {
+            await seatTickMutation("writeState", () => tickAccounting(fresh.accounting!.filename, canonical).writeState(updated));
+            break;
+          } catch (writeError) {
+            if (attempt < 2 && writeError instanceof Error && writeError.message === "stale seat tick state") continue;
+            throw writeError;
+          }
+        }
+      } catch (writeError) {
+        detail += `; refreshed pull-request outage accounting could not be saved: ${redactMonitorText(writeError instanceof Error ? writeError.message : "unknown error")}`;
+      }
+    }
+    const record: SeatTickRunRecord = {
+      schemaVersion: 1,
+      at: new Date().toISOString(),
+      project: canonical,
+      seatEpoch: null,
+      verdict: "error",
+      reasons: [],
+      items: 0,
+      deferred: 0,
+      eventsThrough: 0,
+      delivery: null,
+      detail,
+    };
+    appendRecord(record);
+    return record;
+  }
+}
+
+function needsWorkSources(verdict: SeatTickVerdict): boolean {
+  return verdict.kind === "proactive" || verdict.kind === "wake" && verdict.reasons.some(reason => reason.kind === "autonomy-idle");
+}
+
+function alarmPayload(input: SeatTickCheckInput, verdict: Extract<SeatTickVerdict, { kind: "wake" | "proactive" }>, issues: readonly ProposalIssue[] = [], snapshotAt = new Date(input.now).toISOString()) {
+  const autonomyShown = autonomyActive(input.settings.autonomy, input.now) ? `${input.settings.autonomy!.startedAt}:${input.settings.autonomy!.updatedAt}` : undefined;
+  const turboShown = turboShownRevision(input.settings.turbo, input.now);
+  const noteShown = seatTickNoteRevision(input.settings.monitorPrompt);
+  const monitorPromptUnchanged = noteShown !== null && input.state.noteShown === noteShown;
+  const terminalChildren = input.children.filter((child) => child.status === "terminal").map((child) => child.outcomeId ?? child.conversationId);
+  const renderedVerdict = verdict.kind === "wake" ? { ...verdict, items: withChildFinalMessages(verdict.items) } : verdict;
+  const payload = verdict.kind === "wake"
+    ? seatTickWakePayload({
+      autonomy: input.settings.autonomy,
+      autonomyUnchanged: !!autonomyShown && input.state.autonomyShown === autonomyShown,
+      turbo: input.settings.turbo,
+      turboUnchanged: !!turboShown && input.state.turboShown === turboShown,
+      now: input.now,
+      project: input.project,
+      workers: input.workers,
+      snapshotAt,
+      reasons: verdict.reasons,
+      ...(verdict.catchUp ? { catchUp: verdict.catchUp } : {}),
+      /* A settled child's final message rides on its line (#1881), read from
+         its transcript's tail now that the wake is going out. */
+      items: renderedVerdict.kind === "wake" ? renderedVerdict.items : [],
+      seatOwnedLanes: verdict.seatOwnedLanes,
+      deferred: verdict.deferred,
+      /* Said once, as counts (#1749, #1783): the children this check declined
+         to list because their outcomes are a retired seat's, not this one's,
+         and the ones whose transcript no seat can read. */
+      skippedChildren: verdict.skippedChildren,
+      unreadableChildren: verdict.unreadableChildren,
+      signals: input.signals,
+      issues,
+      /* What the check could not read travels with the wake it could still
+         raise (#1298), so the seat acts on the rest knowing what is missing
+         from it. */
+      gaps: verdict.gaps,
+      sourceBudgetNote: seatTickSkippedSources(),
+      operatorInstructions: input.settings.reason,
+      instructionLines: input.settings.instructionLines,
+      monitorPrompt: input.settings.monitorPrompt,
+      monitorPromptUnchanged,
+      mandateCarriesContract: input.seat?.mandateCarriesTickContract === true,
+      reportLines: verdict.reportLines,
+    })
+    : { items: [], text: seatTickProposalMessage({
+      project: input.project,
+      sourceBudgetNote: seatTickSkippedSources(),
+      workers: input.workers,
+      snapshotAt,
+      issues,
+      signals: input.signals,
+      items: input.policy.itemsPerWake,
+      slot: String(Math.floor(input.now / input.policy.proposalIntervalMs)),
+      operatorInstructions: input.settings.reason,
+      instructionLines: input.settings.instructionLines,
+      monitorPrompt: input.settings.monitorPrompt,
+      monitorPromptUnchanged,
+      mandateCarriesContract: input.seat?.mandateCarriesTickContract === true,
+    }) };
+  const text = payload.text;
+  if (renderedVerdict.kind === "wake") {
+    if (renderedVerdict.catchUp && payload.items.length < renderedVerdict.items.length) {
+      renderedVerdict.deferred += renderedVerdict.items.length - payload.items.length;
+      renderedVerdict.catchUp = { ...renderedVerdict.catchUp, pending: true,
+        after: seatTickCatchUpItemCursor(payload.items.at(-1)!) };
+    }
+    renderedVerdict.items = [...payload.items];
+  }
+  const commit = seatTickWakeCommitPlan(renderedVerdict, {
+    wakeIntervalMs: input.settings.wakeIntervalMs,
+    fingerprint: input.changeFingerprint,
+    eventsThrough: input.events.at(-1)?.seq ?? input.state.eventsThrough ?? 0,
+    terminalChildren,
+    noteShown,
+    ...(autonomyShown ? { autonomyShown } : {}),
+    ...(turboShown ? { turboShown } : {}),
+    ...(verdict.kind === "wake" && verdict.reasons.some(reason => reason.kind === "autonomy-ended") ? { autonomySummaryFor: pendingAutonomyReports(input.settings, input.now)[0]?.startedAt } : {}),
+    bridgeReports: input.reports?.bridgeReports === true,
+    frozenText: text,
+  });
+  return { text, commit: commit!, renderedVerdict };
+}
+
+async function check(
+  canonical: string,
+  policy: SeatTickPolicy,
+  dependencies: SeatTickControllerDependencies,
+  appendRecord: typeof appendSeatTickRecord,
+): Promise<SeatTickRunRecord> {
+  const sourcePorts = dependencies.sources ?? defaultSeatTickSources();
+  let memoryProblemsReady = !sourcePorts.prepareRead && !sourcePorts.prepareMemoryProblems;
+  const memoryProblems: NonNullable<SeatTickSources["memoryProblems"]> = (...args) =>
+    memoryProblemsReady ? sourcePorts.memoryProblems?.(...args) ?? [] : [];
+  // Keep every other port live across awaits: refreshed settings and a seat
+  // replacement must be visible to the same check's final dispatch guards.
+  const sources = new Proxy(sourcePorts, {
+    get: (target, key, receiver) => key === "memoryProblems" ? memoryProblems : Reflect.get(target, key, receiver),
+  });
+  const readState = dependencies.readState ?? readSeatTickState;
+  const writeState = dependencies.writeState ?? writeSeatTickState;
+  const deliver = dependencies.deliver ?? deliverConversationMessage;
+  const ensureCard = dependencies.ensureCard ?? ensureSeatTickCard;
+  const mcpHealthFor = (seat: { conversationId: string | null; designatedAt?: string | null }, now: number): SeatMcpHealth & { transport?: "stdio" | "http" } => {
+    if (!seat.conversationId) return { status: "untracked", detail: "no seat conversation" };
+    try {
+      const receipt = sources.registry().seatMcpReceipt?.(seat.conversationId) ?? null;
+      const health = dependencies.mcpHealth?.(seat.conversationId, seat.designatedAt ?? null, now)
+        ?? seatMcpHealth(receipt, seat.designatedAt ?? null,
+          path.dirname(statePath("mcp-runtime")), now, receipt?.viewerMcpTransport ?? "stdio");
+      return { ...health, ...(receipt?.viewerMcpTransport ? { transport: receipt.viewerMcpTransport } : {}) };
+    } catch { return { status: "untracked", detail: "MCP liveness could not be read" }; }
+  };
+  // A missing MCP heartbeat cannot distinguish a finished dead host from a
+  // live host with a broken pipe. Only the liveness plane can admit recovery.
+  const recoveryIdentity = (conversationId: string) => {
+    try {
+      const registry = sources.registry();
+      const snapshot = registry.conversationDeliverySnapshot?.({ conversationId });
+      const entries = snapshot ? Object.values(snapshot.entries) : null;
+      const rows = entries?.map(entry => [entry.key, entry.status,
+        entry.claimEpoch, entry.claimOwner, entry.host, entry.structuredHost, entry.pendingAction]) ?? null;
+      const receipt = registry.seatMcpReceipt?.(conversationId) ?? null;
+      const identity = JSON.stringify([rows, receipt]);
+      const cleanups = new Map<string, string>();
+      for (const [index, entry] of entries?.entries() ?? []) {
+        if (entry.host || !entry.structuredHost?.process) continue;
+        cleanups.set(`${entry.key.engine}:${entry.key.sessionId}`, JSON.stringify([rows!.map((row, i) => i === index
+          ? [entry.key, "dead", entry.claimEpoch, null, null, null, null] : row), receipt]));
+      }
+      return { identity, cleanups };
+    } catch { return null; } // Unreadable ownership cannot license recovery.
+  };
+  // Host loss, MCP health and delivery progress are separate observations.
+  // Bind the bounded host probe to the seat and registry identity across I/O.
+  const hostReachabilityFor = async (seat: { conversationId: string; seatEpoch: number }, observed = recoveryIdentity(seat.conversationId)) => {
+    let deadHost = false;
+    let detail = "host evidence absent";
+    try {
+      await yieldToRuntime();
+      const rows = await sources.liveness({ conversationId: seat.conversationId, stallAfterMs: policy.stallAfterMs, limit: 1 });
+      await yieldToRuntime();
+      const row = rows.find(row => row.conversationId === seat.conversationId);
+      deadHost = row?.host?.state === "gone"
+        && (row.reason === "host_gone_turn_settled" || row.reason === "host_gone_turn_open");
+      if (row) detail = `${row.host?.state ?? "unknown"}/${row.reason}`;
+    } catch { detail = "host evidence unreadable"; }
+    const current = () => {
+      const active = sources.seatFor(canonical).active;
+      return !!active && active.conversationId === seat.conversationId && active.seatEpoch === seat.seatEpoch
+        && observed !== null && recoveryIdentity(seat.conversationId)?.identity === observed.identity;
+    };
+    return { deadHost, detail, current };
+  };
+  let openingReachability: { conversationId: string; seatEpoch: number; observation: Awaited<ReturnType<typeof hostReachabilityFor>> } | null = null;
+  let admissionDetail: string | null = null;
+  const admissionFor = async (seat: { conversationId: string; seatEpoch: number; designatedAt?: string | null }, requireDeadHost = false) => {
+    const observed = recoveryIdentity(seat.conversationId);
+    let identity = observed?.identity ?? null;
+    let deadHost = false;
+    let hostVerdict = "MCP available";
+    if (requireDeadHost || mcpHealthFor(seat, sources.now()).status === "dead") {
+      // A failed revival needs new evidence about the host it just attempted.
+      const reachability = !requireDeadHost && openingReachability?.conversationId === seat.conversationId && openingReachability.seatEpoch === seat.seatEpoch
+        ? openingReachability.observation : await hostReachabilityFor(seat, observed);
+      deadHost = reachability.deadHost && reachability.current();
+      hostVerdict = reachability.detail;
+    }
+    const currentSeat = () => {
+      assertSeatTickWork();
+      const current = sources.seatFor(canonical).active;
+      if (activeDrain()) throw new DeliveryAdmissionRefusedError("AUTO_UPDATE_DRAIN");
+      if (!current || current.seatEpoch !== seat.seatEpoch || current.conversationId !== seat.conversationId)
+        throw new DeliveryAdmissionRefusedError("seat-rotated");
+      return current;
+    };
+    const guard: DeliveryAdmissionGuard = reconciledDeadHost => {
+      const current = currentSeat();
+      if (reconciledDeadHost) {
+        // Accept only this recovery's verified cleanup. A new epoch, receipt
+        // or composer claim cannot become the evidence for this admission.
+        const cleaned = observed?.cleanups.get(`${reconciledDeadHost.engine}:${reconciledDeadHost.sessionId}`);
+        if (!cleaned || identity !== observed?.identity
+          || recoveryIdentity(seat.conversationId)?.identity !== cleaned)
+          throw new DeliveryAdmissionRefusedError("seat-mcp-unavailable");
+        identity = cleaned;
+        deadHost = true;
+      }
+      if ((deadHost || requireDeadHost || mcpHealthFor(current, sources.now()).status === "dead")
+        && (!deadHost || identity === null || recoveryIdentity(seat.conversationId)?.identity !== identity))
+        throw new DeliveryAdmissionRefusedError("seat-mcp-unavailable");
+    };
+    try {
+      guard();
+      admissionDetail = `recovery admitted: ${hostVerdict}`;
+      return { guard, authorityGuard: () => { currentSeat(); } };
+    } catch (error) {
+      admissionDetail = `recovery refused: ${error instanceof DeliveryAdmissionRefusedError ? error.code : "authority unreadable"}; ${hostVerdict}; next check ${new Date(sources.now() + policy.checkIntervalMs).toISOString()}`;
+      return null;
+    }
+  };
+  let retryAdmission: Awaited<ReturnType<typeof admissionFor>> = null;
+  let recoveryDetail: string | null = null;
+  const persistRecovery = async (record: SeatHostRecovery) => {
+    const fresh = readState(canonical);
+    await seatTickMutation("writeState", () => writeState(canonical, { ...fresh, hostRecovery: record }));
+  };
+  const tellRecovery = async (record: SeatHostRecovery) => {
+    if (record.told) return;
+    try {
+      if (ensureCard(canonical, seatHostRecoveryCard(record, operatorLocale() === "en" ? "en" : "uk"), record.at))
+        await persistRecovery({ ...record, told: true });
+    } catch { /* The durable notice is retried by the next ordinary check. */ }
+  };
+  const owedNotice = readState(canonical).hostRecovery;
+  if (owedNotice) await tellRecovery(owedNotice);
+  const deliverWake: typeof deliverConversationMessage = async message => {
+    const dispatchState = readState(canonical);
+    const caller = dispatchCall.getStore();
+    const dispatchStore = dispatchState.accounting && caller
+      ? new SeatTickAccounting(dispatchState.accounting.filename, canonical) : null;
+    const assertDispatch = () => {
+      assertSeatTickWork();
+      if (caller && (!dispatchStore || !dispatchStore.dispatchAdmitted(caller.clientMessageId, caller.token)))
+        throw new DeliveryAdmissionRefusedError("wake-dispatch-fenced");
+    };
+    const admissionGuard = message.admissionGuard;
+    const recoveryAuthorityGuard = message.recoveryAuthorityGuard;
+    message = { ...message,
+      admissionGuard: reconciled => { assertDispatch(); admissionGuard?.(reconciled); },
+      recoveryAuthorityGuard: () => { assertDispatch(); recoveryAuthorityGuard?.(); } };
+    const activeSeat = sources.seatFor(canonical).active;
+    const seat = activeSeat?.conversationId ? { ...activeSeat, conversationId: activeSeat.conversationId } : null;
+    try { message.admissionGuard?.(); }
+    catch (error) {
+      if (!(error instanceof DeliveryAdmissionRefusedError)) throw error;
+      return { ok: false, outcome: "failed", status: 409, error: error.message, code: error.code, admission: "refused" };
+    }
+    if (dependencies.ownsTraffic && !await dependencies.ownsTraffic())
+      throw new DeliveryAdmissionRefusedError("viewer-release-replaced");
+    assertSeatTickWork();
+    const outcome = await deliver(message);
+    if (!seat || seat.conversationId !== message.conversationId) return outcome;
+    const at = new Date(sources.now()).toISOString();
+    if (outcome.ok && outcome.spawned) {
+      const record: SeatHostRecovery = { id: seatHostRecoveryKey(canonical, seat.seatEpoch, message.clientMessageId ?? seat.conversationId), conversationId: seat.conversationId,
+        seatEpoch: seat.seatEpoch, at, state: "revived", detail: "shared composer recovery started a fresh host", told: false };
+      await persistRecovery(record); await tellRecovery(record);
+      // Recovery changed the launch capability. Never close the old outage
+      // from its old receipt or infer that a successful send proves MCP health.
+      const fresh = sources.seatFor(canonical).active;
+      if (fresh?.conversationId === seat.conversationId && fresh.seatEpoch === seat.seatEpoch) {
+        const health = mcpHealthFor(fresh, sources.now());
+        if (health.status === "healthy" || health.transport === "http") {
+          try { ensureCard(canonical, {
+            ref: "seat-viewer-mcp-unavailable", kind: "mcp-unavailable", instance: String(seat.seatEpoch),
+            detail: health.detail, state: "resolved",
+          }, at); } catch { /* The next health check retries this card. */ }
+        }
+      }
+      recoveryDetail = `seat host recovery: revived; MCP ${mcpHealthFor(seat, sources.now()).status}`;
+      return outcome;
+    }
+    if (outcome.ok || outcome.code !== "structured_revival_impossible" || outcome.actuation === "started" || outcome.resend === "verify-first") return outcome;
+    const row = readState(canonical);
+    const wake = row.outstandingWake;
+    if (!wake || wake.clientMessageId !== message.clientMessageId) return outcome;
+    // An operation may still be held or uncertain after a failed resume. Only
+    // its holder's proven non-delivery allows rotation to take over the work.
+    if (outcome.operationId) {
+      try {
+        const evidence = await sources.wakeState?.({ ...wake, operationId: outcome.operationId });
+        if (evidence !== "dropped" && !(typeof evidence === "object" && evidence?.state === "dropped")) return outcome;
+      } catch { return outcome; } // Keep the operation when its holder is unreachable.
+    }
+    // The failed successor may have a fresh receipt inside MCP startup grace.
+    // Rotation still requires a gone host and holds that identity even if a
+    // composer replacement later publishes a healthy MCP.
+    const admission = await admissionFor(seat, true);
+    if (!admission) return outcome;
+    const id = seatHostRecoveryKey(canonical, seat.seatEpoch, seat.conversationId);
+    const previous = readState(canonical).hostRecovery;
+    if (previous?.id === id && previous.state !== "pending") return outcome;
+    const record: SeatHostRecovery = { id, conversationId: seat.conversationId, seatEpoch: seat.seatEpoch,
+      at, state: "pending", detail: redactMonitorText(outcome.error).slice(0, 500), told: false };
+    await persistRecovery(record);
+    try {
+      const rotate = dependencies.seatRecovery?.rotate ?? (await import("@/lib/orchestrator/seatCommand")).executeOrchestratorRotation;
+      const replacementHold = (): SeatCommandResult | null => {
+        try { admission.guard(); return null; }
+        catch { return { status: 409, body: { code: "incumbent_changed", error: "seat recovery evidence changed" } }; }
+      };
+      const hold = replacementHold();
+      const result = hold ?? await rotate({ project: canonical, clientRequestId: id, expectedIncumbentSeatEpoch: seat.seatEpoch,
+        handoffNotes: "The designated session could not publish a replacement host. Undelivered wakes remain owed." }, undefined, null,
+      { autonomous: true, automaticReplacement: { conversationId: seat.conversationId, seatEpoch: seat.seatEpoch }, replacementHold });
+      record.state = result.body.code === "incumbent_changed" ? "superseded"
+        : result.status >= 200 && result.status < 300 && result.body.ok !== false ? "rotated" : "failed";
+      record.detail = redactMonitorText(String(result.body.error ?? record.detail)).slice(0, 500);
+    } catch (error) { record.state = "failed"; record.detail = redactMonitorText(error instanceof Error ? error.message : "rotation failed").slice(0, 500); }
+    await persistRecovery(record); await tellRecovery(record);
+    recoveryDetail = `seat host recovery: ${record.state}; ${record.detail}`;
+    return outcome;
+  };
+
+  /* BEFORE A SEAT IS READ AT ALL (#1757): converge the active seat with the
+     launch it was activated on, so this check opens on the seat the operator
+     can actually reach rather than on a provisional one whose launch died. */
+  const rollbackDetail = await reconcileProvisionalSeat(canonical, dependencies);
+  const deployPending = await seatTickDeployPending(canonical, readState(canonical), policy, sources);
+  // Deploy settlement cannot wait for the global memory collection. Keep its
+  // preparation alive and carry opening credit durably until it is ready.
+  if (deployPending && sources.prepareMemoryProblems) {
+    const deferred = (error: unknown) => {
+      if (!(error instanceof Error) || error.message !== "seat project check ended")
+        console.error(`[seat tick] memory problem preparation deferred: ${redactMonitorText(error instanceof Error ? error.message : "unknown error")}`);
+    };
+    try { void Promise.resolve(sources.prepareMemoryProblems()).then(() => { memoryProblemsReady = true; }, deferred); }
+    catch (error) { deferred(error); }
+  } else if (!deployPending) {
+    await sources.prepareRead?.();
+    memoryProblemsReady = true;
+  }
+  /* Each phase rebuilds the whole task state at least once; the event loop
+     runs between them so one check is never one long block (#1987). The
+     phases already read fresh state, as they do after any real I/O. */
+  await yieldToRuntime();
+
+  // Provisional-seat reconciliation and source preparation have settled.
+  // Quota continuations own their original request. Ordinary agenda wakes
+  // must not race them or turn a provider failure into a different request.
+  if (sources.recoverQuota && await sources.recoverQuota(canonical)) {
+    const record: SeatTickRunRecord = { schemaVersion: 1, at: new Date(sources.now()).toISOString(), project: canonical,
+      seatEpoch: sources.seatFor(canonical).active?.seatEpoch ?? null, verdict: "refused", reasons: [], items: 0,
+      deferred: 0, eventsThrough: 0, delivery: null, detail: "seat quota recovery retains the unanswered request" };
+    appendRecord(record);
+    return record;
+  }
+
+  /* Then, before anything else is READ, let alone decided: settle the wake
+     this project left outstanding. It comes before the rest because both of
+     its answers change what this check may conclude — a landing moves the event cursor
+     the gather pages from and starts the hourly bound, and a rotation means
+     taking the payload back out of the queue the row carried it across the
+     rotation for. */
+  const opening = sources.now();
+  const openingSeat = sources.seatFor(canonical).active ?? null;
+  const openingInterval = wakeIntervalFor(canonical, opening, sources);
+  /* Every attempt this check finds unresolved, for the one card the project
+     carries for them; written once, after the send, from the final row. */
+  const unresolved: UnresolvedAttempt[] = [];
+  let openingRow = readState(canonical);
+  const openingRecipient = openingSeat?.conversationId ? { conversationId: openingSeat.conversationId, seatEpoch: openingSeat.seatEpoch } : null;
+  const creditOwed = openingRow.memoryProblemCreditOwed;
+  if (memoryProblemsReady) {
+    if (creditOwed) sources.memoryProblems?.(canonical, creditOwed.shown, creditOwed.recipient);
+    sources.memoryProblems?.(canonical, openingRow.itemsShown ?? [], openingRecipient);
+  } else {
+    const shown = [...new Set([...(creditOwed?.shown ?? []), ...(openingRow.itemsShown ?? [])])].slice(-2_000);
+    if (shown.length) {
+      const owed = { shown, recipient: creditOwed?.recipient ?? openingRecipient };
+      await seatTickMutation("writeState", () => writeState(canonical, { ...openingRow, memoryProblemCreditOwed: owed }));
+      openingRow = readState(canonical);
+    }
+  }
+  let opened = seatTickStateForEpoch(openingRow, openingSeat?.seatEpoch ?? null);
+  if (memoryProblemsReady && sources.memoryProblems && opened.memoryProblemCreditOwed) {
+    opened = { ...opened, memoryProblemCreditOwed: undefined };
+    await seatTickMutation("writeState", () => writeState(canonical, opened));
+  }
+  if (openingSeat?.conversationId) {
+    const reachability = await hostReachabilityFor({ ...openingSeat, conversationId: openingSeat.conversationId });
+    openingReachability = { conversationId: openingSeat.conversationId, seatEpoch: openingSeat.seatEpoch, observation: reachability };
+    if (!opened.unreachableSince && reachability.deadHost && reachability.current()) {
+      const observedAt = new Date(sources.now()).toISOString();
+      const fresh = seatTickStateForEpoch(readState(canonical), openingSeat.seatEpoch);
+      opened = fresh.unreachableSince ? fresh : { ...fresh,
+        unreachableSince: observedAt, unreachableBacklogSince: fresh.lastWakeAt ?? observedAt };
+      await seatTickMutation("writeState", () => writeState(canonical, opened));
+      opened = seatTickStateForEpoch(readState(canonical), openingSeat.seatEpoch);
+    }
+  }
+  /* Whether the project came into this check with anything its card could be
+     describing — so a check that finds it all gone closes the card, and a
+     project that never had one asks nothing of the board. The refusal run is
+     read off the row BEFORE the epoch scoping, which drops it: a rotation is
+     one of the things that ends the run, and the check that sees the rotation
+     is the one that has to close the card the run left open. */
+  const openedRun = !!openingRow.refusals;
+  const openedStanding = !!(opened.outstandingWake || opened.retiredWakes?.length || openedRun);
+  /* Retired attempts first (#1594), so an attempt this check is about to retire
+     is asked of its holder by the NEXT check rather than twice by this one. */
+  const drained = await reconcileRetiredWakes({
+    project: canonical,
+    state: opened,
+    sources,
+    appendRecord,
+    writeState,
+    unresolved,
+    at: new Date(opening).toISOString(),
+    now: opening,
+    wakeIntervalMs: openingInterval,
+  });
+  await yieldToRuntime();
+  const settled = await reconcileOutstandingWake({
+    project: canonical,
+    state: drained,
+    seat: openingSeat,
+    sources,
+    appendRecord,
+    writeState,
+    unresolved,
+    deliver: message => deliverWake({ ...message, admissionGuard: retryAdmission?.guard,
+      recoveryAuthorityGuard: retryAdmission?.authorityGuard }),
+    refreshWake: async (state, wake) => {
+      const deployment = await gatherSeatTickDeployInput(canonical, state, policy, sources);
+      let input = deployment ?? await refreshSeatTickEvidence(await gatherSeatTickInput(canonical, state, policy, sources), sources);
+      let issues: readonly ProposalIssue[] = [];
+      if (needsWorkSources(seatTickDecision(input).verdict)) {
+        issues = await (dependencies.proposalIssues ?? defaultProposalIssues)(canonical, sources);
+        input = await refreshSeatTickEvidence(input, sources);
+      }
+      const verdict = seatTickDecision(input).verdict;
+      if (!input.seat || input.seat.seatEpoch !== wake.seatEpoch || input.seat.conversationId !== wake.conversationId
+        || (verdict.kind !== "wake" && verdict.kind !== "proactive")) return null;
+      const { text, commit } = alarmPayload(input, verdict, issues);
+      return { text, commit };
+    },
+    mayDispatch: async () => {
+      if ((opened.authIncident && opened.authIncident.recoveredThrough === undefined) || activeDrain()) {
+        admissionDetail = activeDrain() ? "AUTO_UPDATE_DRAIN" : "seat-auth-failed";
+        return false;
+      }
+      const seat = await seatInput(canonical, policy, sources);
+      if (seat && !seatTurnProgressing(seat)) {
+        const outcome = await sources.seatTurnOutcome?.(seat.conversationId) ?? null;
+        if (outcome && openSeatAuthIncident(canonical, seat, outcome, opened.authRecoveredThrough)) {
+          admissionDetail = "seat-auth-failed";
+          return false;
+        }
+      }
+      retryAdmission = seat?.conversationId ? await admissionFor({ ...seat, conversationId: seat.conversationId }) : null;
+      return retryAdmission !== null;
+    },
+    admissionReason: () => admissionDetail,
+    retryIntervalMs: policy.checkIntervalMs,
+    settingsUpdatedAt: settingsUpdatedAtFor(canonical, sources),
+    at: new Date(opening).toISOString(),
+    now: opening,
+    wakeIntervalMs: openingInterval,
+  });
+
+  await yieldToRuntime();
+  const priorityInput = await gatherSeatTickDeployInput(canonical, settled, policy, sources);
+  const maintenanceDetails: string[] = [];
+  try { const detail = !priorityInput && await dependencies.curation?.reconcile(canonical); if (detail) maintenanceDetails.push(detail); }
+  catch (error) { maintenanceDetails.push(`curation reconcile: ${redactMonitorText(error instanceof Error ? error.message : "failed")}`); }
+  try { const detail = !priorityInput && await dependencies.release?.reconcile(canonical); if (detail) maintenanceDetails.push(detail); }
+  catch (error) { maintenanceDetails.push(`release reconcile: ${redactMonitorText(error instanceof Error ? error.message : "failed")}`); }
+  try { const detail = !priorityInput && await dependencies.maintenance?.reconcile(canonical); if (detail) maintenanceDetails.push(detail); }
+  catch (error) { maintenanceDetails.push(`maintenance reconcile: ${redactMonitorText(error instanceof Error ? error.message : "failed")}`); }
+  const gathered = priorityInput ?? await gatherSeatTickInput(canonical, settled, policy, sources);
+  await yieldToRuntime();
+  /* The gather's own row, not the one it was handed: a first check seals the
+     event cursor at the journal head while reading it, and re-deriving the row
+     from `settled` here would drop the seal and read the whole journal as
+     unread again at the next check. */
+  let input = priorityInput ?? await refreshSeatTickEvidence(gathered, sources);
+  input = { ...input, state: seatTickStateForEpoch(input.state, input.seat?.seatEpoch ?? null) };
+  // Outcomes are visible even when the seat needs no wake or operator answer.
+  if (!priorityInput) await sources.recordRuleReports?.(input.project, new Date(input.now).toISOString());
+  const authDetail = await recoverSeatAuthentication(input, sources, readState, writeState, ensureCard, dependencies.seatAuth ?? {});
+  const autoRotateDetail = priorityInput ? null : await runSeatAutoRotation(input, sources, readState, writeState, ensureCard, deliver, dependencies.seatAutoRotation ?? {});
+  let proposalIssues: readonly ProposalIssue[] = [];
+  if (needsWorkSources(seatTickDecision(input).verdict)) {
+    proposalIssues = await (dependencies.proposalIssues ?? defaultProposalIssues)(input.project, sources);
+    input = await refreshSeatTickEvidence(input, sources);
+  }
+  if (priorityInput) {
+    const refreshed = await gatherSeatTickDeployInput(canonical, input.state, policy, sources, input.reports ?? null);
+    if (!refreshed) throw new SeatTickEvidenceRefreshCanceledError(input.state.pullRequestGap);
+    input = refreshed;
+  }
+  const at = new Date(input.now).toISOString();
+  const mcpHealth = input.seat ? mcpHealthFor(input.seat, input.now) : null;
+  if (input.seat && (mcpHealth?.status !== "untracked" || mcpHealth.transport === "http")) {
+    try {
+      ensureCard(input.project, {
+        ref: "seat-viewer-mcp-unavailable", kind: "mcp-unavailable",
+        detail: mcpHealth!.status === "dead"
+          ? `${mcpHealth!.detail}; ${admissionDetail ?? "host recovery will be checked"}; next check ${new Date(input.now + policy.checkIntervalMs).toISOString()}. Check the seat conversation; rotate the seat if recovery remains unavailable.`
+          : mcpHealth!.detail,
+        state: mcpHealth!.status === "dead" ? "open" : "resolved",
+        instance: String(input.seat.seatEpoch),
+      }, new Date(input.now).toISOString());
+    } catch (error) {
+      console.error("[seat tick] MCP health card write failed", error instanceof Error ? error.name : "unknown");
+    }
+  }
+  /* Every settled deploy gets its board snapshot before anything is decided
+     or sent (docs/design/orchestrator-reports.md §3.8), so a deploy first seen
+     by the check that announces it already has one when the seat reports. It
+     reads the runtime's ledger, not the seat's record, so the operator's
+     deploys and one started before a rotation get one too. A failure costs
+     the task list of one report, never the check. */
+  try {
+    sources.recordDeploySnapshots?.(input.project);
+  } catch (error) {
+    console.error("[seat tick] deploy snapshot failed", error instanceof Error ? error.name : "unknown");
+  }
+  assertSeatTickWork();
+  const decision = seatTickDecision(input);
+
+  /* An expiry that passed is already reflected in everything above — the
+     reading applies it wherever the record is read — so this write changes no
+     behaviour. What it changes is the RECORD: a row that still says "off"
+     beside a tick that is ticking is the kind of disagreement someone reads
+     off the board at the worst possible moment. */
+  if (input.settings.autonomy?.endReason === "expired") {
+    try { assertSeatTickWork(); expireSeatAutonomy(input.project, input.now); }
+    catch (error) { console.error("[seat tick] autonomy expiry could not be persisted", error instanceof Error ? error.name : "unknown"); }
+  }
+  if (input.settings.lapsed) {
+    try {
+      if (dependencies.writeSettings) dependencies.writeSettings(input.project, seatTickSettingsAfterLapse(input.project, input.settings));
+      else { assertSeatTickWork(); expireSeatSchedule(input.project, input.now, SEAT_TICK_WAKE_INTERVAL_MS); }
+    } catch (error) {
+      console.error("[seat tick] lapsed settings could not be persisted", error instanceof Error ? error.name : "unknown");
+    }
+  }
+
+  let state = decision.state;
+  if (priorityInput && decision.verdict.kind === "wake") {
+    // A deploy-only observation has not established that older stalls cleared.
+    delete decision.verdict.activeStallTokens;
+  }
+  for (const card of decision.cards) {
+    let carded = false;
+    try {
+      carded = ensureCard(input.project, card, at);
+    } catch (error) {
+      console.error("[seat tick] card write failed", error instanceof Error ? error.name : "unknown");
+    }
+    /* The outage is remembered as reported only once the report EXISTS (#1298).
+       The decision names the row to write and the board write is what earns it:
+       a write that threw, or that the board refused, leaves the row unreported,
+       so the next check raises the same card again instead of the tick sitting
+       on a memory of having told an operator who was never told. A write that
+       succeeded — or replayed this outage's own receipt — is the telling. */
+    if (carded && card.kind === "source-unreadable") {
+      if (card.ref === seatTickSourceGapRef("pull-requests") && decision.reportedSourceGap) state = { ...state, pullRequestGap: decision.reportedSourceGap };
+      if (card.ref === seatTickSourceGapRef("children") && decision.reportedChildrenGap) state = { ...state, childrenGap: decision.reportedChildrenGap };
+    }
+  }
+
+  let delivery: SeatTickRunRecord["delivery"] = null;
+  /* Why this check sent nothing, when what stopped it was a fence rather than
+     a quiet board (#1746). A mute tick and a quiet one wrote the same line
+     before this. */
+  let fenceDetail: string | null = null;
+  /* Why a wake this check DID dispatch reached nobody (#1771). A layer that
+     refuses a send answers with its reason, and the controller used to throw
+     that reason away: the journal line said "failed", the card said the
+     attempt was unresolved, and nothing anywhere said what had refused it or
+     why. A refusal an operator cannot read is a refusal nobody acts on. */
+  let sendDetail: string | null = null;
+  let verdict = decision.verdict;
+
+  if ((verdict.kind === "wake" || verdict.kind === "proactive") && input.seat) {
+    /* The note is shown in full only when this seat's last landed wake did not
+       already carry this exact text (#2030). The row is the epoch-scoped one,
+       so a successor's first wake still carries it. */
+    const clientMessageId = wakeClientMessageId(input.project, input.seat.seatEpoch, verdict, {
+      fingerprint: input.changeFingerprint,
+      lastWakeAt: input.state.lastWakeAt,
+      releasedWake: input.state.releasedWake ?? null,
+      /* The same row the message below reads its prompt from, read once: the
+         identity and the text have to move together or they are exactly the
+         disagreement this key exists to prevent. */
+      operatorInstructions: input.settings.reason,
+      instructionLines: input.settings.instructionLines,
+      monitorPrompt: input.settings.monitorPrompt,
+    });
+    state = { ...state, wakeDecidedSince: state.wakeDecidedSince ?? state.outstandingWake?.preparedAt ?? at };
+    const payloadVerdict = verdict;
+    const { text, commit, renderedVerdict } = withViewerOperation("seat-tick.payload", () => alarmPayload(input, payloadVerdict, proposalIssues, new Date(gathered.now).toISOString()));
+    verdict = renderedVerdict;
+
+    /* The prompt above came off the settings row this check read, not out of
+       anything the controller carries between checks or between seats: the row
+       is the project's, so an instruction a seat left for its own monitor is
+       still on the next check's wake, and still on the wake the successor gets
+       after a rotation retires the seat that wrote it. (#1280)
+
+       The seat epoch is re-read here, one step before the send, for the same
+       reason the retirement sweep re-checks: a rotation that landed while this
+       check was gathering must not have its predecessor woken. */
+    const current = sources.seatFor(input.project).active;
+    const rotated = !current
+      || current.seatEpoch !== input.seat.seatEpoch
+      || current.conversationId !== input.seat.conversationId;
+    /* A prepared wake retains its original key until settlement. Once admitted
+       to transport its payload is frozen; only a returned refusal with proven
+       absence permits rebuilding that alarm from current sources.
+
+       What may withhold this project's next wake is one bounded fence, read
+       here and by every surface that reports it (#1746): the outstanding
+       attempt, or a retired one addressed to the conversation about to be
+       woken — a seat re-designated BACK onto it makes the duplicate real again
+       (#1594) — and in both cases only while the attempt is inside its age
+       bound. Past the bound the opening reconcile has already retired it, and
+       a fence nothing can ever settle is not a reason to leave a seat unwoken
+       for a second day. */
+    const fence = seatTickWakeFence(state, { conversationId: input.seat.conversationId }, input.now, input.settings.wakeIntervalMs);
+    const withheld = fence !== null;
+    /* The cursor then moves past everything this check READ, not only what
+       the message listed: the terminal events are the ones carried, and the
+       routine progress between them is what the seat is deliberately not
+       told about one line at a time. Anything the page bound left behind
+       keeps its place and is offered again. Terminal children are recorded
+       only as far as the wake names them (#1465). */
+
+    /* The refusal circuit: attempts released one after another on the same
+       permanent refusal. A seat that cannot take a wake is not sent another
+       until something that could change that has happened. */
+    const refusals = seatTickActiveRefusalRun(state, refusalBasis(input.seat.seatEpoch, state, input.settings.updatedAt));
+    // A gone seat starts its replacement host and MCP through delivery.
+    // The prepared wake keeps its key until the holder proves its outcome.
+    if (rotated) {
+      delivery = { clientMessageId, outcome: "seat-rotated" };
+    } else if (activeDrain()) {
+      // Proposal preparation may have awaited the forge while admission closed.
+      // No attempt has entered transport; leave its work for the release tick.
+      delivery = { clientMessageId, outcome: "update-held" };
+      fenceDetail = "new seat work is held for the automatic update";
+    } else if (state.authIncident && state.authIncident.recoveredThrough === undefined && (state.authIncident.rotation.state !== "rotated"
+      || state.authIncident.seatEpoch !== input.seat?.seatEpoch)) {
+      delivery = { clientMessageId, outcome: "seat-auth-failed" };
+      fenceDetail = authDetail;
+    } else if (mcpHealth?.status === "dead" && !await admissionFor(input.seat)) {
+      delivery = { clientMessageId, outcome: "seat-mcp-unavailable" };
+      fenceDetail = `${mcpHealth.detail}; rotate the seat`;
+    } else if (withheld) {
+      delivery = { clientMessageId, outcome: "deferred-outstanding" };
+      fenceDetail = seatTickFenceSentence(fence!);
+    } else if (seatTickRefusalCircuitOpen(refusals)) {
+      delivery = { clientMessageId, outcome: "refusal-circuit" };
+      fenceDetail = seatTickRefusalCircuitSentence(refusals!);
+    } else if (commit) {
+      const wake = {
+        clientMessageId, conversationId: input.seat.conversationId, seatEpoch: input.seat.seatEpoch,
+        operationId: null, commit, text, preparedAt: at,
+      };
+      const accounting = state.accounting ? tickAccounting(state.accounting.filename, input.project) : null;
+      /* One prepared attempt per project, whichever store holds the row. The
+         accounting's own admission is the fence in production; a row with no
+         accounting beside it answers the same question here, because an age
+         bound that overwrote an attempt still in a holder's queue would put
+         the second wake in flight that the bound was never meant to license
+         (#1746). */
+      const prepared = accounting ? await seatTickMutation("prepare", () => accounting.prepare(state, wake)) : !state.outstandingWake;
+      if (!prepared) {
+        /* A refusal moves no revision, so this check's own state — its gap run,
+           its stall memory, its sealed cursor — is still the row's to write.
+           Only a row another controller moved underneath is taken as it now
+           stands. A prepare the accounting refused for want of a finished
+           migration is named as such (#1465): the children gap beside it
+           carries the same condition to the board, and the journal must not
+           read as a wake merely waiting behind another. */
+        const fresh = accounting ? accounting.readState() : state;
+        if (fresh.accounting?.revision !== state.accounting?.revision) state = fresh;
+        delivery = { clientMessageId, outcome: fresh.accounting?.gap ? "accounting-blocked" : "deferred-outstanding" };
+        /* A prepare refused for want of an attempt slot is the fence too, and
+           it is named the same way rather than left as a bare deferral: either
+           another controller's attempt, arrived between this check's read and
+           its write, or this row's own attempt, which the opening reconcile
+           reached the age bound of and still declined to retire. */
+        const raced = fresh.accounting?.gap
+          ? null
+          : seatTickReportedFence(fresh, { conversationId: input.seat.conversationId }, input.now, input.settings.wakeIntervalMs);
+        if (raced) fenceDetail = seatTickFenceSentence(raced);
+      } else {
+        state = accounting ? accounting.readState() : { ...state, outstandingWake: wake };
+        if (!accounting) await seatTickMutation("writeState", () => writeState(input.project, state));
+        // Preparation is durable before transport, and seat authority is re-read afterward.
+        const authority = sources.seatFor(input.project).active;
+        if (!authority || authority.seatEpoch !== wake.seatEpoch || authority.conversationId !== wake.conversationId) {
+          delivery = { clientMessageId, outcome: "seat-rotated" };
+          // This invocation has not entered transport, so non-delivery is proven.
+          if (accounting) {
+            await seatTickMutation("cancelUndispatched", () => accounting.cancelUndispatched(wake));
+            state = accounting.readState();
+          } else state = { ...state, outstandingWake: null };
+        } else {
+          const token = accounting ? await seatTickMutation("dispatch.begin", () => accounting.beginDispatch(wake, new Date(sources.now() + (seatTickWorkRemainingMs() ?? policy.checkIntervalMs / 4)).toISOString())) : null;
+          if (accounting) state = accounting.readState();
+          let outcome: DeliveryOutcome | null = null;
+          try {
+            if (accounting && !token) throw new Error("wake dispatch already claimed");
+            const admission = await admissionFor(input.seat);
+            if (!admission) throw new DeliveryAdmissionRefusedError("seat-mcp-unavailable");
+            /* A wake waits for the seat to go idle: the default policy would
+               interrupt a turn the seat or the operator has running. */
+            const message = { pid: null, path: authority.path ?? input.seat.path ?? "", conversationId: authority.conversationId,
+              clientMessageId, text, images: [], origin: delegatusMessageOrigin("seat-tick", input.project), policy: "queue" as const,
+              admissionGuard: admission.guard, recoveryAuthorityGuard: admission.authorityGuard };
+            outcome = token ? await dispatchCall.run({ clientMessageId, token }, () => deliverWake(message)) : await deliverWake(message);
+            delivery = { clientMessageId, outcome: deliveryOutcomeLabel(outcome) };
+            sendDetail = sendRefusalDetail(outcome);
+          } catch (error) {
+            if (error instanceof DeliveryAdmissionRefusedError) {
+              outcome = { ok: false, outcome: "failed", status: 409, code: error.code, error: error.message, admission: "refused" };
+              delivery = { clientMessageId, outcome: error.code };
+            } else delivery = { clientMessageId, outcome: "unreturned" };
+            // Missing receipts do not authorize forgetting a prepared attempt.
+            sendDetail = `the transport call for the wake did not return: ${redactBounded(error instanceof Error ? error.message : "unknown error", REASON_LIMIT)}`;
+          }
+          if (accounting && token) {
+            state = accounting.readState();
+            if (outcome && state.outstandingWake?.dispatch?.token === token && state.outstandingWake.dispatch.state === "active") {
+              const returnedOutcome = outcome;
+              await seatTickMutation("dispatch.return", () => accounting.returnedDispatch(clientMessageId, token,
+                !returnedOutcome.ok && !returnedOutcome.operationId && returnedOutcome.actuation !== "started" && returnedOutcome.resend !== "verify-first", returnedOutcome.operationId));
+            }
+            state = accounting.readState();
+          }
+          const ownsDispatch = !accounting || (state.outstandingWake?.clientMessageId === clientMessageId && state.outstandingWake.dispatch?.token === token);
+          if (ownsDispatch && outcome && wakeReached(outcome)) {
+            const landed = seatTickWakeCommit(state, commit, input.now);
+            if (accounting) {
+              await seatTickMutation("settle", () => accounting.settle(clientMessageId, landed, "landed", null, state.outstandingWake ?? undefined));
+              state = accounting.readState();
+            } else state = landed;
+          } else if (ownsDispatch) {
+            if (outcome?.operationId && state.outstandingWake) {
+              state = { ...state, outstandingWake: { ...state.outstandingWake, operationId: outcome.operationId } };
+              if (accounting) { await seatTickMutation("writeState", () => accounting.writeState(state)); state = accounting.readState(); }
+              else await seatTickMutation("writeState", () => writeState(input.project, state));
+            }
+            /* The record is asked for what became of the send, whatever the
+               transport answered: a refusal's shape proves nothing about which
+               transport refused or what it had reserved first. No re-dispatch
+               follows a send inside the same check; the next check's opening
+               reconcile is where a same-key recovery may happen (#1465). */
+            state = await reconcileOutstandingWake({ project: input.project, state,
+              seat: sources.seatFor(input.project).active ?? null, sources, appendRecord, writeState, unresolved, at, now: input.now,
+              wakeIntervalMs: input.settings.wakeIntervalMs, retryIntervalMs: policy.checkIntervalMs, attemptReason: sendDetail });
+          }
+        }
+      }
+    }
+  }
+
+  await seatTickMutation("writeState", () => writeState(input.project, state));
+  const alarm = seatTickDeliveryAlarm(state, input.now);
+  const blockerCard = standingWakeCard(state,
+    seatTickActiveRefusalRun(state, input.seat ? refusalBasis(input.seat.seatEpoch, state, input.settings.updatedAt) : null),
+    unresolved, openedStanding, openedRun);
+  const standing = alarm ? { ref: SEAT_TICK_WAKE_UNRESOLVED_REF, kind: "wake-unresolved" as const, state: "open" as const,
+    attempt: alarm.clientMessageId ?? undefined, instance: alarm.clientMessageId ?? alarm.since,
+    detail: [alarm.detail, blockerCard?.detail].filter(Boolean).join("; ") } : blockerCard;
+  if (standing) {
+    try {
+      ensureCard(input.project, standing, at);
+    } catch (error) {
+      console.error("[seat tick] card write failed", error instanceof Error ? error.name : "unknown");
+    }
+  }
+  try { const detail = !activeDrain() && await dependencies.curation?.launchIfDue(input); if (detail) maintenanceDetails.push(detail); }
+  catch (error) { maintenanceDetails.push(`curation launch: ${redactMonitorText(error instanceof Error ? error.message : "failed")}`); }
+  try { const detail = await dependencies.release?.launchIfDue(input); if (detail) maintenanceDetails.push(detail); }
+  catch (error) { maintenanceDetails.push(`release launch: ${redactMonitorText(error instanceof Error ? error.message : "failed")}`); }
+  try { const detail = !activeDrain() && await dependencies.maintenance?.launchIfDue(input); if (detail) maintenanceDetails.push(detail); }
+  catch (error) { maintenanceDetails.push(`maintenance launch: ${redactMonitorText(error instanceof Error ? error.message : "failed")}`); }
+  const record: SeatTickRunRecord = {
+    schemaVersion: 1,
+    at,
+    project: input.project,
+    seatEpoch: input.seat?.seatEpoch ?? null,
+    verdict: verdict.kind,
+    reasons: verdict.kind === "wake" ? verdict.reasons.map((reason) => reason.kind) : [],
+    items: verdict.kind === "wake" ? verdict.items.length : 0,
+    deferred: verdict.kind === "wake" ? verdict.deferred : 0,
+    eventsThrough: state.eventsThrough ?? 0,
+    delivery,
+    detail: [alarm?.detail, rollbackDetail, authDetail, autoRotateDetail, recoveryDetail, admissionDetail, verdictDetail(verdict), fenceDetail, sendDetail, ...maintenanceDetails, seatTickSkippedSources()].filter((part): part is string => !!part).join("; ") || null,
+  };
+  appendRecord(record);
+  return record;
+}
+
+/**
+ * BOUND THE PROVISIONAL WINDOW WITH THE DRIVER THAT ALREADY EXISTS (#1757).
+ *
+ * A seat activated on a durably accepted spawn is provisional until the Viewer
+ * can resolve its conversation. The routes reconcile that window whenever one
+ * is called, and if nobody calls one the project keeps a seat nothing can read
+ * — the board still showing its composer — for as long as that lasts. The
+ * incident's operator waited a morning.
+ *
+ * This tick is the in-process clock the release that owns traffic already runs,
+ * its project set is built from the active seats, and it comes round on its own
+ * every few minutes. So the same reconciliation runs here, unchanged in
+ * substance: readable outranks the receipt, only a terminally failed launch
+ * rolls a seat back, and an unsettled launch is left exactly where it is.
+ *
+ * It RECONCILES ONLY. It starts nothing, sends nothing, and waits on no launch.
+ * A reconciliation that throws is logged and the check goes on — a repair that
+ * could not run must not cost the project its check.
+ *
+ * Imported lazily, for the reason {@link releaseOwnsTraffic} is: the seat
+ * command's graph reaches the spawn route, and the tick has no business pulling
+ * that into its static imports.
+ */
+async function reconcileProvisionalSeat(
+  project: string,
+  dependencies: SeatTickControllerDependencies,
+): Promise<string | null> {
+  try {
+    const reconcile = dependencies.reconcileSeat ?? (async (target: string) => {
+      const { reconcileActiveOrchestratorSeat } = await import("@/lib/orchestrator/seatCommand");
+      return reconcileActiveOrchestratorSeat(target);
+    });
+    const rolledBack = await reconcile(project);
+    if (!rolledBack) return null;
+    const restored = rolledBack.restored;
+    return `the seat this check opened on was stillborn and has been rolled back: ${redactMonitorText(rolledBack.terminalized.seat.intent.error ?? "no reason was recorded")}; ${restored?.conversationId
+      ? `the project is designated on ${restored.conversationId} again at epoch ${restored.seatEpoch}`
+      : "the project is left undesignated, which is what create_orchestrator answers"}`;
+  } catch (error) {
+    console.error("[seat tick] the active seat could not be reconciled", error instanceof Error ? error.name : "unknown");
+    return null;
+  }
+}
+
+/** The project's wake interval as it stands, for the bound on an attempt
+    (#1465): the settings row, expiry applied, and the default when the row
+    cannot be read — the same interval the decision applies to every wake. */
+/** When the project's tick settings were last written, or null when they
+    never were or cannot be read. */
+function settingsUpdatedAtFor(project: string, sources: SeatTickSources): string | null {
+  try {
+    return sources.settings(project).updatedAt ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function refusalBasis(seatEpoch: number, state: SeatTickProjectState, settingsUpdatedAt: string | null): SeatTickRefusalBasis {
+  return { seatEpoch, lastWakeAt: state.lastWakeAt, settingsUpdatedAt };
+}
+
+/**
+ * The one card this check leaves for the project's unresolved wakes, or null
+ * when it has nothing to say.
+ *
+ * The attempt that holds the project's wakes back comes first, so nothing —
+ * a retired attempt, a released one — ever stands in front of it (#1594); a
+ * standing refusal run rides along, because it is the one thing only an
+ * operator can end. Then the run on its own, then the newest attempt. With
+ * nothing unresolved and no run, a project that came into the check with
+ * something standing has its card closed: a wake landed, or every attempt was
+ * released.
+ */
+function standingWakeCard(state: SeatTickProjectState, run: SeatTickRefusalRun | null, unresolved: readonly UnresolvedAttempt[], openedStanding: boolean, openedRun: boolean): SeatTickCard | null {
+  const ref = SEAT_TICK_WAKE_UNRESOLVED_REF;
+  const newest = [...unresolved].sort((left, right) => Number(right.fencing) - Number(left.fencing)
+    || Date.parse(right.preparedAt) - Date.parse(left.preparedAt))[0];
+  if (newest?.fencing) {
+    const detail = run ? `${newest.detail}. ${seatTickRefusalCardDetail(run)}` : newest.detail;
+    return { ref, kind: "wake-unresolved", state: "open", attempt: newest.key, instance: newest.key, detail };
+  }
+  if (run) return { ref, kind: "wake-unresolved", state: "open", attempt: run.clientMessageId, instance: run.clientMessageId, detail: seatTickRefusalCardDetail(run) };
+  if (newest) return { ref, kind: "wake-unresolved", state: "open", attempt: newest.key, instance: newest.key, detail: newest.detail };
+  if (openedStanding && !state.outstandingWake && !state.retiredWakes?.length) return { ref, kind: "wake-unresolved", state: "resolved", detail: "" };
+  /* A run that ended this check — a landing, a rotation, a settings write —
+     leaves a card telling the operator to act on a seat that no longer needs
+     it. It is closed even while a fresh attempt is in flight; that attempt
+     opens a card of its own if it is still unresolved past its interval. */
+  if (openedRun) return { ref, kind: "wake-unresolved", state: "resolved", detail: "" };
+  return null;
+}
+
+function wakeIntervalFor(project: string, now: number, sources: SeatTickSources): number {
+  try {
+    return effectiveSeatTickSettings(sources.settings(project), now, SEAT_TICK_WAKE_INTERVAL_MS).wakeIntervalMs;
+  } catch {
+    return SEAT_TICK_WAKE_INTERVAL_MS;
+  }
+}
+
+async function defaultProposalIssues(project: string): Promise<ProposalIssue[]> {
+  try {
+    const repository = githubRepositoryOfRemote(recordedProjectRemote(project));
+    return repository ? [...(forgeCacheView().repository(repository)?.proposalIssues ?? [])] : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Whether this release still owns viewer traffic.
+ *
+ * Imported lazily: the module that answers this is the Viewer's node-side
+ * startup runtime, and pulling its dependency graph into the tick's static
+ * imports would put node: builtins on a path that has no business carrying
+ * them. An answer that cannot be read at all is read as "yes", the same way the
+ * authority check itself treats a missing target — a tick that silently stopped
+ * because an import hiccuped is a worse failure than the one being guarded.
+ */
+async function releaseOwnsTraffic(): Promise<boolean> {
+  try {
+    const { viewerReleaseOwnsTraffic } = await import("@/lib/viewerInstrumentation");
+    return viewerReleaseOwnsTraffic();
+  } catch (error) {
+    console.error("[seat tick] traffic authority is unreadable", error instanceof Error ? error.name : "unknown");
+    return true;
+  }
+}
+
+/**
+ * Every project the tick has an opinion about, checked once.
+ *
+ * The sweep opens by re-asking whether this release still owns traffic, and
+ * that question is the duplicate refusal that survives process replacement. The
+ * process-local flag behind {@link startSeatTick} cannot see a promoted
+ * successor at all: a deploy leaves the predecessor running with its timer
+ * armed, and both would sweep the same seats. The durable authority target is
+ * the one fact both processes can read, so the replaced release refuses, says
+ * so where the refusal outlives it, and stops its own clock — no lock, and no
+ * second answer to "who owns this seat".
+ *
+ * After that, one project's failure never stops the others: this is a sweep,
+ * not a transaction — and each project's own failure is a journal line of its
+ * own, written by {@link runSeatTickCheck}.
+ */
+/**
+ * Identity successions, at the tick's own boundary (#1874). A seat keyed by its
+ * folder's old identity moves to the new key, and the tick's own rows under the
+ * old key — its settings, and the accounting that holds its event cursor and
+ * outstanding wake — are carried to the new key when it has none, so the seat's
+ * next check continues rather than starting over. Idempotent, and a failure
+ * costs this pass only.
+ */
+function followProjectSuccessions(
+  record: (() => unknown[]) | undefined = recordSeatProjectSuccessions,
+  log: (line: string) => void = (line) => console.error(line),
+): void {
+  try {
+    const recorded = record();
+    if (recorded.length > 0) log(`[seat tick] recorded ${recorded.length} project identity succession(s) for seated projects`);
+    const settings = readSeatTickSettingsFile();
+    for (const [project, row] of Object.entries(settings)) {
+      const current = canonicalOrchestratorProject(project);
+      if (current !== project && !settings[current]) writeSeatTickSettings(current, { ...row, project: current });
+    }
+    const states = readSeatTickStateFile();
+    for (const [project, row] of Object.entries(states)) {
+      const current = canonicalOrchestratorProject(project);
+      if (current !== project && !states[current]) writeSeatTickState(current, { ...row, accounting: undefined });
+    }
+  } catch (error) {
+    log(`[seat tick] project identity succession failed: ${error instanceof Error ? error.name : "unknown"}`);
+  }
+}
+
+/** A Turbo change the seat made through the tool lands in the store from
+    another process; the Viewer's sweep notices it here, once per pass. */
+function kickTurboWork(project: string, kick: ((project: string) => void) | undefined): void {
+  try {
+    const row = readTurboSettings(project);
+    if (![row.turbo, ...(row.turboHistory ?? [])].some(episode => episode && !episode.revertedAt)) return;
+    if (kick) kick(project);
+    else void import("./turboRuntime").then(({ kickTurbo }) => kickTurbo(project)).catch(error => {
+      console.error(`[seat tick] turbo sweep failed: ${error instanceof Error ? error.name : "unknown"}`);
+    });
+  } catch (error) {
+    console.error(`[seat tick] turbo discovery failed: ${error instanceof Error ? error.name : "unknown"}`);
+  }
+}
+
+export async function reconcileSeatTick(dependencies: SeatTickControllerDependencies = {}): Promise<SeatTickRunRecord[]> {
+  const sources = dependencies.sources ?? defaultSeatTickSources();
+  const appendRecord = dependencies.appendRecord ?? appendSeatTickRecord;
+  if (!await (dependencies.ownsTraffic ?? releaseOwnsTraffic)()) {
+    const refusal = "this release no longer owns viewer traffic, so the seats belong to the promoted one";
+    console.error(`[seat tick] refused: ${refusal}`);
+    try {
+      appendRecord({
+        schemaVersion: 1,
+        at: new Date().toISOString(),
+        project: "",
+        seatEpoch: null,
+        verdict: "refused",
+        reasons: [],
+        items: 0,
+        deferred: 0,
+        eventsThrough: 0,
+        delivery: null,
+        detail: `the seat tick sweep was refused and this process's clock stopped: ${refusal}`,
+      });
+    } catch {
+      /* The log line above already carries the refusal; an unwritable journal
+         must not turn a refusal into a crash. */
+    }
+    stopSeatTick();
+    return [];
+  }
+  followProjectSuccessions(dependencies.recordSuccessions);
+  const records: SeatTickRunRecord[] = [];
+  const projects = new Set(seatTickProjects(sources));
+  // Recovery must settle a curator whose project no longer has a seat or open work.
+  const incumbent = machinePass();
+  if (incumbent) projects.add(canonicalOrchestratorProject(incumbent.project));
+  // Each project starts independently. Its own deadline includes every phase;
+  // an overdue project never holds the roster behind its await.
+  const checked = await Promise.all([...projects].sort().map(project => checkSeatTickProject(project, {
+    ...dependencies, sources, ownsTraffic: dependencies.ownsTraffic ?? releaseOwnsTraffic,
+    release: dependencies.release === undefined ? releaseControllerForSources(sources) : dependencies.release,
+    curation: dependencies.curation === undefined ? productionCurationController(sources) : dependencies.curation,
+    maintenance: dependencies.maintenance === undefined ? productionBoardMaintenanceController(sources) : dependencies.maintenance,
+  })));
+  records.push(...checked.filter((record): record is SeatTickRunRecord => record !== null));
+  return records;
+}
+
+type ActiveProjectCheck = { promise: Promise<SeatTickRunRecord | null>; work?: SeatTickWork; owed: boolean };
+function checkSeatTickProject(project: string, dependencies: SeatTickControllerDependencies): Promise<SeatTickRunRecord | null> {
+  const checks = tickHost.__llvSeatTickProjects ??= new Map();
+  const active = checks.get(project);
+  if (active) {
+    active.owed = true;
+    console.error(`[seat tick] project held: ${active.work?.detail() ?? `project=${project}; opening`}; retry owed`);
+    return active.promise;
+  }
+  const entry: ActiveProjectCheck = { promise: Promise.resolve(null), owed: false };
+  checks.set(project, entry);
+  const generation = tickHost.__llvSeatTickGeneration;
+  entry.promise = (async () => {
+    try {
+      kickTurboWork(project, dependencies.turbo);
+      return await runSeatTickCheck(project, { ...dependencies, workStarted: work => {
+        entry.work = work;
+        dependencies.workStarted?.(work);
+      } });
+    } catch (error) {
+      console.error("[seat tick] check could not be journaled", error instanceof Error ? error.name : "unknown");
+      return null;
+    } finally {
+      if (checks.get(project) === entry) checks.delete(project);
+      if (entry.owed && generation === tickHost.__llvSeatTickGeneration) {
+        // A callback which arrived during this check is a fresh obligation.
+        // Coalesce it once; the new check re-reads all durable state.
+        void checkSeatTickProject(project, dependencies);
+      }
+    }
+  })();
+  return entry.promise;
+}
+
+const tickHost = globalThis as typeof globalThis & {
+  __llvSeatTickTimer?: ReturnType<typeof setInterval>;
+  __llvSeatTickRunning?: boolean;
+  __llvSeatTickGeneration?: number;
+  __llvSeatTickProjects?: Map<string, ActiveProjectCheck>;
+  __llvSeatTickPasses?: Map<symbol, number>;
+};
+
+/**
+ * Start the clock, or refuse out loud.
+ *
+ * The refusal is the requirement, not a nicety: two orchestrators ticking one
+ * project is a defect to make visible, and a silent early return is how a
+ * predecessor's schedule went on firing for hours next to its successor with
+ * nothing anywhere saying so. So a second start is logged AND journaled — the
+ * journal being the artifact that outlives both processes, which is the whole
+ * reason it exists.
+ *
+ * This refusal only covers a second start inside one process. The one that
+ * covers a second PROCESS is in {@link reconcileSeatTick}, which re-reads the
+ * durable traffic authority every sweep — a deployment candidate never starts
+ * controllers, and a release that has been promoted past stops sweeping the
+ * moment it notices. There is deliberately no cross-process lock behind either:
+ * a lock would be a second, weaker answer beside the authority both processes
+ * already read.
+ */
+export function startSeatTick(ports: {
+  clock?: () => number;
+  handoffHeld?: () => boolean;
+  drainHeld?: () => boolean;
+  recordSuccessions?: () => unknown[];
+  scheduleInterval?: (callback: () => void, delayMs: number) => ReturnType<typeof setInterval>;
+  sweep?: () => Promise<unknown>;
+  policy?: SeatTickPolicy | null;
+  log?: (line: string) => void;
+  appendRecord?: typeof appendSeatTickRecord;
+} = {}): boolean {
+  const log = ports.log ?? ((line: string) => console.error(line));
+  if (tickHost.__llvSeatTickTimer) {
+    const refusal = "this process already holds the seat tick — exactly one ticker per seat";
+    log(`[seat tick] refused: ${refusal}`);
+    try {
+      (ports.appendRecord ?? appendSeatTickRecord)({
+        schemaVersion: 1,
+        at: new Date().toISOString(),
+        project: "",
+        seatEpoch: null,
+        verdict: "refused",
+        reasons: [],
+        items: 0,
+        deferred: 0,
+        eventsThrough: 0,
+        delivery: null,
+        detail: `a second seat tick start was refused: ${refusal}`,
+      });
+    } catch {
+      /* The log line above already carries the refusal; an unwritable journal
+         must not turn a refusal into a crash. */
+    }
+    return false;
+  }
+  /* Boot: a seat keyed by its folder's old identity moves before anything
+     reads it (#1874), whether or not the tick itself is switched on. */
+  followProjectSuccessions(ports.recordSuccessions, log);
+  const policy = ports.policy === undefined ? seatTickPolicy() : ports.policy;
+  if (!policy) {
+    log("[seat tick] not started: LLV_SEAT_TICK_CHECK_MINUTES=0 turns the tick off");
+    return false;
+  }
+  const schedule = ports.scheduleInterval ?? ((callback, delayMs) => setInterval(callback, delayMs));
+  const sweep = ports.sweep ?? (() => reconcileSeatTick({ policy }));
+  const passes = tickHost.__llvSeatTickPasses ??= new Map();
+  const clock = ports.clock ?? (() => performance.now());
+  const generation = tickHost.__llvSeatTickGeneration;
+  const handoffHeld = ports.handoffHeld ?? (() => !!activeRestartGate(statePath("self-update", "auto-admission.json")));
+  const drainHeld = ports.drainHeld ?? (() => !!activeDrain());
+  const run = () => {
+    if (generation !== tickHost.__llvSeatTickGeneration) return;
+    const gate = handoffHeld() ? "restart-handoff" : drainHeld() ? "update-drain" : null;
+    if (gate) {
+      const at = new Date().toISOString();
+      const detail = `seat tick held: ${gate}; next check ${new Date(Date.parse(at) + policy.checkIntervalMs).toISOString()}`;
+      log(`[seat tick] ${detail}`);
+      try {
+        (ports.appendRecord ?? appendSeatTickRecord)({ schemaVersion: 1, at, project: "", seatEpoch: null,
+          verdict: "refused", reasons: [], items: 0, deferred: 0, eventsThrough: 0, delivery: null, detail });
+      } catch { /* The service log retains the hold if the journal is unavailable. */ }
+      return;
+    }
+    if (passes.size) {
+      const age = Math.round(clock() - Math.min(...passes.values()));
+      const projects = [...(tickHost.__llvSeatTickProjects?.values() ?? [])]
+        .map(entry => entry.work?.detail()).filter(Boolean).join(" | ");
+      log(`[seat tick] sweep-running; ageMs=${age}; state=${age >= policy.checkIntervalMs ? "long-running" : "running"}; ${projects || "project=discovery"}; checking due projects`);
+    }
+    const pass = Symbol();
+    passes.set(pass, clock());
+    tickHost.__llvSeatTickRunning = true;
+    void (async () => { await sweep(); })()
+      .catch((error) => console.error("[seat tick] sweep failed", error instanceof Error ? error.name : "unknown"))
+      .finally(() => {
+        passes.delete(pass);
+        tickHost.__llvSeatTickRunning = passes.size > 0;
+      });
+  };
+  // Poll at half the advertised interval; even a settlement just after a poll
+  // has room for its project budget before the one-interval delivery bound.
+  const timer = schedule(run, policy.checkIntervalMs / 2);
+  timer.unref?.();
+  tickHost.__llvSeatTickTimer = timer;
+  // Read durable stall observations immediately; a restart owes no new interval.
+  run();
+  return true;
+}
+
+export function seatTickIdle(): boolean {
+  return !tickHost.__llvSeatTickRunning && !tickHost.__llvSeatTickProjects?.size;
+}
+
+/** Test seam: the timer is process-global, so a suite must be able to start
+    from an unstarted one without reaching into module internals. */
+export function stopSeatTick(): void {
+  tickHost.__llvSeatTickGeneration = (tickHost.__llvSeatTickGeneration ?? 0) + 1;
+  for (const entry of tickHost.__llvSeatTickProjects?.values() ?? []) entry.work?.close();
+  tickHost.__llvSeatTickProjects?.clear();
+  tickHost.__llvSeatTickPasses?.clear();
+  const timer = tickHost.__llvSeatTickTimer;
+  if (timer) clearInterval(timer);
+  tickHost.__llvSeatTickTimer = undefined;
+  tickHost.__llvSeatTickRunning = false;
+}

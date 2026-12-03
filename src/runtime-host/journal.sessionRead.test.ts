@@ -1,0 +1,134 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, expect, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { RuntimeJournal } from "./journal";
+import { RuntimeHost } from "./host";
+import { runtimeScope } from "@/lib/runtime/contracts";
+
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "llv-session-read-"));
+afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
+
+test.each([
+  ["a pinned CLI", "0.162.1", {}],
+  ["an unpinned CLI admitted under a pin", "0.162.7", { unpinnedCli: { cliVersion: "0.162.7", cliSchemaDigest: "b".repeat(64) } }],
+])("the Codex protocol and capability receipt survives journal restart and keyed reads (%s)", (_name, version, unpinned) => {
+  const filename = path.join(root, `protocol-${version}.sqlite`);
+  const protocol = { schemaVersion: "0.162.1", schemaDigest: "a".repeat(64), experimentalApi: true,
+    provider: { webSearch: true, imageGeneration: false }, models: [{ id: "text-model", inputModalities: ["text"] }], anomalies: 2, ...unpinned };
+  let journal = new RuntimeJournal(filename);
+  try {
+    journal.append({ scope: runtimeScope("session", "conversation_protocol"), kind: "session-status", payload: {
+      hostKind: "codex-app-server", diagnostics: { executable: "codex", version, protocol },
+    } });
+    expect(journal.snapshot().sessions[0]?.diagnostics?.protocol).toEqual(protocol);
+    journal.close();
+    journal = new RuntimeJournal(filename);
+    expect(journal.readSession({ conversationId: "conversation_protocol" })?.diagnostics?.protocol).toEqual(protocol);
+  } finally { journal.close(); }
+});
+
+test("keyed RPC shares snapshot normalization, identity precedence and absence semantics", async () => {
+  const journal = new RuntimeJournal(path.join(root, "session.sqlite"));
+  for (const id of ["conversation_first", "conversation_second"]) journal.append({
+    scope: runtimeScope("session", id), kind: "session-status", payload: {
+      artifactPath: `/sessions/${id}.jsonl`, host: "hosted", hostKind: "codex-app-server", turn: "running",
+      liveTurn: { text: "large text ".repeat(100), turnId: "turn-one", items: [] },
+      voiceDeliveries: [{ deliveryId: "voice-one", responses: [{ responseId: "response-one", text: "retained body" }] }],
+    },
+  });
+  const snapshotSession = journal.snapshot().sessions[0]!;
+  expect(snapshotSession.retirementBlocked).toBeUndefined();
+  const expected = { ...snapshotSession, retirementBlocked: false };
+  const snapshotSpy = spyOn(journal, "snapshotJson");
+  const host = new RuntimeHost(journal);
+  try {
+    expect(await host.handle({ id: "read-one", method: "session-read", params: {
+      conversationId: expected.conversationId, artifactPath: "/sessions/conversation_second.jsonl",
+    } })).toEqual({ id: "read-one", ok: true, result: expected });
+    expect(journal.readSession({ artifactPath: expected.artifactPath! })).toEqual(expected);
+    expect(journal.readSession({ conversationId: "missing", artifactPath: expected.artifactPath! })).toEqual(expected);
+    expect(journal.readSession({ conversationId: "missing" })).toBeNull();
+    expect(await host.handle({ id: "invalid", method: "session-read", params: {} })).toMatchObject({ ok: false });
+    expect(await host.handle({ id: "invalid", method: "session-read", params: { conversationId: 42 } })).toMatchObject({ ok: false });
+    expect(snapshotSpy).not.toHaveBeenCalled();
+  } finally { snapshotSpy.mockRestore(); journal.close(); }
+});
+
+test("upgrade creates the artifact index without rewriting old projections or consumer cursors", () => {
+  const filename = path.join(root, "upgrade.sqlite");
+  let journal = new RuntimeJournal(filename);
+  journal.registerConsumer("pending-consumer");
+  journal.append({ scope: runtimeScope("session", "conversation_old"), kind: "session-status", payload: {
+    artifactPath: "/sessions/old.jsonl", host: "dead", turn: "idle", liveTurn: { text: "stale" },
+  } });
+  const expected = { ...journal.snapshot().sessions[0]!, retirementBlocked: false };
+  const pending = journal.unconsumedEvents("pending-consumer");
+  journal.close();
+  const legacy = new Database(filename);
+  legacy.exec("DROP INDEX session_artifact_path");
+  const bodies = legacy.query("SELECT state_json FROM entities ORDER BY kind,id").all();
+  legacy.close();
+  journal = new RuntimeJournal(filename);
+  try {
+    expect(journal.readSession({ artifactPath: "/sessions/old.jsonl" })).toEqual(expected);
+    expect(journal.unconsumedEvents("pending-consumer")).toEqual(pending);
+    const db = (journal as unknown as { db: Database }).db;
+    expect(db.query("SELECT state_json FROM entities ORDER BY kind,id").all()).toEqual(bodies);
+    expect(JSON.stringify(db.query("EXPLAIN QUERY PLAN SELECT state_json FROM entities WHERE kind='session' AND json_extract(state_json,'$.artifactPath')=? ORDER BY id LIMIT 1").all("/sessions/old.jsonl"))).toContain("session_artifact_path");
+  } finally { journal.close(); }
+});
+
+test("a faulted pre-upgrade journal serves keyed diagnostics without installing the new index", async () => {
+  const filename = path.join(root, "fault.sqlite");
+  const journal = new RuntimeJournal(filename);
+  journal.append({ scope: runtimeScope("session", "conversation_fault"), kind: "session-status", payload: { artifactPath: "/sessions/fault.jsonl" } });
+  journal.close();
+  const legacy = new Database(filename);
+  legacy.exec("DROP INDEX session_artifact_path; UPDATE events SET producer_kind='tampered' WHERE seq=1");
+  legacy.close();
+  const faulted = new RuntimeJournal(filename);
+  try {
+    const host = new RuntimeHost(faulted);
+    expect(faulted.isWritable()).toBe(false);
+    expect(await host.handle({ id: "fault-read", method: "session-read", params: { artifactPath: "/sessions/fault.jsonl" } })).toMatchObject({ ok: true, result: { conversationId: "conversation_fault" } });
+    const db = (faulted as unknown as { db: Database }).db;
+    expect(db.query("SELECT name FROM sqlite_master WHERE name='session_artifact_path'").get()).toBeNull();
+  } finally { faulted.close(); }
+});
+
+test("an event bound to a session revision is recorded only while the row still has it", async () => {
+  const journal = new RuntimeJournal(path.join(root, "fence.sqlite"));
+  const host = new RuntimeHost(journal);
+  const scope = runtimeScope("session", "conversation_fenced");
+  const status = (payload: Record<string, unknown>, expectedSessionRevision?: number) => ({ scope, kind: "session-status",
+    payload: { hostKind: "codex-app-server", ...payload }, ...(expectedSessionRevision === undefined ? {} : { expectedSessionRevision }) });
+  try {
+    journal.append(status({ host: "hosted", turn: "running", activeTurnId: "turn-one" }));
+    const read = journal.readSession({ conversationId: "conversation_fenced" })!;
+    /* A new owner publishes after the reading; the stale verdict is refused whole. */
+    journal.append(status({ host: "hosted", turn: "running", activeTurnId: "turn-two" }));
+    const seq = journal.publishedSeq();
+    expect(await host.handle({ id: "stale", method: "append-session-fenced", params: { event: status({ host: "dead", turn: "unknown", activeTurnId: null }, read.revision) } }))
+      .toMatchObject({ ok: false, error: "the session row changed after this event's writer read it" });
+    expect(journal.publishedSeq()).toBe(seq);
+    const current = journal.readSession({ conversationId: "conversation_fenced" })!;
+    expect(current).toMatchObject({ host: "hosted", turn: "running", activeTurnId: "turn-two" });
+    /* The same verdict against the row as it stands is recorded. */
+    /* The dedicated RPC cannot omit the fence or apply it to another scope. */
+    for (const event of [status({ host: "dead" }), status({ host: "dead" }, -1), status({ host: "dead" }, 1.5),
+      { ...status({ host: "dead" }, current.revision), scope: runtimeScope("system", "fence") },
+      { ...status({ host: "dead" }, current.revision), kind: "delta" }]) {
+      expect(await host.handle({ id: "invalid", method: "append-session-fenced", params: { event } })).toMatchObject({ ok: false });
+      expect(journal.publishedSeq()).toBe(seq);
+    }
+    expect(await host.handle({ id: "current", method: "append-session-fenced", params: { event: status({ host: "dead", turn: "unknown", activeTurnId: null }, current.revision) } }))
+      .toMatchObject({ ok: true });
+    expect(journal.readSession({ conversationId: "conversation_fenced" })).toMatchObject({ host: "dead", turn: "unknown", activeTurnId: null });
+    /* A row that does not exist, and a scope that holds no session row, have no revision to match. */
+    expect(() => journal.append({ ...status({ host: "dead" }, 1), scope: runtimeScope("session", "conversation_absent") })).toThrow();
+    expect(() => journal.append({ scope: runtimeScope("system", "fence"), kind: "session-status", payload: {}, expectedSessionRevision: 1 })).toThrow();
+    expect(journal.readSession({ conversationId: "conversation_absent" })).toBeNull();
+  } finally { journal.close(); }
+});

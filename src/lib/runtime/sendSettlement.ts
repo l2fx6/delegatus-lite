@@ -1,0 +1,1444 @@
+import { cancelSendFailureNotice, recordSendFailureNotice } from "./sendFailureNotice";
+import { structuredDeliveryHostForConversation } from "./structuredDeliveryController";
+import { processIdentityStatus } from "@/lib/processIdentity";
+import { forEachCooperatively, yieldToRuntime } from "@/lib/cooperative";
+import { withViewerOperation } from "@/lib/viewerLoopMonitor";
+import { SEND_SEAT_REVOKED_REASON, seatChannelRecord } from "@/lib/orchestrator/seatChannel";
+export { SEND_SEAT_REVOKED_REASON } from "@/lib/orchestrator/seatChannel";
+import {
+  agentRegistry,
+  structuredClaimIdentity,
+  conversationRegistryEntries,
+  deliveryRegistryEntriesForKey,
+  ownsItsSettlement,
+  readOnlyConversationLookupFromSnapshot,
+  type AgentRegistry,
+  type DeliveryOperationOwner,
+  type DeliveryRoute,
+  type DeliveryTerminalDisposition,
+  type RegistryFile,
+} from "@/lib/agent/registry";
+import { MIGRATION_DELIVERY_CANCELLATION_PREFIX } from "@/lib/accounts/migration/intentLiveness";
+import { sessionKeyId } from "@/lib/agent/sessionKey";
+import { hotRegistryRows } from "@/lib/agent/sqliteRegistryStore";
+import type { HeldDelivery, ViewerConversationId } from "@/lib/accounts/migration/contracts";
+
+import { confirmedSend } from "./confirmedSend";
+import { admittedMessageTextForms } from "./admittedMessageText";
+import { sameMessageOrigin, type MessageOrigin } from "./messageOrigin";
+import { structuredContentDigest } from "./structuredContent";
+import { runtimeHostClient, readRuntimeSession, type RuntimeHostClient } from "./client";
+import {
+  RUNTIME_DELIVERY_DISCARDED_REASON,
+  type RuntimeDeliveryMode,
+  type RuntimeOperationReceipt,
+  type RuntimeReceiptStatus,
+} from "./contracts";
+import { readDeliveryProgress, deliveryProgressPath, ownedDeliveryProgressStore, type DeliveryProgressRecord, type DeliveryProgressSink } from "./deliveryProgress";
+import { readEvidence, readEvidenceSync, readEvidenceWithin, unreadableEvidence, type Evidence } from "./evidence";
+
+/**
+ * Settlement of accepted sends (#1131).
+ *
+ * `send_message` answers `queued` the moment the runtime host admits the
+ * operation, and until now that could be the LAST thing anyone ever said about
+ * it. A delivery that the drain never executed — because the host it was
+ * addressed to went away, or because the effect was simply never picked up —
+ * rested at `queued` forever: the reservation stayed `delivery-uncertain`, the
+ * receipt stayed non-terminal, and nothing anywhere turned that into an answer.
+ * A production deployer holding a paused cutover sat idle for forty minutes on
+ * exactly this, and the only thing that noticed was the sender's own suspicion.
+ *
+ * Two rules govern the fix, and the second matters more than the first:
+ *
+ * - **`queued` is never a final answer.** {@link resolveSendReceipt} answers
+ *   what became of the id `send_message` returned, and past the settlement
+ *   deadline it ENDS the send rather than reporting acceptance a second time.
+ * - **An uncertain send stays uncertain.** Once actuation has started the state
+ *   is absorbing: never reclassified as unexecuted, never advertised as safely
+ *   resendable. Delivering a deployment instruction twice is a worse incident
+ *   than the silence this issue is about.
+ *
+ * ── ONE MECHANISM, TWO CALLERS ────────────────────────────────────────────
+ *
+ * The settlement runs where the question is asked: a caller holding an
+ * operation id asks what became of it, and an accepted send past its deadline
+ * is settled by that read, from whatever evidence exists, including none. A
+ * background sweep alone would settle a send only while the process that owns
+ * it is healthy, which is exactly when the send was least likely to be lost.
+ *
+ * The read alone left the deadline to whoever happened to look, and with the
+ * browser closed nobody did (incident 2026-10-06). So the delivery controller
+ * also runs {@link settleDueSends} on a timer: the same deadline, the same
+ * evidence and the same verdicts, applied without a reader. Neither caller
+ * replaces the other.
+ *
+ * The deadline itself is durable — the reservation's own acceptance time — so
+ * it survives every restart on both sides and needs nothing to be running.
+ *
+ * ── WHY THIS NEVER CALLS A DUPLICATE SAFE ─────────────────────────────────
+ *
+ * Declaring a send failed is only honest if the send can no longer happen, so
+ * the settlement never merely relabels a reservation: where the journal can be
+ * reached it terminalizes the OPERATION first, and only writes `failed` on the
+ * reservation once that succeeded. Two properties of the journal make that a
+ * real fence rather than a hopeful one:
+ *
+ * - terminalizing an operation marks its outbox row completed inside the same
+ *   `BEGIN IMMEDIATE` transaction, so the effect is gone from every later
+ *   effect batch; and
+ * - the delivery queue must move an effect to `delivering` BEFORE it calls
+ *   `host.send`, and the journal refuses that transition out of a terminal
+ *   state — so an executor that had already batched the effect is stopped at
+ *   the transition rather than at the send.
+ *
+ * Where the journal CANNOT be reached, the settled record is itself the fence:
+ * {@link sendIsSettled} is read by the delivery queue before it actuates a
+ * message effect, so a send this module ended during an outage is not delivered
+ * late when the runtime comes back. An answer a caller already has must stay
+ * true afterwards.
+ *
+ * That fence proves non-execution only where the journal still shows the send
+ * as unexecuted, and that is the ONLY thing this module will call safe to send
+ * again. Everything else it settles is `unverified`: a send the executor took
+ * may have reached the recipient, and so may a send whose journal record cannot
+ * be found or cannot be read at all — an absent record is not a proof of
+ * absence. Being wrong in that direction costs a caller one verification; being
+ * wrong in the other direction delivers a deployment instruction twice. Nothing
+ * here retries anything on its own — a resend is the caller's decision, made
+ * against a receipt that states whether it is safe.
+ */
+
+/** The failure reasons this module writes. The durable record also carries a
+    structured disposition beside them, so the receipt never has to read prose
+    to know whether a resend can duplicate. */
+export const SEND_LOST_REASON =
+  "accepted for delivery but never executed; the delivery journal has fenced it, so it cannot arrive and may be sent again";
+export const SEND_UNVERIFIED_REASON =
+  "delivery was started and never settled; whether it reached the recipient is unknown, so sending it again may deliver it twice";
+/** Operator-authored terminal state. The journal and registry both retain this
+    token so a partial cross-store write converges back to the visible discard. */
+export const SEND_DISCARDED_REASON = RUNTIME_DELIVERY_DISCARDED_REASON;
+/** No journal operation was ever found for this send — the legacy delivery path
+    never creates one, and a record can also be pruned. Non-execution is
+    unproven either way, so it settles like any other unverified send. */
+export const SEND_UNRECORDED_REASON =
+  "delivery was accepted and the delivery journal holds no record of it; whether it reached the recipient is unknown, so sending it again may deliver it twice";
+/** The runtime host could not give this send a terminal answer — it could not
+    be asked at all, or it could be asked and would not accept the fence. The
+    send is ended anyway, which is the whole point of a deadline that does not
+    depend on anything being healthy, and ended as unverified, because a host
+    that cannot answer is a reason to know less and never a proof that nothing
+    executed. The durable record is the fence in this case, and the delivery
+    queue reads it before it actuates anything. */
+export const SEND_UNSETTLEABLE_REASON =
+  "delivery was accepted and the runtime host could not give it a terminal answer; it is fenced from being delivered later, but whether it already reached the recipient is unknown";
+
+/**
+ * How long an accepted send may rest unsettled before a receipt query ends it.
+ *
+ * This is a settlement deadline, not a delivery timeout: nothing waits on it,
+ * nothing fires when it passes, and widening it would only make a dropped send
+ * take longer to become an answer. It is generous enough that an ordinary
+ * drain, host recovery or reconnection finishes well inside it.
+ */
+export const SEND_SETTLEMENT_WINDOW_MS = 10 * 60_000;
+
+/**
+ * A retained registry turn without fresh host evidence has a finite ceiling.
+ * Fresh observations renew the separate turn-boundary window, for as long as
+ * the host keeps working. Admission age never ends that live-turn protection.
+ */
+const SEND_SETTLEMENT_IN_TURN_CEILING_MS = 60 * 60_000;
+
+/**
+ * How long one evidence read of a settlement may stay unanswered: the host's
+ * own delivery evidence, the journal's status, the journal's fence. Past it
+ * the read is unreadable, which settles the send exactly as an outage does.
+ */
+const SEND_SETTLEMENT_READ_MS = 10_000;
+
+/** Receipt statuses that mean the recipient has the message. */
+const DELIVERED_RECEIPT_STATUSES: ReadonlySet<RuntimeReceiptStatus> = new Set<RuntimeReceiptStatus>([
+  "delivered",
+  "turn-started",
+  "steered",
+]);
+
+/** Receipt statuses the journal will still act on. */
+const OPEN_RECEIPT_STATUSES: ReadonlySet<RuntimeReceiptStatus> = new Set<RuntimeReceiptStatus>([
+  "pending",
+  "queued",
+]);
+
+export type SendReceiptState = "delivered" | "failed" | "in-flight";
+
+/** What a caller may do with a settled send without risking a second delivery. */
+export type SendResendGuidance =
+  /** It arrived. Sending it again would be a second instruction, not a retry. */
+  | "not-needed"
+  /** It provably never executed and is fenced; the same instruction may be sent again. */
+  | "safe"
+  /** Its fate is unknown; verify the recipient before sending it again. */
+  | "verify-first";
+
+export interface SendReceipt {
+  turnId?: string;
+  redirectedTo?: { operationId: string; conversationId: string };
+  operationId: string;
+  /** What was accepted under this id. Read from the durable record, so it
+      survives the journal that admitted it. `inject` (#1560) is here for the
+      same reason the others are: a caller asking what became of an operation
+      must be told which operation it was, and an injection settled as if it
+      were a send would invite a resend that the engine does not deduplicate. */
+  kind: "send" | "steer" | "inject";
+  conversationId: string | null;
+  /** The idempotency key the send was admitted under, when the record kept it. */
+  clientMessageId: string | null;
+  state: SendReceiptState;
+  /** Why it failed, or what it is still waiting on. */
+  reason: string | null;
+  acceptedAt: string | null;
+  settledAt: string | null;
+  /** True when re-sending this instruction could deliver it a second time. */
+  duplicateRisk: boolean;
+  resend: SendResendGuidance | null;
+  /** Where THIS answer came from: `delivery-journal` when the runtime journal
+      was asked and answered during the query, `delivery-record` when the
+      durable reservation and its owner row were the whole evidence. */
+  evidence: "delivery-journal" | "delivery-record";
+  /** How the message reaches a running turn when that takes more than a plain
+      send: `interrupt-then-turn-started` on an engine without steer (Copilot),
+      whose message interrupts the running turn and starts the next one. Never
+      `steered`. Present while that delivery is in flight and after it
+      settles; absent on every other send. */
+  delivery?: RuntimeDeliveryMode;
+  /** The running turn that delivery interrupted. */
+  interruptedTurnId?: string;
+}
+
+type RouteSource = { delivery?: unknown; interruptedTurnId?: unknown } | null | undefined;
+
+/** The receipt fields for a recorded delivery route, or none. */
+function routeFields(source: RouteSource): Pick<SendReceipt, "delivery" | "interruptedTurnId"> {
+  if (source?.delivery !== "interrupt-then-turn-started") return {};
+  return {
+    delivery: source.delivery,
+    ...(typeof source.interruptedTurnId === "string" && source.interruptedTurnId
+      ? { interruptedTurnId: source.interruptedTurnId }
+      : {}),
+  };
+}
+
+/** The route a journal receipt recorded, in the shape the delivery record keeps. */
+export function deliveryRouteOf(receipt: RouteSource): DeliveryRoute | null {
+  const fields = routeFields(receipt);
+  return fields.delivery ? { delivery: fields.delivery, interruptedTurnId: fields.interruptedTurnId ?? null } : null;
+}
+
+export interface SendSettlementPorts {
+  registry?: AgentRegistry;
+  client?: RuntimeHostClient | null;
+  /** A background owner rechecks its lifetime after asynchronous evidence. */
+  assertActive?: () => void;
+  now?: () => number;
+  windowMs?: number;
+  inTurnCeilingMs?: number;
+  /** An owning workflow may impose an earlier absolute cutoff on an admitted
+      send. Started work remains governed by its durable activity evidence. */
+  absoluteDeadline?: number;
+  /** The bound on each evidence read; tests shorten it. */
+  readMs?: number;
+  /** The progress records a settled receipt is mirrored into; the Viewer's
+      own store by default, and none in a process that holds none. */
+  progress?: (Pick<DeliveryProgressSink, "settle"> & Partial<Pick<DeliveryProgressSink, "get" | "deadline">>) | null;
+}
+
+function settlementProgress(ports: SendSettlementPorts, operationId: string): DeliveryProgressRecord | null {
+  const selected = ports.progress?.get?.(operationId);
+  if (selected) return selected;
+  const owned = ownedDeliveryProgressStore();
+  return owned?.get(operationId) ?? readDeliveryProgress([operationId], deliveryProgressPath()).get(operationId) ?? null;
+}
+
+function parseTime(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/** The moment the send was accepted for delivery. */
+function acceptedAtOf(delivery: HeldDelivery): string {
+  return delivery.assignedAt ?? delivery.createdAt;
+}
+
+function deliveryForOperation(file: RegistryFile, operationId: string): HeldDelivery | null {
+  const owner = file.deliveryOperationOwners[operationId];
+  const delivery = owner
+    ? file.heldDeliveries[owner.deliveryId]
+    : Object.values(file.heldDeliveries).find((candidate) => candidate.command.operationId === operationId);
+  return delivery ?? null;
+}
+
+/**
+ * The row a RETRY attempt owns, when this id names one (#1131).
+ *
+ * A retry is admitted as a fresh operation under a new id, and that id is what
+ * the caller is handed. It shares the send's reservation, but not the
+ * reservation's answer: the reservation is still terminal from the attempt this
+ * one replaces, and reporting that verdict for an attempt that is queued right
+ * now would be the dead attempt's answer given for a live one. So an attempt
+ * row carries its own acceptance time and its own settlement, and everything
+ * below reads it in place of the reservation wherever the two differ.
+ */
+function retryAttemptOwner(file: RegistryFile, operationId: string): DeliveryOperationOwner | null {
+  const owner = file.deliveryOperationOwners[operationId];
+  /* A direct admission (A2) settles on its own row the same way: no
+     reservation answers for it. */
+  return ownsItsSettlement(owner) ? owner! : null;
+}
+
+/**
+ * What a caller may do next, from the durable disposition rather than prose.
+ *
+ * `safe` requires the record to POSITIVELY say the send was fenced before
+ * anything could execute it. A record that says nothing — one written before
+ * the disposition existed, one settled by a path that proved nothing — is not a
+ * fenced send, so it is answered as unverified. That is the whole difference
+ * between "we know this never ran" and "we never found out".
+ */
+function resendGuidance(
+  disposition: DeliveryTerminalDisposition | null,
+  reason: string | null,
+): { duplicateRisk: boolean; resend: SendResendGuidance } {
+  const fenced = disposition === "lost" || (disposition === null && (reason === SEND_LOST_REASON || reason === SEND_SEAT_REVOKED_REASON));
+  return fenced
+    ? { duplicateRisk: false, resend: "safe" }
+    : { duplicateRisk: true, resend: "verify-first" };
+}
+
+/**
+ * What became of one operation id, from the durable delivery record.
+ *
+ * The answer reads `deliveryOperationOwners` for the settlement — that index
+ * survives reservation compaction, so a compacted unverified failure cannot
+ * come back as a safe one — and the reservation for what only it still holds. A
+ * caller that asks about an id nothing ever admitted gets `null` rather than an
+ * invented in-flight answer.
+ */
+export function sendReceiptFor(file: RegistryFile, operationId: string): SendReceipt | null {
+  const owner = file.deliveryOperationOwners[operationId];
+  const delivery = deliveryForOperation(file, operationId);
+  if (!owner && !delivery) return null;
+  const attempt = retryAttemptOwner(file, operationId);
+  const conversationId = (delivery?.conversationId ?? owner?.conversationId) ?? null;
+  const clientMessageId = (delivery?.clientMessageId ?? owner?.clientMessageId) ?? null;
+  const kind = (delivery?.command ?? owner?.command)?.kind ?? "send";
+  const acceptedAt = attempt ? attempt.createdAt : delivery ? acceptedAtOf(delivery) : owner?.createdAt ?? null;
+  /* The reservation wins when it is still present — it carries the reason and
+     the delivery time — and the owner row answers once it has been compacted
+     away. The two never disagree: the owner is synchronized from the
+     reservation every time one settles. A retry ATTEMPT is the exception, and
+     the only one: it shares the reservation with the attempt it replaces, so
+     the reservation's terminal answer belongs to that earlier attempt and this
+     row keeps its own. */
+  const terminalState = attempt
+    ? attempt.terminalState
+    : delivery && (delivery.state === "delivered" || delivery.state === "failed")
+      ? delivery.state
+      : owner?.terminalState ?? null;
+  if (terminalState === "delivered") {
+    return {
+      operationId,
+      kind,
+      conversationId,
+      clientMessageId,
+      state: "delivered",
+      ...(owner?.batchId ? { turnId: owner.batchId } : {}),
+      reason: null,
+      acceptedAt,
+      settledAt: attempt ? attempt.settledAt : delivery?.deliveredAt ?? owner?.settledAt ?? null,
+      duplicateRisk: false,
+      resend: "not-needed",
+      evidence: "delivery-record",
+      ...routeFields(attempt ?? owner),
+    };
+  }
+  if (terminalState === "failed") {
+    const reason = attempt ? attempt.terminalReason : delivery?.error ?? owner?.terminalReason ?? null;
+    return {
+      operationId,
+      kind,
+      conversationId,
+      clientMessageId,
+      state: "failed",
+      reason,
+      acceptedAt,
+      settledAt: owner?.settledAt ?? null,
+      ...resendGuidance((attempt ?? owner)?.terminalDisposition ?? null, reason),
+      evidence: "delivery-record",
+    };
+  }
+  return {
+    operationId,
+    kind,
+    conversationId,
+    clientMessageId,
+    state: "in-flight",
+    reason: delivery?.state === "held"
+      ? heldWaitReason(file, delivery)
+      : "accepted for delivery and not settled yet",
+    acceptedAt,
+    settledAt: null,
+    duplicateRisk: false,
+    resend: null,
+    evidence: "delivery-record",
+  };
+}
+
+/**
+ * What a held send is waiting on, as a reason code the composer translates.
+ *
+ * Only an account switch holds a reservation, and the record names it when
+ * the hold is placed. While the switch itself still waits for the running turn
+ * to end, the code says that, so the operator learns the message goes out once
+ * the turn is over and the switch has landed. A failed switch instead names
+ * the explicit retry or cancellation it needs before delivery can resume.
+ */
+export function heldWaitReason(file: RegistryFile, delivery: HeldDelivery): "switching-accounts" | "switch-after-turn" | "switch-failed" {
+  const migration = file.conversations[delivery.conversationId]?.migration;
+  if (delivery.fencedBy === migration?.operationId) {
+    if (migration?.phase === "failed-recoverable") return "switch-failed";
+    if (migration?.phase === "waiting-turn") return "switch-after-turn";
+  }
+  return delivery.waitReason ?? "switching-accounts";
+}
+
+/**
+ * The settlement's answer in the shape a runtime receipt reader expects.
+ *
+ * The operation API answers `{ operationId, receipt }`, and during an outage
+ * the journal that would have supplied the receipt is exactly what cannot be
+ * reached — which used to make an accepted send unqueryable for the length of
+ * the outage. Everything here comes off the durable record, so the endpoint can
+ * answer from it alone; the journal's own receipt is preferred wherever it can
+ * still be read, because it carries more than the record ever holds.
+ */
+export function runtimeReceiptForSend(receipt: SendReceipt): RuntimeOperationReceipt {
+  return {
+    operationId: receipt.operationId,
+    idempotencyKey: receipt.clientMessageId ?? "",
+    conversationId: receipt.conversationId ?? "",
+    kind: receipt.kind,
+    status: receipt.state === "in-flight" ? "queued" : receipt.state,
+    reason: receipt.reason,
+    at: receipt.settledAt ?? receipt.acceptedAt ?? new Date(0).toISOString(),
+    ...(receipt.acceptedAt ? { admittedAt: receipt.acceptedAt } : {}),
+    ...(receipt.resend ? { resend: receipt.resend } : {}),
+    ...(receipt.redirectedTo ? { redirectedTo: receipt.redirectedTo } : {}),
+    ...(receipt.turnId ? { turnId: receipt.turnId } : {}),
+    ...(receipt.delivery ? { delivery: receipt.delivery } : {}),
+    ...(receipt.interruptedTurnId ? { interruptedTurnId: receipt.interruptedTurnId } : {}),
+    revision: 1,
+  };
+}
+
+/**
+ * Whether the durable delivery record has already ended this send.
+ *
+ * The delivery queue asks this before it actuates a message effect. A send that
+ * a receipt query settled while the runtime host was unreachable has an answer
+ * out in the world already; delivering it once the socket comes back would make
+ * that answer a lie and put the instruction in front of the recipient long
+ * after the sender was told it had not arrived.
+ */
+export function sendIsSettled(file: RegistryFile, operationId: string): boolean {
+  return sendReceiptFor(file, operationId)?.state === "failed";
+}
+
+/** A terminal answer the journal has already reached, and what it proves. */
+export interface JournalVerdict {
+  state: "delivered" | "failed";
+  disposition: DeliveryTerminalDisposition;
+  reason: string | null;
+}
+
+/**
+ * The journal's own answer, read as a settlement.
+ *
+ * `failed` and `rejected` are written on a message effect only where the send
+ * never reached the engine, and `uncertain` wherever it may have — the delivery
+ * queue keeps that distinction exact, which is what lets a fenced send be
+ * called safe without guessing. An open or missing status is not a verdict and
+ * returns null; the caller decides what to do about it. A failed receipt whose
+ * reason records the operator's Discard keeps that visible terminal reason.
+ *
+ * The receipt query and the controller's startup reconciliation both read the
+ * journal for the same question, so they read it through this — one classifier,
+ * rather than two that can drift into disagreeing about what a status proves.
+ */
+export function journalVerdict(
+  status: RuntimeReceiptStatus | null,
+  reason: string | null | undefined = null,
+): JournalVerdict | null {
+  if (status === null) return null;
+  if (DELIVERED_RECEIPT_STATUSES.has(status)) {
+    return { state: "delivered", disposition: "delivered", reason: null };
+  }
+  if (status === "failed" || status === "rejected") {
+    return {
+      state: "failed",
+      // A discarded uncertain attempt may already have reached the engine.
+      // Recovery must retain that duplicate risk before registry projection.
+      disposition: reason === SEND_DISCARDED_REASON ? "unverified" : "lost",
+      reason: reason === SEND_DISCARDED_REASON || reason === SEND_SEAT_REVOKED_REASON ? reason : SEND_LOST_REASON,
+    };
+  }
+  if (status === "uncertain") {
+    return { state: "failed", disposition: "unverified", reason: SEND_UNVERIFIED_REASON };
+  }
+  return null;
+}
+
+/** Canonical evidence acknowledges the original operation without sending it.
+    The journal's transaction decides whether acknowledgement or discard won;
+    a stale status read cannot make that decision in the Viewer. */
+export async function confirmJournalDelivery(client: RuntimeHostClient, operationId: string): Promise<{
+  operationId: string; verdict: JournalVerdict;
+} | null> {
+  let result;
+  try {
+    result = await client.transitionOperation(operationId, "delivered", {}, { confirmedDelivery: true, awaitProjection: true });
+  } catch {
+    result = await client.operationStatus(operationId, { currentRetryLeaf: true });
+  }
+  const verdict = journalVerdict(result?.receipt.status ?? null, result?.receipt.reason);
+  return result && verdict && (verdict.state === "delivered" || result.receipt.reason === SEND_DISCARDED_REASON)
+    ? { operationId: result.operationId, verdict } : null;
+}
+
+/**
+ * Terminalizes an operation the journal still shows as unexecuted.
+ *
+ * Failing it outright clears its outbox row in the same transaction and makes
+ * the later `delivering` transition illegal, so the send is fenced — and this
+ * is the one path that can prove non-execution, which is why it is the one that
+ * may report `lost`.
+ */
+async function fenceOperation(
+  client: RuntimeHostClient,
+  operationId: string,
+  status: RuntimeReceiptStatus,
+): Promise<JournalVerdict> {
+  if (!OPEN_RECEIPT_STATUSES.has(status)) {
+    /* Not open, not terminal: a send in `delivering` or `applying` is already
+       in an executor's hands. It cannot be proved undelivered, so it is
+       terminalized as `uncertain` — which fences it just as firmly against a
+       SECOND execution while saying nothing about the first. A runtime host
+       from before that transition rejects the word; the operation must stop
+       being open either way, so the fallback keeps the fence and the record
+       keeps the unverified disposition it is read back by. */
+    try {
+      await client.transitionOperation(operationId, "uncertain", { reason: SEND_UNVERIFIED_REASON });
+    } catch {
+      await client.transitionOperation(operationId, "failed", { reason: SEND_UNVERIFIED_REASON });
+    }
+    return { state: "failed", disposition: "unverified", reason: SEND_UNVERIFIED_REASON };
+  }
+  try {
+    await client.transitionOperation(operationId, "failed", { reason: SEND_LOST_REASON },
+      { fromStatuses: ["pending", "queued"] });
+    return { state: "failed", disposition: "lost", reason: SEND_LOST_REASON };
+  } catch (error) {
+    // Acceptance can win between the read and the fence. Its actual outcome
+    // must answer the operator before a stale read can call a resend safe.
+    const current = await client.operationStatus(operationId, { currentRetryLeaf: true });
+    const verdict = journalVerdict(current?.receipt.status ?? null, current?.receipt.reason);
+    if (verdict) return verdict;
+    if (current && !OPEN_RECEIPT_STATUSES.has(current.receipt.status)) {
+      return fenceOperation(client, current.operationId, current.receipt.status);
+    }
+    throw error;
+  }
+}
+
+/**
+ * The turn reference the recipient's current generation is publishing, or null
+ * when it publishes none — including when it has no live structured host at
+ * all, which is the case a lost send most often sits in.
+ */
+function awaitingRecipientTurn(
+  registry: AgentRegistry,
+  file: RegistryFile,
+  conversationId: ViewerConversationId,
+): boolean {
+  const conversation = registry.conversation(conversationId);
+  const generation = conversation?.generations.at(-1);
+  if (!conversation || !generation) return false;
+  const entry = file.entries[sessionKeyId({ engine: conversation.engine, sessionId: generation.id })];
+  return Boolean(entry?.structuredHost?.activeTurnRef);
+}
+
+/** A live host's turn, read under its current generation and writer fence.
+ * Registry checkpoints can lag; elapsed admission time cannot disprove a turn.
+ * The durable renewed deadline leaves the ordinary window after that turn ends,
+ * including when the Viewer restarts before the boundary is drained. */
+async function recipientStillWorking(
+  registry: AgentRegistry, file: RegistryFile, subject: SettlementSubject,
+  client: RuntimeHostClient | null, ports: SendSettlementPorts,
+): Promise<boolean> {
+  const now = (ports.now ?? Date.now)();
+  if (ports.absoluteDeadline !== undefined && now >= ports.absoluteDeadline) return false;
+  const accepted = parseTime(subject.acceptedAt);
+  if (accepted !== null && now < accepted + (ports.windowMs ?? SEND_SETTLEMENT_WINDOW_MS)) return false;
+  const conversation = registry.conversation(subject.conversationId);
+  const generation = conversation?.generations.at(-1);
+  if (!conversation || !generation) return false;
+  const key = sessionKeyId({ engine: conversation.engine, sessionId: generation.id });
+  const entry = file.entries[key];
+  const host = structuredDeliveryHostForConversation(subject.conversationId, registry);
+  const evidence = await readEvidenceWithin(async () => {
+    if (host) {
+      const health = await host.health();
+      return health.sessionKey === generation.id && health.endpoint === entry?.structuredHost?.endpoint
+        && health.pid === entry?.structuredHost?.process?.pid
+        && health.processStartIdentity === entry?.structuredHost?.process?.startIdentity
+        && Boolean(health.activeTurnRef)
+        && (health.status === "active" || health.status === "attention");
+    }
+    // A retained journal row alone cannot keep a departed writer alive.
+    const writer = entry?.claimOwner ? structuredClaimIdentity(entry.claimOwner) : null;
+    if (!client?.readSession || !entry?.structuredHost?.process || !writer
+      || processIdentityStatus(writer) !== "alive"
+      || processIdentityStatus(entry.structuredHost.process) !== "alive") return false;
+    const session = await readRuntimeSession(client, { conversationId: subject.conversationId });
+    const claim = entry.claimOwner ? `${entry.claimOwner}:${entry.structuredHost.writerClaimEpoch}` : null;
+    const published = session?.writerStatus?.writerClaim === claim ? session.writerStatus : session;
+    return published?.sessionKey.engine === conversation.engine && published.sessionKey.sessionId === generation.id
+      && (!claim || session?.writerClaim === claim) && published.host === "hosted"
+      && Boolean(published.activeTurnId) && (published.turn === "running" || published.turn === "interrupt_requested");
+  }, ports.readMs ?? SEND_SETTLEMENT_READ_MS, "recipient turn evidence is unavailable");
+  ports.assertActive?.();
+  const observedAt = (ports.now ?? Date.now)();
+  if (ports.absoluteDeadline !== undefined && observedAt >= ports.absoluteDeadline) return false;
+  const current = registry.deliverySnapshotForOperation(subject.operationId, { recipientEvidence: true });
+  const currentEntry = current.entries[key];
+  const currentConversation = registry.conversation(subject.conversationId);
+  if (sendReceiptFor(current, subject.operationId)?.state !== "in-flight") return false;
+  // A hand-over during the read is no proof that the successor is idle.
+  // Leave the same operation pending for a fresh observation of its owner.
+  if (currentConversation?.generations.at(-1)?.id !== generation.id
+    || currentEntry?.claimOwner !== entry?.claimOwner
+    || currentEntry?.structuredHost?.writerClaimEpoch !== entry?.structuredHost?.writerClaimEpoch
+    || (host && structuredDeliveryHostForConversation(subject.conversationId, registry) !== host)) return true;
+  if (!evidence.readable || !evidence.value) return false;
+  const progress = ports.progress === undefined ? ownedDeliveryProgressStore() : ports.progress;
+  progress?.deadline?.(subject.operationId, new Date(observedAt + (ports.windowMs ?? SEND_SETTLEMENT_WINDOW_MS)).toISOString(), "turn-boundary");
+  return true;
+}
+
+/**
+ * The reservation states an accepted send can rest in, and that this read may
+ * therefore end.
+ *
+ * `delivery-uncertain` is what a reservation holds from the moment the send
+ * path claims its attempt until a terminal transition projects an outcome onto
+ * it. `assigned` is what a send admitted while the runtime host was
+ * UNREACHABLE holds: no journal operation exists for it, so nothing in the
+ * journal can ever settle it, and it waits for a drain that only happens once
+ * the runtime is healthy again. Leaving that one out is how the original bug
+ * survived inside its own fix — an accepted send whose only terminal path
+ * required the very health it did not have (#1131).
+ *
+ * `held` is excluded, and stays excluded: a parked delivery is waiting on an
+ * account migration by design, its owner is the migration coordinator, and
+ * ending it here would drop work that is still going somewhere.
+ */
+const SETTLEABLE_DELIVERY_STATES: ReadonlySet<HeldDelivery["state"]> = new Set<HeldDelivery["state"]>([
+  "delivery-uncertain",
+  "assigned",
+]);
+
+/** What the deadline is measured against: an unsettled reservation, or a retry
+    attempt's own row, which ages from its OWN admission. */
+interface SettlementSubject {
+  operationId: string;
+  conversationId: ViewerConversationId;
+  acceptedAt: string;
+  settleable: boolean;
+}
+
+function settlementSubject(
+  attempt: DeliveryOperationOwner | null,
+  delivery: HeldDelivery | null,
+): SettlementSubject | null {
+  if (attempt) {
+    return {
+      operationId: attempt.command.operationId,
+      conversationId: attempt.conversationId,
+      acceptedAt: attempt.createdAt,
+      settleable: attempt.terminalState === null,
+    };
+  }
+  if (!delivery) return null;
+  return {
+    operationId: delivery.command.operationId,
+    conversationId: delivery.conversationId,
+    acceptedAt: acceptedAtOf(delivery),
+    settleable: SETTLEABLE_DELIVERY_STATES.has(delivery.state),
+  };
+}
+
+/**
+ * Whether an accepted send has rested long enough that this read must end it.
+ */
+function pastSettlementDeadline(
+  registry: AgentRegistry,
+  file: RegistryFile,
+  subject: SettlementSubject,
+  ports: SendSettlementPorts,
+): boolean {
+  if (!subject.settleable) return false;
+  const boundary = settlementProgress(ports, subject.operationId);
+  const now = (ports.now ?? Date.now)();
+  if (ports.absoluteDeadline !== undefined && now >= ports.absoluteDeadline) return true;
+  if (boundary?.deadlinePolicy === "turn-boundary" && (parseTime(boundary.deadlineAt) ?? 0) > now) return false;
+  const acceptedAt = parseTime(subject.acceptedAt);
+  /* An acceptance time that cannot be parsed can never age, and a send nothing
+     can ever end is the silence this issue is about. */
+  if (acceptedAt === null) return true;
+  const restedMs = now - acceptedAt;
+  if (restedMs < (ports.windowMs ?? SEND_SETTLEMENT_WINDOW_MS)) return false;
+  if (restedMs >= (ports.inTurnCeilingMs ?? SEND_SETTLEMENT_IN_TURN_CEILING_MS)) return true;
+  return !awaitingRecipientTurn(registry, file, subject.conversationId);
+}
+
+/** When an accepted send's settlement deadline falls, and which policy sets
+    it: the ordinary window, or the in-turn ceiling while its recipient's turn
+    is running. Null for a subject that is not settleable. */
+export interface SettlementDeadline {
+  deadlineAt: string;
+  policy: "settlement-window" | "in-turn-ceiling" | "turn-boundary";
+}
+
+function settlementDeadline(
+  registry: AgentRegistry,
+  file: RegistryFile,
+  subject: SettlementSubject,
+  ports: SendSettlementPorts,
+): SettlementDeadline | null {
+  if (!subject.settleable) return null;
+  const acceptedAt = parseTime(subject.acceptedAt);
+  if (acceptedAt === null) return null;
+  const inTurn = awaitingRecipientTurn(registry, file, subject.conversationId);
+  const span = inTurn
+    ? ports.inTurnCeilingMs ?? SEND_SETTLEMENT_IN_TURN_CEILING_MS
+    : ports.windowMs ?? SEND_SETTLEMENT_WINDOW_MS;
+  const boundary = settlementProgress(ports, subject.operationId);
+  const boundaryDeadline = boundary?.deadlinePolicy === "turn-boundary" ? parseTime(boundary.deadlineAt) : null;
+  const ordinaryDeadline = Math.max(acceptedAt + span, boundaryDeadline ?? 0);
+  const deadline = ports.absoluteDeadline === undefined ? ordinaryDeadline : Math.min(ordinaryDeadline, ports.absoluteDeadline);
+  return { deadlineAt: new Date(deadline).toISOString(), policy: boundaryDeadline !== null && boundaryDeadline >= acceptedAt + span ? "turn-boundary" : inTurn ? "in-turn-ceiling" : "settlement-window" };
+}
+
+export interface SettledSend {
+  operationId: string;
+  state: SendReceiptState;
+  /** Whether a resend could duplicate it. */
+  duplicateRisk: boolean;
+}
+
+export interface SettlementSweepResult {
+  /** In-flight sends the sweep looked at. */
+  examined: number;
+  /** Operations the sweep ended, with the answer it reached. */
+  settled: SettledSend[];
+}
+
+/**
+ * Ends every accepted send past its deadline, with no caller asking (incident
+ * 2026-10-06). Runs the same {@link resolveSendReceipt} a receipt read runs,
+ * so a send it ends is fenced in the journal first and never called safe to
+ * resend unless the journal proves it never executed. `onDeadline` hears each
+ * in-flight send's current deadline, so its progress record can show it.
+ *
+ * Each conversation settles on its own: its due sends are ended one after
+ * another, and no conversation waits for another's reads or writes. Every read
+ * is bounded by `readMs` and every write by the registry's lock deadline, so a
+ * conversation whose evidence never answers ends unverified in bounded time
+ * and holds nobody. `running` names the conversations a sweep is still
+ * settling; a later sweep handed the same set leaves them alone, so one
+ * operation is never settled twice at once. `onSettled` hears each send the
+ * moment it ends, before slower conversations finish.
+ *
+ * Bounded per sweep; a send it did not start this time is reached by the next
+ * one, or by any read in between.
+ */
+export async function settleDueSends(
+  ports: SendSettlementPorts & {
+    onDeadline?: (operationId: string, conversationId: string, deadline: SettlementDeadline | null) => void;
+    onSettled?: (settled: SettledSend) => void;
+    running?: Set<string>;
+    limit?: number;
+    assertActive?: () => void;
+  } = {},
+): Promise<SettlementSweepResult> {
+  return withViewerOperation("delivery-progress.restore", async () => {
+    const registry = ports.registry ?? agentRegistry();
+    const selectionDeadline = performance.now() + 30_000;
+    const checkSelection = () => {
+      ports.assertActive?.();
+      if (performance.now() >= selectionDeadline) throw new Error("send settlement selection deadline exceeded");
+    };
+    checkSelection();
+    const file = await registry.prepareReadOnlySnapshot(AbortSignal.timeout(30_000), { recoveryIndexes: false });
+    checkSelection();
+    let sliceStarted = performance.now(), sliceCount = 0;
+    const selectionTurn = async () => {
+      checkSelection();
+      if (++sliceCount < 16 && performance.now() - sliceStarted < 8) return;
+      await yieldToRuntime(); checkSelection();
+      sliceStarted = performance.now(); sliceCount = 0;
+    };
+    const now = (ports.now ?? Date.now)();
+    const operations = new Set<string>();
+    /* Open sends are never archived: only hot rows can be due (#2761). */
+    for (const [, delivery] of hotRegistryRows(file, "heldDeliveries")) {
+      await selectionTurn(); checkSelection();
+      if (!SETTLEABLE_DELIVERY_STATES.has(delivery.state) || !delivery.command.operationId) continue;
+      operations.add(delivery.command.operationId);
+    }
+    for (const [operationId, owner] of hotRegistryRows(file, "deliveryOperationOwners")) {
+      await selectionTurn(); checkSelection();
+      if (ownsItsSettlement(owner) && owner.terminalState === null) operations.add(operationId);
+    }
+    const result: SettlementSweepResult = { examined: 0, settled: [] };
+    const running = ports.running ?? new Set<string>();
+    const limit = ports.limit ?? 64;
+    const due = new Map<string, string[]>();
+    let started = 0;
+    for (const operationId of operations) {
+      await selectionTurn(); checkSelection();
+      const current = registry.deliverySnapshotForOperation(operationId, { recipientEvidence: true });
+      const subject = settlementSubject(retryAttemptOwner(current, operationId), deliveryForOperation(current, operationId));
+      if (!subject) continue;
+      result.examined += 1;
+      const deadline = settlementDeadline(registry, current, subject, ports);
+      ports.onDeadline?.(operationId, subject.conversationId, deadline);
+      if (deadline && Date.parse(deadline.deadlineAt) > now) continue;
+      if (!pastSettlementDeadline(registry, current, subject, ports)) continue;
+      if (running.has(subject.conversationId) || started >= limit) continue;
+      started += 1;
+      due.set(subject.conversationId, [...due.get(subject.conversationId) ?? [], operationId]);
+    }
+    await Promise.all([...due].map(async ([conversationId, operationIds]) => {
+      checkSelection();
+      // Selection yields. Another sweep may have claimed this conversation
+      // since its first due operation was selected.
+      if (running.has(conversationId)) return;
+      running.add(conversationId);
+      try {
+        for (const operationId of operationIds) {
+          try {
+            ports.assertActive?.();
+            const receipt = await resolveSendReceipt(operationId, ports);
+            ports.assertActive?.();
+            if (!receipt || receipt.state === "in-flight") continue;
+            const settled: SettledSend = { operationId, state: receipt.state, duplicateRisk: receipt.duplicateRisk };
+            result.settled.push(settled);
+            ports.onSettled?.(settled);
+          } catch (error) {
+            ports.assertActive?.();
+            console.error("[send settlement] background settlement failed", {
+              operationId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+      } finally {
+        running.delete(conversationId);
+      }
+    }));
+    return result;
+  });
+}
+
+/**
+ * Whether an accepted send is past the deadline at which a read of it must end
+ * it (#1866). Read-only: the original-key lookup asks this before it lets the
+ * settling read {@link resolveSendReceipt} answer in place of its projection.
+ */
+export function sendSettlementDue(operationId: string, ports: SendSettlementPorts = {}): boolean {
+  const registry = ports.registry ?? agentRegistry();
+  const file = registry.deliverySnapshotForOperation(operationId, { recipientEvidence: true });
+  const subject = settlementSubject(retryAttemptOwner(file, operationId), deliveryForOperation(file, operationId));
+  return subject !== null && pastSettlementDeadline(registry, file, subject, ports);
+}
+
+/**
+ * The settlement deadline of the row in hand: a reservation, or an owner row
+ * that settles itself. Keyed reads only, so an admission can ask it on every
+ * step without a whole-registry snapshot (#1983).
+ */
+export function settlementDeadlineForRow(
+  registry: AgentRegistry,
+  row: { delivery: HeldDelivery } | { owner: DeliveryOperationOwner },
+  ports: Pick<SendSettlementPorts, "windowMs" | "inTurnCeilingMs"> = {},
+): SettlementDeadline | null {
+  const subject = "owner" in row ? settlementSubject(row.owner, null) : settlementSubject(null, row.delivery);
+  if (!subject?.settleable) return null;
+  const acceptedAt = parseTime(subject.acceptedAt);
+  if (acceptedAt === null) return null;
+  const conversation = registry.conversation(subject.conversationId);
+  const generation = conversation?.generations.at(-1);
+  const entry = conversation && generation
+    ? registry.conversationDeliverySnapshot({ conversationId: conversation.id }).entries[sessionKeyId({ engine: conversation.engine, sessionId: generation.id })]
+    : undefined;
+  const inTurn = Boolean(entry?.structuredHost?.activeTurnRef);
+  const span = inTurn
+    ? ports.inTurnCeilingMs ?? SEND_SETTLEMENT_IN_TURN_CEILING_MS
+    : ports.windowMs ?? SEND_SETTLEMENT_WINDOW_MS;
+  return { deadlineAt: new Date(acceptedAt + span).toISOString(), policy: inTurn ? "in-turn-ceiling" : "settlement-window" };
+}
+
+/** The settlement deadline of one accepted send, read off its durable record,
+    or null for one nothing settles. */
+export function sendSettlementDeadline(operationId: string, ports: SendSettlementPorts = {}): SettlementDeadline | null {
+  const registry = ports.registry ?? agentRegistry();
+  const file = registry.deliverySnapshotForOperation(operationId, { recipientEvidence: true });
+  const subject = settlementSubject(retryAttemptOwner(file, operationId), deliveryForOperation(file, operationId));
+  return subject ? settlementDeadline(registry, file, subject, ports) : null;
+}
+
+/**
+ * What became of one accepted send, settled if it is past its deadline.
+ *
+ * The registry projection can lag the journal by a whole drain — the queue
+ * terminalizes the operation and the reservation learns about it later — and a
+ * caller holding an operation id is asking what is true NOW. So an answer that
+ * is still in flight is checked against the journal's current retry leaf, and a
+ * terminal answer there settles the reservation on the spot.
+ *
+ * Past the deadline this read is also what ENDS the send, from whatever
+ * evidence it could gather: an unexecuted operation is fenced and reported
+ * lost, an actuated one is terminalized unverified, and a journal that cannot
+ * be reached at all still yields a terminal — unverified — answer, because
+ * `queued` may not be the last word during an outage of any length. The
+ * delivery queue reads the record this writes before it actuates anything, so
+ * the answer stays true when the runtime returns.
+ */
+export async function resolveSendReceipt(
+  operationId: string,
+  ports: SendSettlementPorts = {},
+): Promise<SendReceipt | null> {
+  const seen = new Set<string>();
+  let targetOperation = operationId;
+  let redirectedTo: SendReceipt["redirectedTo"];
+  for (let step = 0; step < 32; step++) {
+    if (seen.has(targetOperation)) return null;
+    seen.add(targetOperation);
+    const redirect = seatChannelRecord(targetOperation);
+    if (!redirect || redirect.class !== "channel" || redirect.outcome === "dropped") break;
+    if (redirect.outcome !== "redirected" || !redirect.toOperationId || !redirect.toConversationId) {
+      const original = sendReceiptFor((ports.registry ?? agentRegistry()).deliverySnapshotForOperation(operationId), operationId);
+      return original ? { ...original, state: "in-flight", reason: "awaiting delivery to the current orchestrator", resend: "verify-first", duplicateRisk: false } : null;
+    }
+    targetOperation = redirect.toOperationId;
+    redirectedTo = { operationId: targetOperation, conversationId: redirect.toConversationId };
+  }
+  if (redirectedTo && seen.size === 32) {
+    const tail = seatChannelRecord(targetOperation);
+    if (tail?.class === "channel" && tail.outcome !== "dropped") {
+      const original = sendReceiptFor((ports.registry ?? agentRegistry()).deliverySnapshotForOperation(operationId), operationId);
+      return original ? { ...original, state: "in-flight", reason: "redirect evidence exceeds the read budget", resend: "verify-first", duplicateRisk: false } : null;
+    }
+  }
+  if (redirectedTo) {
+    const original = sendReceiptFor((ports.registry ?? agentRegistry()).deliverySnapshotForOperation(operationId), operationId);
+    const target = await settleSendReceipt(targetOperation, ports);
+    return original && target ? { ...target, operationId, conversationId: original.conversationId,
+      clientMessageId: original.clientMessageId, redirectedTo } : null;
+  }
+  const receipt = await settleSendReceipt(operationId, ports);
+  ports.assertActive?.();
+  if (receipt && receipt.state !== "in-flight") {
+    try {
+      if (receipt.state === "delivered") cancelSendFailureNotice(receipt.operationId);
+      else recordSendFailureNotice(ports.registry ?? agentRegistry(), receipt.operationId,
+        receipt.duplicateRisk ? "uncertain" : "failed", receipt.reason);
+    } catch (error) {
+      // Keep progress recoverable while the notice store is unavailable. The
+      // original receipt remains the authority for what reached the engine.
+      console.error("[send settlement] sender notice is pending", error instanceof Error ? error.message : String(error));
+      return receipt;
+    }
+  }
+  if (receipt) mirrorReceiptProgress(receipt, ports.progress === undefined ? ownedDeliveryProgressStore() : ports.progress);
+  return receipt;
+}
+
+/**
+ * Carries a settled receipt into the delivery's progress record, so the two
+ * answers one query returns never disagree (incident 2026-10-06). The receipt
+ * is the authority: a late acknowledgement that turned an unknown fate into
+ * `delivered` corrects a record that ended `uncertain`, and nothing here sends,
+ * rearms or reopens anything.
+ */
+export function mirrorReceiptProgress(receipt: SendReceipt, progress: Pick<DeliveryProgressSink, "settle"> | null): void {
+  if (!progress || receipt.state === "in-flight") return;
+  const state = receipt.state === "delivered" ? "delivered" : receipt.duplicateRisk ? "uncertain" : "failed";
+  try { progress.settle(receipt.operationId, state, receipt.reason ?? null); }
+  catch (error) {
+    console.error("[send settlement] progress record failed", { error: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+/** How long after a send ended `uncertain` its progress record still looks
+    for the acknowledgement that proves it arrived. */
+const LATE_ACKNOWLEDGEMENT_MIRROR_MS = 24 * 60 * 60_000;
+
+/**
+ * Carries every ending the delivery record holds into the progress record that
+ * has not heard of it, reading the delivery record only; the background
+ * settlement runs it on every sweep.
+ *
+ * Two kinds of ending reach a record no other way. A send ended before the
+ * runtime journal ever held it (a reservation the account-migration drain
+ * failed, a discard, a cancelled switch) has no journal answer for the queue
+ * to mirror. A late acknowledgement read in another process (the MCP receipt
+ * tool, which never writes the progress records) turns a record that ended
+ * `uncertain` into `delivered`.
+ */
+export function mirrorSettledReceipts(
+  registry: AgentRegistry,
+  progress: Pick<DeliveryProgressSink, "settle" | "open"> & { uncertain(): DeliveryProgressRecord[] },
+  now = Date.now(),
+): void {
+  const records = [
+    ...progress.open(),
+    ...progress.uncertain().filter((record) => Date.parse(record.updatedAt) >= now - LATE_ACKNOWLEDGEMENT_MIRROR_MS),
+  ];
+  for (const record of records) {
+    const receipt = sendReceiptFor(registry.deliverySnapshotForOperation(record.operationId), record.operationId);
+    if (receipt && receipt.state !== "in-flight") {
+      if (receipt.state === "delivered") cancelSendFailureNotice(receipt.operationId);
+      if (receipt.state === "failed") recordSendFailureNotice(registry, receipt.operationId, receipt.duplicateRisk ? "uncertain" : "failed", receipt.reason);
+      mirrorReceiptProgress(receipt, progress);
+    }
+  }
+}
+
+/** The controller owns one restoration deadline across this mirror and backfill. */
+export async function mirrorSettledReceiptsAsync(
+  registry: AgentRegistry,
+  progress: Pick<DeliveryProgressSink, "settle" | "open"> & { uncertain(): DeliveryProgressRecord[] },
+  now: number, assertActive: () => void, deadline: number,
+): Promise<void> {
+  await withViewerOperation("delivery-progress.restore", () => forEachCooperatively([
+    ...progress.open(),
+    ...progress.uncertain().filter(record => Date.parse(record.updatedAt) >= now - LATE_ACKNOWLEDGEMENT_MIRROR_MS),
+  ], record => {
+    assertActive();
+    if (performance.now() >= deadline) throw new Error("delivery progress mirror deadline exceeded");
+    const receipt = sendReceiptFor(registry.deliverySnapshotForOperation(record.operationId), record.operationId);
+    if (receipt && receipt.state !== "in-flight") {
+      if (receipt.state === "delivered") cancelSendFailureNotice(receipt.operationId);
+      if (receipt.state === "failed") recordSendFailureNotice(registry, receipt.operationId, receipt.duplicateRisk ? "uncertain" : "failed", receipt.reason);
+      mirrorReceiptProgress(receipt, progress);
+    }
+  }, { batchSize: 16, timeBudgetMs: 8 }));
+  assertActive();
+}
+
+async function settleSendReceipt(
+  operationId: string,
+  ports: SendSettlementPorts,
+): Promise<SendReceipt | null> {
+  const registry = ports.registry ?? agentRegistry();
+  const snapshot = registry.deliverySnapshotForOperation(operationId, { recipientEvidence: true });
+  const projected = sendReceiptFor(snapshot, operationId);
+  if (!projected || projected.state === "delivered") return projected;
+  const client = ports.client === undefined ? runtimeHostClient() : ports.client;
+  // A terminal unknown is a fence against replay, not a denial of a later
+  // canonical acknowledgement. Keep explicit cancellation and proven loss.
+  const mayConfirm = projected.state === "in-flight"
+    || (projected.duplicateRisk && projected.reason !== SEND_DISCARDED_REASON
+      && !projected.reason?.startsWith(MIGRATION_DELIVERY_CANCELLATION_PREFIX));
+  const readMs = ports.readMs ?? SEND_SETTLEMENT_READ_MS;
+  /* The host's own evidence, bounded: a thread read nobody answers confirms
+     nothing, and the journal below still decides what the send may be called. */
+  const confirmed = mayConfirm
+    ? await readEvidenceWithin(() => confirmedSend(snapshot, operationId, true), readMs, "host delivery evidence is unavailable")
+    : null;
+  ports.assertActive?.();
+  if (confirmed?.readable && confirmed.value) {
+    if (client) {
+      const decision = await readEvidenceWithin(() => confirmJournalDelivery(client, operationId), readMs,
+        "canonical delivery acknowledgement is unavailable");
+      ports.assertActive?.();
+      if (!decision.readable || !decision.value) return projected;
+      const settled = await settleProjection(registry, operationId, projected, decision.value.verdict, "delivery-journal");
+      const durable = sendReceiptFor(registry.deliverySnapshotForOperation(operationId, { recipientEvidence: true }), operationId);
+      if (durable && durable.state !== "in-flight" && durable.state === settled.state && durable.reason === settled.reason) {
+        try { await client.acknowledgeTerminalProjection?.([decision.value.operationId]); }
+        catch { /* The retained receipt remains owed for the controller's repair. */ }
+      }
+      return settled;
+    }
+    return settleProjection(registry, operationId, projected, {
+      state: "delivered", disposition: "delivered", reason: null,
+    }, "delivery-record");
+  }
+  if (projected.state !== "in-flight") return projected;
+  /* The journal read, keeping whether it happened at all. A socket that is not
+     there is the runtime host being unreachable, which is the same answer as a
+     read that threw: nothing was asked, so nothing was learned. */
+  const journal = client
+    ? await readEvidenceWithin(
+      () => client.operationStatus(operationId, { currentRetryLeaf: true }),
+      readMs,
+      "runtime host is unavailable",
+    )
+    : unreadableEvidence("runtime host socket is unavailable");
+  ports.assertActive?.();
+  const receipt = journal.readable ? journal.value?.receipt ?? null : null;
+  const status = receipt?.status ?? null;
+  const verdict = journalVerdict(status, receipt?.reason);
+  if (verdict) return settleProjection(registry, operationId, projected, verdict, "delivery-journal", deliveryRouteOf(receipt));
+
+  const file = registry.deliverySnapshotForOperation(operationId, { recipientEvidence: true });
+  const subject = settlementSubject(retryAttemptOwner(file, operationId), deliveryForOperation(file, operationId));
+  /* Still in flight: the journal's receipt already says how this send is
+     reaching a running turn, recorded when its delivery began. */
+  if (!subject) return { ...projected, ...routeFields(receipt) };
+  if (await recipientStillWorking(registry, file, subject, client, ports)) {
+    const current = sendReceiptFor(registry.deliverySnapshotForOperation(operationId), operationId);
+    return current ?? projected;
+  }
+  const currentFile = registry.deliverySnapshotForOperation(operationId, { recipientEvidence: true });
+  const currentSubject = settlementSubject(retryAttemptOwner(currentFile, operationId), deliveryForOperation(currentFile, operationId));
+  const currentReceipt = sendReceiptFor(currentFile, operationId);
+  if (currentReceipt && currentReceipt.state !== "in-flight") return currentReceipt;
+  if (!currentSubject || !pastSettlementDeadline(registry, currentFile, currentSubject, ports)) return { ...projected, ...routeFields(receipt) };
+  /* Past the deadline, and the journal has no terminal answer of its own. What
+     the settlement may CLAIM depends on what it could see. */
+  const unsettleable: JournalVerdict = {
+    state: "failed",
+    disposition: "unverified",
+    reason: SEND_UNSETTLEABLE_REASON,
+  };
+  if (!journal.readable || !client) {
+    /* Nothing was asked and nothing answered: the durable record is the whole
+       evidence, and the receipt says so rather than crediting a journal this
+       query never reached. */
+    return settleProjection(registry, operationId, projected, unsettleable, "delivery-record");
+  }
+  if (journal.value === null || status === null) {
+    return settleProjection(registry, operationId, projected, {
+      state: "failed",
+      disposition: "unverified",
+      reason: SEND_UNRECORDED_REASON,
+    });
+  }
+  /* The one path that can prove non-execution: the journal still holds the
+     operation, so terminalizing it now is what makes "never executed" true
+     rather than merely hoped for. A fence the journal will not accept — a
+     socket that died between the read and the write, a database that has gone
+     read-only — proves nothing, so it may not report the send lost; it may not
+     leave the send in flight either, because a host whose reads work and whose
+     writes do not would make `queued` permanent exactly as an outage would. So
+     it ends the same way an outage does, on the durable record the delivery
+     queue reads before it actuates anything. */
+  const journalOperationId = journal.value.operationId;
+  const fenced = await readEvidenceWithin(
+    () => fenceOperation(client, journalOperationId, status),
+    readMs,
+    "the delivery journal would not accept the fence",
+  );
+  return settleProjection(
+    registry,
+    operationId,
+    projected,
+    fenced.readable ? fenced.value : unsettleable,
+    fenced.readable ? "delivery-journal" : "delivery-record",
+  );
+}
+
+/**
+ * Writes one verdict onto the durable record and answers from it.
+ *
+ * A reservation still in flight is settled; one that is already gone leaves the
+ * journal's answer to speak for itself. A `held` reservation is the migration
+ * coordinator's, and is left alone.
+ *
+ * Every write waits for the registry's lock off the event loop and keeps it
+ * until its commit (incident 2026-10-06): a writer in another process holds
+ * this settlement, and nothing else on the Viewer's loop. A lock that stayed
+ * held past its deadline wrote nothing, so the answer is the projection as it
+ * rests: the send is still in flight to its reader, and the next read or sweep
+ * makes the same write. The journal fence a verdict rests on is already
+ * durable by then, so the wait cannot let the send execute.
+ */
+async function settleProjection(
+  registry: AgentRegistry,
+  operationId: string,
+  projected: SendReceipt,
+  verdict: JournalVerdict,
+  evidence: SendReceipt["evidence"] = "delivery-journal",
+  route: DeliveryRoute | null = null,
+): Promise<SendReceipt> {
+  const file = registry.deliverySnapshotForOperation(operationId);
+  /* A retry attempt settles on its OWN row. Its reservation belongs to the
+     attempt it replaces and is already terminal from it, so writing this
+     verdict there would overwrite what that earlier attempt proved with what
+     this one did. */
+  if (retryAttemptOwner(file, operationId)) {
+    if (!await registry.settleDeliveryRetryAttemptOffLoop(operationId, verdict.state, verdict.reason, verdict.disposition, route)) {
+      return projected;
+    }
+    const reconciled = sendReceiptFor(registry.deliverySnapshotForOperation(operationId), operationId);
+    if (reconciled) return { ...reconciled, evidence };
+  }
+  if (verdict.reason === SEND_DISCARDED_REASON && projected.conversationId?.startsWith("conversation_")) {
+    const written = await registry.recordDeliveryOutcomeForOperationOffLoop(
+      projected.conversationId as ViewerConversationId, operationId, "failed", SEND_DISCARDED_REASON, "unverified");
+    if (!written) return projected;
+    return sendReceiptFor(registry.deliverySnapshotForOperation(operationId), operationId) ?? projected;
+  }
+  const delivery = deliveryForOperation(file, operationId);
+  if (delivery && (SETTLEABLE_DELIVERY_STATES.has(delivery.state)
+    || (delivery.state === "failed" && verdict.state === "delivered"))) {
+    const written = delivery.state === "failed"
+      ? await registry.recordDeliveryOutcomeForOperationOffLoop(delivery.conversationId, operationId,
+        verdict.state, verdict.reason, verdict.disposition, route)
+      : await registry.recordDeliveryOutcomeOffLoop(operationId, delivery.id, verdict.state, verdict.reason, verdict.disposition, route);
+    if (!written) return projected;
+    const reconciled = sendReceiptFor(registry.deliverySnapshotForOperation(operationId), operationId);
+    if (reconciled) return { ...reconciled, evidence };
+  }
+  if (verdict.state === "delivered") {
+    if (projected.conversationId?.startsWith("conversation_")) {
+      if (!await registry.recordDeliveryOutcomeForOperationOffLoop(projected.conversationId as ViewerConversationId,
+        operationId, "delivered", null, "delivered", route)) return projected;
+      const reconciled = sendReceiptFor(registry.deliverySnapshotForOperation(operationId), operationId);
+      if (reconciled) return { ...reconciled, evidence };
+    }
+    return { ...projected, state: "delivered", reason: null, duplicateRisk: false, resend: "not-needed", evidence, ...routeFields(route) };
+  }
+  return {
+    ...projected,
+    state: "failed",
+    reason: verdict.reason,
+    ...resendGuidance(verdict.disposition, verdict.reason),
+    evidence,
+  };
+}
+
+/**
+ * ── ORIGINAL-KEY LOOKUP (#1490) ───────────────────────────────────────────
+ *
+ * What the durable delivery records say about a send known only by the
+ * identity its caller bound BEFORE dispatch: the canonical recipient and the
+ * exact client message key handed to the send route. This is the read-only
+ * primitive the MCP recovery path and the seat monitor's harvest (#1465) share:
+ * it accepts a binding somebody else established, answers from the registry's
+ * own records and the journal's CURRENT row, and can neither enqueue, retry,
+ * withdraw, settle, fence nor spawn. Nothing here writes: a reservation that is
+ * past its settlement deadline is reported exactly as it rests. The MCP
+ * original-key lookup then ends such a send through {@link resolveSendReceipt},
+ * the same settling read `message_receipt` makes (#1866).
+ *
+ * The answer is closed. `found` names exactly one operation; `absent` means
+ * the records hold nothing under that key — an observation, never proof that
+ * nothing executed; `ambiguous` means more than one operation claims the key
+ * under the bound recipient, which discloses none of them; `unresolved` means
+ * the bound target names no conversation the registry knows, so no record can
+ * be matched to it and none is disclosed.
+ */
+export interface OriginalSendBinding {
+  /** Canonical conversation id (alias-resolved), or a transcript path when the
+      send was addressed by path and no conversation was registered for it. */
+  conversationId: string;
+  /** The exact `clientMessageId` the send route was handed. */
+  clientMessageId: string;
+  /** Original text, when the caller has already verified its argument digest.
+      Supplied EXACTLY as the caller sent it: the lookup matches it against the
+      forms admission stores (see {@link admittedMessageTextForms}), so a route
+      that trimmed on the way in is not mistaken for a changed payload. */
+  text?: string;
+  /** Server-authenticated relay author captured with the original payload. */
+  origin?: MessageOrigin;
+}
+
+export type OriginalSendLookup =
+  | { kind: "found"; operationId: string; deliveryId: string | null; receipt: SendReceipt; reservationState: HeldDelivery["state"] | null }
+  | { kind: "absent" }
+  | { kind: "ambiguous"; operationIds: string[] }
+  | { kind: "unresolved" }
+  | { kind: "contradictory" };
+
+export function lookupOriginalSend(file: RegistryFile, binding: OriginalSendBinding): OriginalSendLookup {
+  const lookup = readOnlyConversationLookupFromSnapshot(file);
+  const canonical = (id: string): string => lookup.canonicalConversationId(id as ViewerConversationId);
+  /* The target is resolved through the registry's own lookup — a conversation
+     id through its alias walk, a path through the path index — and a target
+     nothing resolves matches nothing. An exact id the registry does not know
+     still matches only records carrying that exact id; a path it does not know
+     matches no record at all, because a path is not an identity. */
+  const byConversation = binding.conversationId.startsWith("conversation_");
+  const target = byConversation
+    ? canonical(binding.conversationId)
+    : lookup.conversationForPath(binding.conversationId)?.id ?? null;
+  if (!target) return { kind: "unresolved" };
+  const matches = (conversationId: string): boolean => canonical(conversationId) === target;
+  const operations = new Map<string, string | null>();
+  for (const [, delivery] of deliveryRegistryEntriesForKey(file, "heldDeliveries", binding.clientMessageId, [target])) {
+    if (delivery.clientMessageId !== binding.clientMessageId || !matches(delivery.conversationId)) continue;
+    operations.set(delivery.command.operationId, delivery.id);
+  }
+  for (const [operationId, owner] of deliveryRegistryEntriesForKey(file, "deliveryOperationOwners", binding.clientMessageId, [target])) {
+    if (owner.clientMessageId !== binding.clientMessageId || owner.retryOfOperationId || !matches(owner.conversationId)) continue;
+    if (!operations.has(operationId)) operations.set(operationId, owner.deliveryId);
+  }
+  if (operations.size === 0) return { kind: "absent" };
+  if (operations.size > 1) return { kind: "ambiguous", operationIds: [...operations.keys()].sort() };
+  const [[operationId, deliveryId]] = [...operations.entries()];
+  const reservation = deliveryId ? file.heldDeliveries[deliveryId] : undefined;
+  const owner = file.deliveryOperationOwners[operationId];
+  if (binding.origin && ((!reservation && !owner)
+    || (reservation && !sameMessageOrigin(reservation.command.origin, binding.origin))
+    || (owner && !sameMessageOrigin(owner.command.origin, binding.origin)))) return { kind: "contradictory" };
+  if ((owner && (!matches(owner.conversationId) || owner.clientMessageId !== binding.clientMessageId
+      || owner.deliveryId !== deliveryId || owner.retryOfOperationId))
+    || (reservation && (!matches(reservation.conversationId) || reservation.clientMessageId !== binding.clientMessageId
+      || reservation.command.operationId !== operationId))) return { kind: "contradictory" };
+  let receipt = sendReceiptFor(file, operationId);
+  if (!receipt) return { kind: "absent" };
+  const seen = new Set<string>();
+  let nextOperation = operationId;
+  for (let step = 0; step < 32; step++) {
+    if (seen.has(nextOperation)) {
+      receipt = { ...receipt, state: "in-flight", reason: "redirect evidence is incomplete", resend: "verify-first", duplicateRisk: false };
+      break;
+    }
+    seen.add(nextOperation);
+    const redirect = seatChannelRecord(nextOperation);
+    if (!redirect || redirect.class !== "channel" || redirect.outcome === "dropped") break;
+    const next = redirect.toOperationId ? sendReceiptFor(file, redirect.toOperationId) : null;
+    receipt = next && redirect.toConversationId ? { ...next, operationId, conversationId: receipt.conversationId,
+      clientMessageId: receipt.clientMessageId, redirectedTo: { operationId: next.operationId, conversationId: redirect.toConversationId } }
+      : { ...receipt, state: "in-flight", reason: "awaiting delivery to the current orchestrator", resend: "verify-first", duplicateRisk: false };
+    if (!next || !redirect.toOperationId || redirect.outcome !== "redirected") break;
+    nextOperation = redirect.toOperationId;
+    if (step === 31) receipt = { ...receipt, state: "in-flight", reason: "redirect evidence exceeds the read budget", resend: "verify-first", duplicateRisk: false };
+  }
+  /* The caller's argument is compared against the forms ADMISSION can have
+     stored it in, not against itself (#1609): the send route trims before it
+     reserves, so measuring the raw argument against the trimmed record turned
+     a delivered send into a payload conflict its caller could never clear.
+     Anything differing by more than surrounding whitespace still contradicts. */
+  if (binding.text !== undefined) {
+    const admitted = admittedMessageTextForms(binding.text);
+    const expected = new Set(admitted.map((text) => structuredContentDigest({ text, images: [] })));
+    if ((reservation?.text && !admitted.includes(reservation.text))
+      || (reservation?.contentDigest && !expected.has(reservation.contentDigest))
+      || (owner?.contentDigest && !expected.has(owner.contentDigest))) return { kind: "contradictory" };
+  }
+  return { kind: "found", operationId, deliveryId: reservation ? deliveryId : null, receipt, reservationState: reservation?.state ?? null };
+}
+
+export type OriginalSendEvidence =
+  | { kind: "found"; operationId: string; deliveryId: string | null; receipt: SendReceipt; reservationState: HeldDelivery["state"] | null; current: Evidence<SendReceipt> }
+  | { kind: "absent" }
+  | { kind: "ambiguous"; operationIds: string[] }
+  | { kind: "unresolved" }
+  | { kind: "unreadable"; reason: string }
+  | { kind: "contradictory" };
+
+/**
+ * The CURRENT answer for one found operation, without changing its reservation
+ * projection. Canonical recipient evidence is reported only after the journal
+ * arbitrates it against terminal actions; an unavailable arbitration is an
+ * unreadable current answer, never a delivered claim.
+ *
+ * A durable record that is already terminal is the answer. One still in flight
+ * is checked against the journal's current retry leaf, and a terminal verdict
+ * there is REPORTED — never written back onto the reservation, never fenced,
+ * never aged past a deadline. A journal that cannot be read leaves the durable
+ * projection standing and says so. Where {@link resolveSendReceipt} may end a
+ * send, this only looks at it.
+ */
+async function projectCurrentSend(
+  projected: SendReceipt,
+  operationId: string,
+  ports: SendSettlementPorts,
+): Promise<Evidence<SendReceipt>> {
+  const registry = ports.registry ?? agentRegistry();
+  if (projected.state !== "delivered" && projected.reason !== SEND_DISCARDED_REASON
+    && (projected.state === "in-flight" || projected.duplicateRisk)
+    && await confirmedSend(registry.readOnlySnapshot(), operationId)) {
+    const client = ports.client === undefined ? runtimeHostClient() : ports.client;
+    if (!client) return unreadableEvidence("runtime host socket is unavailable for canonical delivery arbitration");
+    const arbitration = await readEvidenceWithin(
+      () => confirmJournalDelivery(client, operationId),
+      ports.readMs ?? SEND_SETTLEMENT_READ_MS,
+      "canonical delivery arbitration is unavailable",
+    );
+    if (!arbitration.readable) return arbitration;
+    const verdict = arbitration.value?.verdict;
+    if (!verdict) return { readable: true, value: { ...projected, evidence: "delivery-journal" } };
+    if (verdict.state === "failed") {
+      return { readable: true, value: {
+        ...projected,
+        state: "failed",
+        reason: verdict.reason,
+        ...resendGuidance(verdict.disposition, verdict.reason),
+        evidence: "delivery-journal",
+      } };
+    }
+    const owner = registry.readOnlySnapshot().deliveryOperationOwners[operationId];
+    return { readable: true, value: { ...projected, state: "delivered", reason: null,
+      ...(owner?.batchId ? { turnId: owner.batchId } : {}),
+      duplicateRisk: false, resend: "not-needed", evidence: "delivery-journal" } };
+  }
+  if (projected.state !== "in-flight") return { readable: true, value: projected };
+  const client = ports.client === undefined ? runtimeHostClient() : ports.client;
+  if (!client) return { readable: true, value: { ...projected, evidence: "delivery-record" } };
+  const journal = await readEvidence(
+    () => client.operationStatus(operationId, { currentRetryLeaf: true }),
+    "runtime host is unavailable",
+  );
+  if (!journal.readable) return journal;
+  const receipt = journal.value?.receipt ?? null;
+  const verdict = journalVerdict(receipt?.status ?? null, receipt?.reason);
+  if (!verdict) return { readable: true, value: { ...projected, evidence: "delivery-journal", ...routeFields(receipt) } };
+  if (verdict.state === "delivered") {
+    return { readable: true, value: { ...projected, state: "delivered", reason: null,
+      ...(registry.readOnlySnapshot().deliveryOperationOwners[operationId]?.batchId ? { turnId: registry.readOnlySnapshot().deliveryOperationOwners[operationId]!.batchId } : {}), duplicateRisk: false, resend: "not-needed", evidence: "delivery-journal", ...routeFields(receipt) } };
+  }
+  return {
+    readable: true,
+    value: { ...projected, state: "failed", reason: verdict.reason, ...resendGuidance(verdict.disposition, verdict.reason), evidence: "delivery-journal" },
+  };
+}
+
+/**
+ * The lookup above, then the current answer for the one operation it found.
+ * The registry snapshot stays unchanged; canonical recipient evidence is
+ * accepted only through journal arbitration before reporting delivery.
+ * A journal or registry that cannot be read keeps the
+ * identity the durable record established and marks the current answer
+ * unreadable; it never turns into an absence.
+ */
+export async function resolveOriginalSend(
+  binding: OriginalSendBinding,
+  ports: SendSettlementPorts = {},
+): Promise<OriginalSendEvidence> {
+  const registry = ports.registry ?? agentRegistry();
+  const snapshot = readEvidenceSync(() => registry.readOnlySnapshot(), "the delivery record could not be read");
+  if (!snapshot.readable) return { kind: "unreadable", reason: snapshot.reason };
+  const found = lookupOriginalSend(snapshot.value, binding);
+  if (found.kind !== "found") return found;
+  const current = await projectCurrentSend(found.receipt, found.operationId, ports);
+  return { ...found, current };
+}

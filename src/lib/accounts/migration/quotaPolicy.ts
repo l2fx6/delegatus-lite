@@ -1,0 +1,118 @@
+import { claudeSpawnTier } from "@/lib/agent/models";
+import { modelTierWindows, tierWindowKey, type EngineLimits, type LimitWindow, type LimitsProvenance, type QuotaWindowKey } from "@/lib/types";
+
+import type { AutoBalancePolicy, MigrationEvidence, MigrationEngine } from "./contracts";
+
+export const AUTO_BALANCE_THRESHOLD = 25;
+export const AUTO_BALANCE_COOLDOWN_MS = 15 * 60 * 1000;
+export const AUTO_BALANCE_RETURN_WINDOW_MS = 60 * 60 * 1000;
+export const AUTO_BALANCE_RETURN_ERC = 35;
+export const AUTO_BALANCE_SAMPLE_GAP_MS = 60 * 1000;
+export const AUTO_BALANCE_FRESH_MS = 5 * 60 * 1000;
+
+/** Engines with durable quota observations. Migration remains two-engine. */
+export type QuotaEngine = "claude" | "codex" | "copilot";
+
+/** Usage-limit reset credits an account holds (issue #1373), as the Codex
+    app-server reports them beside the rate limits. `expiresAt` is the soonest
+    expiry among the available credits, Unix seconds, or null when none expires. */
+export interface QuotaResetCredits {
+  availableCount: number;
+  expiresAt: number | null;
+}
+
+export interface QuotaObservation {
+  engine: QuotaEngine;
+  accountId: string;
+  authenticated: boolean;
+  limits: EngineLimits | null;
+  provenance: LimitsProvenance;
+  observedAt: number;
+  authCheckedAt?: number;
+  envelope?: "headerless" | "jsonrpc-2.0" | null;
+  /** Codex only; null when the probe carried no reset-credit summary. */
+  resetCredits?: QuotaResetCredits | null;
+  /** Codex only: the provider's `rateLimitReachedType` said the account is out,
+      which it can say while every window still has room (a workspace member's
+      limit, spent credits). The windows keep the percentages it read. Absent
+      when the reading did not say either way. */
+  limitReached?: boolean;
+}
+
+export interface EffectiveRemaining {
+  percent: number;
+  window: QuotaWindowKey;
+}
+
+export interface EffectiveRemainingOptions {
+  /** The model the next spawn would use. A model-tier weekly (issues #1358,
+      #1796) gates the minimum only when that model draws on it; an unstated
+      model resolves to the launch default. */
+  model?: string | null;
+}
+
+/** The windows that gate the account's next spawn: the session and general
+    weekly always, plus the model's OWN tier weekly when the provider reports a
+    bucket for it (issues #1796, #1431). A model whose tier is unreported is
+    gated by the general week alone — the tightest window of some other tier is
+    not evidence about this spawn, and treating it as one refused Sonnet and
+    Haiku launches the provider would have accepted. */
+export function gatingWindows(
+  engine: QuotaEngine,
+  limits: EngineLimits | null | undefined,
+  model?: string | null,
+): { window: QuotaWindowKey; value: LimitWindow | null | undefined }[] {
+  const windows: { window: QuotaWindowKey; value: LimitWindow | null | undefined }[] = [
+    { window: "session", value: limits?.session },
+    { window: "weekly", value: limits?.weekly },
+  ];
+  if (engine !== "claude") return windows;
+  const tier = claudeSpawnTier(model);
+  const reported = modelTierWindows(limits).find((window) => window.tier === tier);
+  return reported ? [...windows, { window: tierWindowKey(reported.tier), value: reported }] : windows;
+}
+
+export function effectiveRemaining(observation: QuotaObservation, now = Date.now(), options: EffectiveRemainingOptions = {}): EffectiveRemaining | null {
+  if (!Number.isFinite(now) || !Number.isFinite(observation.observedAt) ||
+    (observation.authCheckedAt !== undefined && !Number.isFinite(observation.authCheckedAt))) return null;
+  const age = now - observation.observedAt;
+  const authAge = now - (observation.authCheckedAt ?? observation.observedAt);
+  if (!observation.authenticated || observation.provenance.source !== "live" || age < 0 || authAge < 0 || age > AUTO_BALANCE_FRESH_MS || authAge > AUTO_BALANCE_FRESH_MS) return null;
+  // A provider that says the limit is reached leaves no headroom, whatever the windows show or whether it sent any.
+  const reached = observation.limitReached === true;
+  if (!observation.limits) return reached ? { window: "session", percent: 0 } : null;
+  const reportedWindows = gatingWindows(observation.engine, observation.limits, options.model)
+    .filter((entry): entry is { window: QuotaWindowKey; value: LimitWindow } => entry.value !== null && entry.value !== undefined);
+  if (reportedWindows.some(({ value }) => !Number.isFinite(value.usedPercent) || value.usedPercent < 0 || value.usedPercent > 100 ||
+    (value.resetsAt !== null && (!Number.isSafeInteger(value.resetsAt) || value.resetsAt < 0)))) return reached ? { window: "session", percent: 0 } : null;
+  const windows = reportedWindows;
+  if (!windows.length) return reached ? { window: "session", percent: 0 } : null;
+  return windows.map(({ window, value }) => ({ window, percent: reached ? 0 : 100 - value.usedPercent }))
+    .sort((a, b) => a.percent - b.percent || a.window.localeCompare(b.window))[0] ?? null;
+}
+
+export interface BalanceDecision { targetId: string; evidence: MigrationEvidence; }
+
+export function chooseAutoBalance(
+  engine: MigrationEngine,
+  activeId: string,
+  observations: QuotaObservation[],
+  policy: AutoBalancePolicy,
+  now = Date.now(),
+  options: EffectiveRemainingOptions = {},
+): BalanceDecision | null {
+  if (!policy.enabled || (policy.cooldownUntil && Date.parse(policy.cooldownUntil) > now)) return null;
+  const active = observations.find((item) => item.engine === engine && item.accountId === activeId);
+  const activeRemaining = active && effectiveRemaining(active, now, options);
+  if (!active || !activeRemaining || activeRemaining.percent >= AUTO_BALANCE_THRESHOLD) return null;
+  const candidates = observations.flatMap((item) => {
+    if (item.engine !== engine || item.accountId === activeId) return [];
+    const remaining = effectiveRemaining(item, now, options);
+    const departedAt = policy.departed[item.accountId] ? Date.parse(policy.departed[item.accountId]) : 0;
+    const returnBlocked = departedAt > 0 && now - departedAt < AUTO_BALANCE_RETURN_WINDOW_MS && (remaining?.percent ?? 0) <= AUTO_BALANCE_RETURN_ERC;
+    return remaining && remaining.percent > AUTO_BALANCE_THRESHOLD && !returnBlocked ? [{ item, remaining }] : [];
+  }).sort((a, b) => b.remaining.percent - a.remaining.percent || a.item.accountId.localeCompare(b.item.accountId));
+  const winner = candidates[0];
+  if (!winner) return null;
+  return { targetId: winner.item.accountId, evidence: { sourceId: activeId, sourcePercent: activeRemaining.percent, sourceWindow: activeRemaining.window, targetId: winner.item.accountId, targetPercent: winner.remaining.percent, targetWindow: winner.remaining.window, observedAt: new Date(now).toISOString() } };
+}

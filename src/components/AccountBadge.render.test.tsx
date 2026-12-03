@@ -1,0 +1,31 @@
+import { expect, test } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+
+import { AccountBadge } from "./AccountBadge";
+
+// Server render assumes desktop (useIsMobile → false), so these exercise the
+// chip variant. The hover/focus Hint is closed during server rendering.
+
+test("desktop chip shows the @-prefixed account id and a deterministic hue dot", () => {
+  const html = renderToStaticMarkup(<AccountBadge engine="claude" accountId="fixture-acct-2" />);
+  expect(html).toContain("@ fixture-acct-2");
+  // The leading dot's fill is a color-mix over a theme token — never a raw hex.
+  expect(html).toContain("color-mix(in srgb, hsl(");
+  expect(html).not.toMatch(/background-color:\s*#/i);
+});
+
+test("the closed server-rendered chip names the full account and open affordance", () => {
+  const html = renderToStaticMarkup(<AccountBadge engine="codex" accountId="terra" />);
+  expect(html).toContain('aria-label="Open accounts for terra"');
+});
+
+test("a long account id truncates to ~14ch with an ellipsis", () => {
+  const html = renderToStaticMarkup(<AccountBadge engine="claude" accountId="an-extremely-long-account-id" />);
+  expect(html).toContain("an-extremely-…");
+  expect(html).not.toContain("an-extremely-long-account-id<");
+});
+
+test("the default home renders @ default", () => {
+  const html = renderToStaticMarkup(<AccountBadge engine="claude" accountId="default" />);
+  expect(html).toContain("@ default");
+});

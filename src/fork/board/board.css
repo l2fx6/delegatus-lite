@@ -1,0 +1,64 @@
+/* The board's four columns (docs/design/board-columns.md): the yellow card
+   that waits, its one-line hint, the Ready To Merge column that takes no drop,
+   and the review screen. Imported in src/app/globals.css after the board. */
+
+/* A card that waits on something it names is yellow (§4.3). The amber edge
+   for «needs you» stays: the edge says you owe an answer, the fill says it waits. */
+.kb .card[data-waiting] { background: var(--color-warning-soft); border-color: color-mix(in srgb, var(--color-warning) 35%, var(--border-default)); }
+/* Muted words keep 4.5:1 on the yellow fill in both themes (measured in evidence/board-columns/desktop.json). */
+.kb .card[data-waiting] { --color-muted: var(--color-secondary); }
+.kb .card[data-ready] { cursor: pointer; }
+
+/* The hint: short words that wrap inside the card's own column, never cut by an ellipsis. */
+.board-wait-hint {
+  width: max-content; max-width: min(520px, calc(100vw - 16px)); white-space: normal; overflow-wrap: anywhere;
+  border-radius: 8px; border: 1px solid var(--border-default); background: var(--surface-card);
+  padding: 3px 8px; font-size: var(--text-label); line-height: 16px; color: var(--color-primary); box-shadow: var(--shadow-1);
+}
+
+/* Ready To Merge is derived: a dragged card cannot land there. */
+.kb[data-card-drag] .column[data-no-drop], .kb [data-card-drag] .column[data-no-drop] { cursor: not-allowed; }
+
+/* ── The review screen (§6.1) ─────────────────────────────────────────── */
+.merge-review { width: min(1240px, calc(100vw - 48px)); height: min(88vh, 960px); }
+.merge-review[data-media-state="summary-only"] { width: min(760px, calc(100vw - 48px)); height: auto; max-height: min(88vh, 960px); }
+.merge-review-link { align-self: flex-start; display: inline; padding: 0; border: 0; background: none; font: inherit; font-size: var(--text-label); color: var(--color-accent); text-decoration: underline; text-align: left; }
+.merge-review-state-text { display: flex; flex-direction: column; gap: 2px; }
+.merge-review-state-text strong { font-weight: 700; }
+.merge-review-state-detail { color: var(--color-secondary); font-size: var(--text-label); }
+.merge-review-merge[data-quiet] { background: var(--surface-well); color: var(--color-primary); border: 1px solid var(--border-default); }
+.merge-review-head { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--border-default); flex-shrink: 0; }
+.merge-review-title { margin: 0; min-width: 0; flex: 1 1 auto; font-size: var(--text-body); font-weight: 700; color: var(--color-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.merge-review-pr { flex-shrink: 0; display: inline-flex; align-items: center; height: 26px; padding: 0 10px; border-radius: 999px; background: var(--color-accent-soft); color: var(--color-accent); font-size: var(--text-label); font-weight: 600; white-space: nowrap; }
+a.merge-review-pr:hover { text-decoration: underline; }
+.merge-review-close { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 999px; border: 1px solid var(--border-default); background: var(--surface-canvas); color: var(--color-muted); }
+.merge-review-close:hover { color: var(--color-primary); }
+.merge-review-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 16px; display: flex; flex-direction: column; gap: 20px; }
+.merge-review-section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.merge-review-section h3 { margin: 0; font-size: var(--text-label); font-weight: 700; letter-spacing: 0.02em; text-transform: uppercase; color: var(--color-secondary); }
+.merge-review-headline { margin: 0; font-weight: 600; color: var(--color-primary); }
+.merge-review-text { margin: 0; color: var(--color-secondary); white-space: pre-wrap; overflow-wrap: anywhere; }
+.merge-review-muted { margin: 0; color: var(--color-secondary); font-size: var(--text-label); }
+.merge-review-media { display: flex; flex-direction: column; gap: 20px; }
+.merge-review-pair { margin: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.merge-review-pair figcaption { grid-column: 1 / -1; font-size: var(--text-label); color: var(--color-secondary); }
+.merge-review-shot { position: relative; display: block; width: 100%; min-width: 0; padding: 0; border: 1px solid var(--border-default); border-radius: var(--radius-control); background: var(--surface-well); overflow: hidden; text-align: left; }
+.merge-review-shot img { display: block; width: 100%; height: auto; max-height: 420px; object-fit: contain; background: var(--surface-well); }
+/* A before/after pair is a glance, not the whole picture (the picture opens in the viewer): its tiles stop at 170 px, so on a wide dialog the checks below stay above the footer. */
+.merge-review-pair .merge-review-shot img { max-height: 170px; }
+.merge-review-caption { display: block; padding: 4px 8px; font-size: var(--text-label); font-weight: 600; color: var(--color-primary); border-top: 1px solid var(--border-default); background: var(--surface-card); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.merge-review-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.merge-review-grid .merge-review-shot img { height: 160px; object-fit: cover; }
+.merge-review-video { margin: 0; display: flex; flex-direction: column; gap: 4px; }
+.merge-review-video video { display: block; align-self: flex-start; width: auto; max-width: min(100%, 560px); max-height: 170px; object-fit: contain; border-radius: var(--radius-control); background: #000; }
+.merge-review-video figcaption { font-size: var(--text-label); color: var(--color-secondary); }
+.merge-review-rows { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 6px; }
+.merge-review-rows li { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px; border-radius: var(--radius-control); background: var(--surface-well); font-size: var(--text-ui); color: var(--color-primary); }
+.merge-review-rows li[data-pr-check="red"], .merge-review-rows li[data-review-verdict="failed"] { color: var(--color-danger); }
+.merge-review-row-line { color: var(--color-secondary); font-size: var(--text-label); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.merge-review-foot { flex-shrink: 0; display: flex; align-items: center; gap: 12px; padding: 12px 16px; border-top: 1px solid var(--border-default); background: var(--surface-card); }
+.merge-review-state { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: var(--text-ui); color: var(--color-primary); overflow-wrap: anywhere; }
+.merge-review-refusal { color: var(--color-warning); font-weight: 600; }
+.merge-review-merge { flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px; height: 36px; padding: 0 16px; border-radius: var(--radius-control); background: var(--color-brand); color: var(--color-on-brand); font-weight: 600; white-space: nowrap; }
+.merge-review-merge:disabled { opacity: 0.5; cursor: not-allowed; }
+.merge-review-merge:not(:disabled):hover { filter: brightness(1.05); }

@@ -1,0 +1,3518 @@
+import { registryOpenSpawnReceipts } from "@/lib/agent/registry";
+import { restoreStageGitGuard } from "@/lib/git/stageAttemptGuard";
+import { realExec } from "@/lib/workflows/provision";
+import { stageGitEnvironment } from "./stageGitEnvironment";
+import { withHostStopOrigin } from "./hostExit";
+import { startupSnapshot, startupHostSnapshot, startupStructuredHostEntries, withStartupRowScope, startupHostInScope } from "./startupSnapshot";
+import { startupRowRetries, startupRowReason, startupRowNotice, type StartupRowReason } from "./startupRowRetries";
+import { verifiedCodexSocketOwner } from "./codexSocketTransport";
+import { waitForStateLock } from "@/lib/state/lockWait";
+import { withViewerOperation } from "@/lib/viewerLoopMonitor";
+import { operatorDecisionFormsRequired } from "@/lib/orchestrator/operatorDecisionForms";
+import { learnedRulesForLaunchProfile, memoryStartIdentity, roleMemoryProfileForIdentity } from "@/lib/memory/roleLaunch";
+import { storedOperatorRoot } from "@/lib/memory/operatorMemory";
+import { codexNativeMemoryEnabled } from "@/lib/agent/codexSpawnPolicy";
+import fs from "node:fs";
+import { recordedHostHeld } from "@/lib/recordedChecks/store";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { forEachCooperatively, yieldToRuntime } from "@/lib/cooperative";
+import { performanceSpans } from "@/lib/performanceSpans";
+
+import { withoutUnsupportedApiCredentials } from "@/lib/environmentIsolation";
+
+import { accountManager } from "@/lib/accounts/manager";
+import { turnStateFromRecords } from "@/lib/accounts/migration/turnState";
+import { launchProfileEngineReadOnly, type ViewerConversationId } from "@/lib/accounts/migration/contracts";
+import { agentRegistry, conversationIdsResolvingTo, normalizeRegistry, resolveConversationAlias, structuredClaimIdentity, type AgentRegistry, type AgentRegistryEntry, type ProcessIdentity, type RegistryFile, type SpawnReceipt } from "@/lib/agent/registry";
+import { registryKeysMatching, registryRowsMatching, registryConversationsForEntryKey, hotRegistryRows, registryStartupSelectionUnchanged } from "@/lib/agent/sqliteRegistryStore";
+import { readClaudePermissionMode } from "@/lib/agent/claudePermissionMode";
+import { effectiveClaudePermissionMode } from "@/lib/agent/cli";
+import { sessionKeyId, type SessionKey } from "@/lib/agent/sessionKey";
+import { activeOrchestratorSeats, type OrchestratorSeat } from "@/lib/orchestrator/seats";
+import { captureProcessIdentity, processIdentityMayOwn, processIdentityStatus, sameRecordedProcessIdentity } from "@/lib/processIdentity";
+import { assertDarwinStructuredRuntime } from "@/lib/proc/darwinIdentity";
+import { readStableTailRecords, type StableTailRead } from "@/lib/scanner/activity";
+import { stateLockProcessKind } from "@/lib/state/lockWait";
+import { loadPipelineOwnershipForStartupAsync, pipelineRegistryHealthAsync, withPipelineStartupAdmission } from "@/lib/pipelines/store";
+
+import {
+  adoptClaudeRegistryHosts,
+  adoptCodexRegistryHosts,
+  codexBootAdoptionRetired,
+  detachCodexHostForViewerRestart,
+  flushStructuredHostPersistence,
+  demoteSkippedStructuredRegistryHosts,
+  reconcileDeadStructuredRegistryHostsOffLoop,
+  type AdoptedClaudeHost,
+  type AdoptedCodexHost,
+  type StructuredHostAdoptionFilter,
+} from "./registry";
+import { isRuntimeHostTransportFailure, RuntimeHostUnavailableError, runtimeHostClient, type RuntimeHostClient } from "./client";
+import { RUNTIME_STARTUP_READ_DEADLINE_MS } from "./deadlines";
+import { forEachStartupBatch, STRUCTURED_STARTUP_PASS_DEADLINE_MS } from "./startupWork";
+import type { RuntimeSession } from "./contracts";
+import { terminalRetryOperationId, type RuntimeOperationResult } from "./contracts";
+import {
+  bindStructuredDeliveryQueue,
+  completeStructuredDeliveryQueueStartup,
+  publishStructuredDeliveryHost,
+  updateStructuredStartupDeferral,
+  allowStructuredStartupRecovery,
+  hasStructuredDeliveryController,
+  hasStructuredDeliveryHost,
+  handOverHostForDemotion,
+  releaseStructuredDeliveryHostsForDemotion,
+  type DemotionInterruptionOptions,
+} from "./structuredDeliveryController";
+import { kickStructuredDeliveryQueue } from "./structuredDeliverySignal";
+import { enqueueStructuredMessage } from "./structuredMessageDelivery";
+import { INTERRUPTED_CODEX_CONTINUATION_OPERATION_PREFIX, INTERRUPTED_CODEX_CONTINUATION_TEXT, RECOVERY_NOTICE_ORIGIN } from "./recoveryNotices";
+import { ownedDeliveryProgressStore, type DeliveryProgressRecord } from "./deliveryProgress";
+import { admissionRecordStanding, recordDirectWait, stillAtStep, stillOwnsRecord } from "./recordWait";
+import { sendReceiptFor } from "./sendSettlement";
+import { structuredContentDigest } from "./structuredContent";
+import { STRUCTURED_DELIVERY_TIMING } from "./structuredDeliveryQueue";
+import { delegatusOriginForRecipient } from "./agentMessageAuthor";
+import { claudeHostLaunchPaths, materializeOwnedStructuredHostAccess, tempOwnerForConversation, recoverPendingStructuredSpawns, structuredHostAccessPolicy, structuredHostCell } from "./structuredSpawn";
+import { backgroundWorkAwaitedAtCut, conversationTurnLiveness, engineRecordSince, hostTurnReading, readTranscriptEvidence, restartCutDecision, transcriptCutEvidenceFromRecords, transcriptEvidenceFromRecords, type TranscriptEventKind, type TurnLivenessDependencies } from "./liveness";
+import { hostTurnRecordIdentity, hostTurnRecordModifiedAt, readHostTurnRecord } from "./eventStore";
+import { holdRestartCutRow, releaseRestartCutRow, setRestartCutHeldRows } from "./restartCutHold";
+import { markStructuredHostStartupProgress, type StructuredHostStartupPhase } from "./startupStatus";
+import { startupDiagnostic } from "../startupDiagnostics";
+import { launchServiceTier } from "./codexTurnProfile";
+import { TELEGRAM_GRANT_REVOKED_BEFORE_LAUNCH } from "./telegramConnectorEnv";
+import {
+  interruptionContinuationText,
+  interruptionObligationDirectory,
+  interruptionObligationStore,
+  interruptionObligationUnresolved,
+  interruptionStageOf,
+  restartCutProposal,
+  REVIEWER_CUT_RESOLUTION,
+  STAGE_CUT_RESOLUTION,
+  submittedContinuationOutcome,
+  type InterruptionObligation,
+  type InterruptionObligationStore,
+  type InterruptionStage,
+} from "./interruptionObligations";
+
+type AdoptedStructuredHost = AdoptedCodexHost | AdoptedClaudeHost;
+let adoptedHosts: AdoptedStructuredHost[] = [];
+let retryAdoptedHosts: AdoptedStructuredHost[] = [];
+/* The retry runner logs each failure; this diagnostic names the deferred work once. */
+let deferredAdoptionLogged = false;
+type StartupPassState = {
+  /** The host rows this process has found cut. The set silences the generic
+      Codex nudge for them and gates nothing else. */
+  cutHostKeys?: Set<string>;
+  generation?: string | null;
+  retained?: AdoptedStructuredHost[];
+  recoveries?: OrchestratorRestartRecoveryTarget[];
+  pending?: Promise<AdoptedStructuredHost[]>;
+  ready?: AdoptedStructuredHost[];
+};
+// Instrumentation and routes can load separate module instances in standalone.
+const processStartup = process as typeof process & {
+  __llvStructuredStartupPasses?: WeakMap<AgentRegistry, StartupPassState>;
+};
+const startupPasses = processStartup.__llvStructuredStartupPasses ??= new WeakMap<AgentRegistry, StartupPassState>();
+
+/** Rows a completed pass left exactly as they were because their pipeline's
+    evidence (an alive or unverifiable survivor, an unreadable record) does not
+    yet admit a replacement, or because their restart cut evidence could not be
+    decided or moved after it was (`held`). The pass itself is complete: the
+    boot is ready, every unrelated host is published and pending-spawn recovery
+    has run. What remains is a re-probe of this evidence alone, on a bounded
+    backoff, and the adoption pass runs again only when that evidence has
+    changed. */
+interface DeferredStructuredStartup {
+  hostKeys: readonly string[];
+  pipelineHostKeys: readonly string[];
+  conversationIds: ReadonlySet<string>;
+  fencedReceipts: number;
+  /** Rows held for their restart cut evidence, by the stamp last seen. */
+  held: Map<string, RestartCutStamp>;
+  retryHostKeys: ReadonlySet<string>;
+  /** The delay reached its cap with nothing moving, and pending work was
+      admitted to the held rows once. */
+  capAdmitted: boolean;
+  message: string;
+  delayMs: number;
+  /** A row retry may add evidence while this re-probe is already scheduled. */
+  probeScheduled?: boolean;
+}
+const DEFERRED_STARTUP_REPROBE_INITIAL_MS = 1_000;
+const DEFERRED_STARTUP_REPROBE_MAX_MS = 30_000;
+let deferredStartup: DeferredStructuredStartup | null = null;
+
+export function structuredStartupDeferral(): {
+  hostKeys: readonly string[];
+  fencedReceipts: number;
+  message: string;
+  nextProbeMs: number;
+} | null {
+  if (!deferredStartup) return null;
+  const { hostKeys, fencedReceipts, message, delayMs } = deferredStartup;
+  return { hostKeys, fencedReceipts, message, nextProbeMs: delayMs };
+}
+
+function retainAdoptedHosts(
+  retained: readonly AdoptedStructuredHost[],
+  adopted: readonly AdoptedStructuredHost[],
+): AdoptedStructuredHost[] {
+  const hosts = new Map(retained.map((item) => [sessionKeyId(item.key), item]));
+  for (const item of adopted) {
+    const key = sessionKeyId(item.key);
+    if (!hosts.has(key)) hosts.set(key, item);
+  }
+  return [...hosts.values()];
+}
+
+function retainedStartupHostIsCurrent(
+  snapshot: RegistryFile,
+  item: AdoptedStructuredHost,
+  retainedTerminalHostKeys: ReadonlySet<string> = new Set(),
+): boolean {
+  const key = sessionKeyId(item.key);
+  const entry = snapshot.entries[key];
+  if (!entry?.structuredHost || entry.status === "dead" || entry.status === "unhosted") return false;
+  const conversation = registryConversationsForEntryKey(snapshot, key).find((candidate) =>
+    candidate.engine === item.key.engine
+      && candidate.generations.at(-1)?.id === item.key.sessionId);
+  return Boolean(conversation
+    && !conversation.supersededBy
+    && (conversation.turn.state !== "terminal" || retainedTerminalHostKeys.has(key)));
+}
+
+async function revalidateRetainedStartupHosts(
+  registry: AgentRegistry,
+  retained: readonly AdoptedStructuredHost[],
+  prepared: RegistryFile | undefined = undefined,
+  retainedTerminalHostKeys: ReadonlySet<string> = new Set(),
+): Promise<AdoptedStructuredHost[]> {
+  const current: AdoptedStructuredHost[] = [];
+  await forEachStartupBatch(retained, async (item) => {
+    const snapshot = prepared ?? startupHostSnapshot(registry, item.key);
+    if (!startupHostInScope(registry, sessionKeyId(item.key))
+      || retainedStartupHostIsCurrent(snapshot, item, retainedTerminalHostKeys)) current.push(item);
+    else {
+      await withHostStopOrigin({ path: "startup-retained-host-release", operationId: sessionKeyId(item.key) }, () => item.host.release());
+      await flushStructuredHostPersistence(item.host);
+    }
+  });
+  return current;
+}
+
+const RUNTIME_EFFECT_PAGE_SIZE = 100;
+const STRUCTURED_HOST_OPERATION_EFFECT_KINDS = [
+  "runtime.send",
+  "runtime.steer",
+  /* #1560. Startup already re-hosts a conversation holding a pending injection
+     through the `recentOperations` status filter, which admits any kind but
+     `kill`; this list is the other source and only diverges once an operation
+     has aged out of that window. Keeping the two consistent is the point. */
+  "runtime.inject",
+  "runtime.interrupt",
+  "runtime.answer",
+  "runtime.spawn",
+  "runtime.reconfigure",
+  "runtime.compact",
+] as const;
+
+interface StructuredStartupSignals {
+  hostedRunningConversationIds: ReadonlySet<string>;
+  pendingOperationConversationIds: ReadonlySet<string>;
+  pendingCodexContinuationConversationIds: ReadonlySet<string>;
+  /** Ordered send evidence, including pending and unknown outcomes that
+      must settle before an interrupted turn can be continued. */
+  admittedMessages: ReadonlyMap<string, readonly {
+    idempotencyKey: string;
+    deliveredAt: number | null;
+    pending: boolean;
+  }[]>;
+}
+
+const TRANSCRIPT_REFRESH_CONCURRENCY = 16;
+/** A batched startup demotion releases the pipeline lease once its hold
+    reaches this; the lease budget warns at 100 ms. */
+const STARTUP_DEMOTION_HOLD_MS = 40;
+/** Owed continuations older than this are retired unsent: a turn cut that
+    long ago has been looked at by someone, and a paid turn resuming it now
+    would act on a stale picture. */
+const INTERRUPTION_OBLIGATION_MAX_AGE_MS = 24 * 3_600_000;
+
+/** The turn a restart cut off, as the transcript recorded it. Captured once at
+    boot and carried across startup retries so the message a seat receives never
+    changes underneath its own delivery reservation. */
+interface SeveredTurnEvidence {
+  kind: TranscriptEventKind | null;
+  at: number | null;
+  /** The liveness decision's own words, for the startup log. */
+  reason: string;
+}
+
+interface OrchestratorRestartRecoveryTarget {
+  statusAtCapture: AgentRegistryEntry["status"];
+  project: string;
+  conversationId: ViewerConversationId;
+  path: string;
+  seatEpoch: number;
+  hostKey: string;
+  /** The process the registry recorded as owning the severed turn, and its
+      turn: with the evidence below, the identity of the cut (#1835). */
+  owner: ProcessIdentity | null;
+  claimOwner: string | null;
+  endpoint: string;
+  turnRef: string | null;
+  claimEpoch: number;
+  severed: SeveredTurnEvidence;
+}
+
+let retryOrchestratorRecoveries: OrchestratorRestartRecoveryTarget[] = [];
+
+function mergeOrchestratorRestartRecoveries(
+  retained: readonly OrchestratorRestartRecoveryTarget[],
+  captured: readonly OrchestratorRestartRecoveryTarget[],
+): OrchestratorRestartRecoveryTarget[] {
+  const targets = new Map<string, OrchestratorRestartRecoveryTarget>();
+  for (const target of [...retained, ...captured]) {
+    const key = `${target.project}\0${target.seatEpoch}\0${target.hostKey}`;
+    const previous = targets.get(key);
+    /* The recapture wins on identity — a path can be rekeyed between passes —
+       but the evidence stays the one that was captured before this boot's own
+       host was adopted. It is what the message says, and a message whose text
+       moved between retries would collide with its own delivery reservation. */
+    targets.set(key, previous ? { ...target, severed: previous.severed } : target);
+  }
+  return [...targets.values()];
+}
+
+function rememberStructuredStartupRetry(
+  registry: AgentRegistry,
+  hosts: AdoptedStructuredHost[],
+  recoveries: readonly OrchestratorRestartRecoveryTarget[],
+): void {
+  retryAdoptedHosts = hosts;
+  const retainedHostKeys = new Set(hosts.map((item) => sessionKeyId(item.key)));
+  retryOrchestratorRecoveries = recoveries.filter((target) => retainedHostKeys.has(target.hostKey));
+  const pass = startupPasses.get(registry);
+  if (pass) { pass.retained = hosts; pass.recoveries = retryOrchestratorRecoveries; }
+}
+
+/**
+ * The seats a restart actually owes a message (#1276).
+ *
+ * The predicate used to be `structuredHost && host === null && (status ===
+ * "live" || status === "idle")`, which is a status word twice over: `idle`
+ * named a seat with nothing in flight, so every dormant project was re-hosted
+ * and spent a paid turn answering "no change" on every redeploy. Neither word
+ * is evidence, so this asks the evidence instead (#1281): the process the
+ * registry recorded as owning the turn is gone, or its stdio Viewer owner
+ * is proven dead, and the transcript leaves a turn open. A surviving native
+ * callback owner retains its stream and is excluded from this capture.
+ * A seat whose transcript ends on a settled turn is owed nothing, gets no
+ * message, and is not adopted, so no host is started for it either.
+ */
+async function orchestratorRestartRecoveryTargets(
+  registry: AgentRegistry,
+  seats = activeOrchestratorSeats(),
+  prepared: RegistryFile | undefined = undefined,
+  dependencies: TurnLivenessDependencies = {},
+  currentSeats: () => readonly OrchestratorSeat[] = () => seats,
+): Promise<OrchestratorRestartRecoveryTarget[]> {
+  const snapshot = prepared ?? await preparedStartupSnapshot(registry);
+  const targets: OrchestratorRestartRecoveryTarget[] = [];
+  for (const capturedSeat of seats) {
+    const seat = { ...capturedSeat };
+    if (!seat.conversationId?.startsWith("conversation_")) continue;
+    const conversationId = registry.canonicalConversationId(seat.conversationId as ViewerConversationId);
+    const conversation = snapshot.conversations[conversationId];
+    const generation = conversation?.generations.at(-1);
+    if (!conversation || !generation || conversation.supersededBy) continue;
+    const hostKey = sessionKeyId({ engine: conversation.engine, sessionId: generation.id });
+    const entry = snapshot.entries[hostKey];
+    /* A pane-hosted seat is somebody else's transport; only a structured seat
+       has a host this Viewer severed by restarting. */
+    if (!entry?.structuredHost || entry.host !== null) continue;
+    // A surviving native callback owner keeps its turn across this restart.
+    if (entry.structuredHost.process && verifiedCodexSocketOwner({ endpoint: entry.structuredHost.endpoint, process: entry.structuredHost.process })) continue;
+    const liveness = await conversationTurnLiveness(registry, conversationId, { ...dependencies, snapshot });
+    if (liveness?.turn !== "busy") continue;
+    // A stdio engine cannot survive its Viewer's lost stream. Secure its
+    // continuation before the adopter ends the verified orphan tree.
+    const claimant = entry.claimOwner ? structuredClaimIdentity(entry.claimOwner) : null;
+    if (claimant && processIdentityStatus(claimant) !== "dead") continue;
+    const orphanedStream = conversation.engine === "claude"
+      && entry.structuredHost.endpoint.startsWith("stdio:")
+      && claimant !== null && processIdentityStatus(claimant) === "dead"
+      && entry.structuredHost.process !== null
+      && processIdentityStatus(entry.structuredHost.process) === "alive";
+    if (liveness.state !== "severed" && !orphanedStream) continue;
+    // Liveness reads await the transcript. A changed owner or generation
+    // belongs to the newer claimant and cannot create a cut for this one.
+    const current = startupHostSnapshot(registry, entry.key, true);
+    const currentEntry = current.entries[hostKey];
+    const currentSeat = currentSeats().find(candidate => candidate.project === seat.project);
+    if (!currentSeat || currentSeat.state !== "active" || currentSeat.seatEpoch !== seat.seatEpoch
+      || currentSeat.conversationId !== seat.conversationId) continue;
+    if (current.conversations[conversationId]?.generations.at(-1)?.id !== generation.id
+      || current.conversations[conversationId]?.supersededBy
+      || currentEntry?.claimEpoch !== entry.claimEpoch
+      || currentEntry.claimOwner !== entry.claimOwner
+      || currentEntry.structuredHost?.endpoint !== entry.structuredHost.endpoint
+      || (entry.structuredHost.process
+        ? !currentEntry.structuredHost?.process || !sameRecordedProcessIdentity(currentEntry.structuredHost.process, entry.structuredHost.process)
+        : currentEntry.structuredHost?.process !== null)) continue;
+    /* One line per seat this boot decided to resume, carrying the evidence it
+       decided on: a nudge is a paid turn, so what bought it stays readable. */
+    console.error("[structured hosts] resuming an orchestrator seat whose turn was severed", {
+      project: seat.project,
+      conversationId,
+      evidence: liveness.reason,
+    });
+    targets.push({
+      statusAtCapture: entry.status,
+      project: seat.project,
+      conversationId,
+      path: generation.path,
+      seatEpoch: seat.seatEpoch,
+      hostKey,
+      owner: entry.structuredHost.process ? { ...entry.structuredHost.process } : null,
+      claimOwner: entry.claimOwner,
+      endpoint: entry.structuredHost.endpoint,
+      turnRef: entry.structuredHost.activeTurnRef ?? null,
+      claimEpoch: entry.claimEpoch,
+      severed: { kind: liveness.lastEvent.kind, at: liveness.lastEvent.at, reason: liveness.reason },
+    });
+  }
+  return targets;
+}
+
+/** Recheck the captured ownership fences immediately before writing its durable
+    restart obligation. Transcript reads for later seats may have awaited while
+    this target was held in memory. */
+function orchestratorRestartRecoveryCaptureIsCurrent(
+  registry: AgentRegistry,
+  target: OrchestratorRestartRecoveryTarget,
+  seats: readonly OrchestratorSeat[],
+  snapshot: RegistryFile,
+): boolean {
+  const seat = seats.find((candidate) => candidate.project === target.project);
+  if (!seat || seat.state !== "active" || seat.seatEpoch !== target.seatEpoch
+    || !seat.conversationId?.startsWith("conversation_")
+    || registry.canonicalConversationId(seat.conversationId as ViewerConversationId) !== target.conversationId) return false;
+  const conversation = snapshot.conversations[target.conversationId];
+  const generation = conversation?.generations.at(-1);
+  if (!conversation || conversation.supersededBy || !generation || generation.path !== target.path
+    || sessionKeyId({ engine: conversation.engine, sessionId: generation.id }) !== target.hostKey) return false;
+  const entry = snapshot.entries[target.hostKey];
+  const currentOwner = entry?.structuredHost?.process ?? null;
+  const sameOwner = target.owner === null
+    ? currentOwner === null
+    : currentOwner !== null && sameRecordedProcessIdentity(currentOwner, target.owner);
+  return Boolean(entry?.structuredHost
+    && entry.host === null
+    && entry.claimEpoch === target.claimEpoch
+    && entry.claimOwner === target.claimOwner
+    && entry.structuredHost.endpoint === target.endpoint
+    && sameOwner
+    && (entry.status === "live" || entry.status === "idle"));
+}
+
+/**
+ * Whether a captured target still names the same seat, conversation, generation
+ * and host row.
+ *
+ * Identity only: the severed judgement was made once, at boot, against the
+ * evidence the restart left behind, and it cannot be re-asked here — this pass
+ * adopts the host itself, so by the time it runs again the process is alive,
+ * fresh, and would answer `unknown` on its own liveness. What must stay true is
+ * that the target still points at what it was captured for.
+ */
+function orchestratorRestartRecoveryTargetIsCurrent(
+  registry: AgentRegistry,
+  target: OrchestratorRestartRecoveryTarget,
+  seats: readonly OrchestratorSeat[],
+  snapshot: RegistryFile = registry.livenessConversationSnapshot(target.conversationId),
+): boolean {
+  if (!startupHostInScope(registry, target.hostKey)) return false;
+  const seat = seats.find((candidate) => candidate.project === target.project);
+  if (!seat
+    || seat.state !== "active"
+    || seat.seatEpoch !== target.seatEpoch
+    || !seat.conversationId?.startsWith("conversation_")
+    || registry.canonicalConversationId(seat.conversationId as ViewerConversationId) !== target.conversationId) return false;
+  const conversation = snapshot.conversations[target.conversationId];
+  const generation = conversation?.generations.at(-1);
+  if (!conversation
+    || !generation
+    || conversation.supersededBy
+    || generation.path !== target.path
+    || sessionKeyId({ engine: conversation.engine, sessionId: generation.id }) !== target.hostKey) return false;
+  const entry = snapshot.entries[target.hostKey];
+  return Boolean(entry?.structuredHost
+    && entry.host === null
+    && (entry.status === "live" || entry.status === "idle"));
+}
+
+function currentOrchestratorRestartRecoveryHostKeys(
+  registry: AgentRegistry,
+  targets: readonly OrchestratorRestartRecoveryTarget[],
+  seats: readonly OrchestratorSeat[],
+  snapshot?: RegistryFile,
+): Set<string> {
+  return new Set(targets
+    .filter((target) => orchestratorRestartRecoveryTargetIsCurrent(registry, target, seats, snapshot))
+    .map((target) => target.hostKey));
+}
+
+function orchestratorRestartRecoveriesByHostKey(
+  targets: readonly OrchestratorRestartRecoveryTarget[],
+): Map<string, OrchestratorRestartRecoveryTarget[]> {
+  const byHostKey = new Map<string, OrchestratorRestartRecoveryTarget[]>();
+  for (const target of targets) {
+    const existing = byHostKey.get(target.hostKey) ?? [];
+    existing.push(target);
+    byHostKey.set(target.hostKey, existing);
+  }
+  return byHostKey;
+}
+
+/** A seat this boot found severed is owed the same durable continuation a
+    release records (#1835): keyed by the cut itself, so a successor boot that
+    finds the same severed turn lands on the same record and the same delivery
+    key, and a cut the release already recorded is not recorded twice. */
+function recordOrchestratorRestartObligations(
+  store: InterruptionObligationStore,
+  targets: readonly OrchestratorRestartRecoveryTarget[],
+): void {
+  for (const target of targets) {
+    store.record({
+      conversationId: target.conversationId,
+      engine: target.hostKey.startsWith("claude:") ? "claude" : "codex",
+      hostKey: target.hostKey,
+      path: target.path,
+      owner: target.owner ? { pid: target.owner.pid, startIdentity: target.owner.startIdentity } : null,
+      claimEpoch: target.claimEpoch,
+      turnRef: target.turnRef,
+      boundary: `viewer-restart:${target.severed.at ?? "unrecorded"}`,
+      reason: "viewer-restart",
+      checkpoint: { lastEventKind: target.severed.kind, lastEventAt: target.severed.at },
+      seat: { project: target.project, seatEpoch: target.seatEpoch },
+    });
+  }
+}
+
+/**
+ * A turn this boot's restart cut in a conversation that is no orchestrator
+ * seat (seats have their own capture above).
+ *
+ * A restart of the service (a deploy, a self-update, a crash) ends every
+ * engine process the previous Viewer hosted: the claim below re-hosts the row
+ * on a resumed, idle process, or the process dies with its stdin. Whatever
+ * the conversation was doing goes with it.
+ *
+ * Whether a turn was cut is decided by one rule
+ * (docs/design/restart-cut-recognition.md): the engine host's own ledger says
+ * which turn it started and whether it closed it, and the transcript records
+ * tied to that turn by identity say whether the engine ended it by itself.
+ * A Claude turn that had ended on harness background work still running is
+ * cut too, since the work was a child of the old process and its completion
+ * notice never arrives. A row whose host recorded no turn is decided from
+ * the transcript and the row, as before the ledger was read.
+ *
+ * Evidence that cannot be read whole, or that moves under the read, decides
+ * nothing: the row is held and asked again, and no record is written. A
+ * record is what authorizes a stage's fresh attempt and what the deploy
+ * verdict lists, and neither may rest on a guess.
+ */
+interface RestartCutTarget {
+  conversationId: ViewerConversationId;
+  engine: "claude" | "codex";
+  hostKey: string;
+  path: string;
+  claimEpoch: number;
+  /** The turn the cut is named by: the newest turn the host started, or the
+      turn the row names as active where the host recorded none. */
+  turnRef: string | null;
+  /** `turn` for a cut the host ledger names; the transcript's newest work or
+      `launch` for one decided without it. */
+  boundary: string;
+  lastEvent: { kind: TranscriptEventKind | null; at: number | null };
+  backgroundTasks: string[];
+  stage: InterruptionStage | null;
+  /** Who answers the cut instead of its own continuation, or null when the
+      continuation is what resumes it: a pipeline stage is retried by its
+      controller, and a review round's reviewer is relaunched by its flow. */
+  answeredBy: string | null;
+}
+
+interface RestartCutRecognition {
+  cuts: RestartCutTarget[];
+  /** Rows whose evidence could not be decided: held, re-probed, never recorded. */
+  undecided: Set<string>;
+  /** Rows decided "no cut" from durable evidence that the turn ended: no
+      continuation answers them, the generic Codex nudge included. A "no cut"
+      on an uncorroborated turn word (row 12) is left to the nudge. */
+  settled: Set<string>;
+  /** The evidence each row was decided from, or not asked for its age:
+      compared wherever this pass would replace the predecessor's ownership of
+      the row. */
+  stamps: Map<string, RestartCutStamp>;
+  /** Proposals the evidence no longer supports: restart records of a row no
+      successor has taken, which this pass decided "no cut" from durable
+      evidence that the turn ended. */
+  disproved: InterruptionObligation[];
+}
+
+interface RestartCutStamp {
+  sessionId: string;
+  path: string;
+  endpoint: string;
+  /** The row's claim epoch when it was decided: a record written under it is
+      still a proposal. */
+  claimEpoch: number;
+  /** The ledger and the transcript alone. */
+  files: string;
+  value: string;
+}
+
+function transcriptIdentity(transcriptPath: string): string {
+  try {
+    const stats = fs.statSync(transcriptPath);
+    return `${stats.dev}:${stats.ino}:${stats.size}:${stats.mtimeMs}`;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : "unreadable";
+  }
+}
+
+function fileModifiedAt(filename: string): number | "absent" | "unknown" {
+  try {
+    return fs.statSync(filename).mtimeMs;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? "absent" : "unknown";
+  }
+}
+
+function restartCutStampFiles(ledger: string, transcript: string): string {
+  return [ledger, transcript].join("|");
+}
+
+function restartCutStampValue(files: string, entry: AgentRegistryEntry): string {
+  return [files, entry.status, entry.structuredHost?.activeTurnRef ?? ""].join("|");
+}
+
+/** The files of a held or stamped row as they stand now. */
+function currentRestartCutStampFiles(stamp: Pick<RestartCutStamp, "sessionId" | "path">): string {
+  return restartCutStampFiles(hostTurnRecordIdentity(stamp.sessionId), transcriptIdentity(stamp.path));
+}
+
+/** The stamp of a held or stamped row as its evidence stands now. */
+function currentRestartCutStamp(stamp: Pick<RestartCutStamp, "sessionId" | "path">, entry: AgentRegistryEntry): string {
+  return restartCutStampValue(currentRestartCutStampFiles(stamp), entry);
+}
+
+/**
+ * Decides, for every predecessor row in scope, whether the restart cut a turn
+ * (docs/design/restart-cut-recognition.md). Every pass asks before it adopts,
+ * demotes or nudges any row, and a decision belongs to the pass that made it.
+ */
+type StartupReadBudget = { signal?: AbortSignal; deadline?: number; assertActive?: () => void };
+const startupReadBudget = new AsyncLocalStorage<StartupReadBudget>();
+
+function assertStartupReadActive(): void {
+  const budget = startupReadBudget.getStore();
+  budget?.signal?.throwIfAborted(); budget?.assertActive?.();
+  if (budget?.deadline !== undefined && performance.now() >= budget.deadline) throw new Error("structured startup read deadline exceeded");
+}
+
+/** Bulk selection at an asynchronous phase boundary; effects still recheck
+    their individual host or operation under its writer admission. */
+async function preparedStartupSnapshot(registry: AgentRegistry): Promise<RegistryFile> {
+  const budget = startupReadBudget.getStore();
+  assertStartupReadActive();
+  const remaining = budget?.deadline === undefined ? undefined : Math.ceil(budget.deadline - performance.now());
+  const cutoff = remaining === undefined ? undefined : AbortSignal.timeout(Math.max(1, remaining));
+  const signal = budget?.signal && cutoff ? AbortSignal.any([budget.signal, cutoff]) : budget?.signal ?? cutoff;
+  const file = typeof registry.prepareReadOnlySnapshot === "function"
+    ? await registry.prepareReadOnlySnapshot(signal) : registry.readOnlySnapshot();
+  assertStartupReadActive();
+  return startupSnapshot(registry, file);
+}
+
+/** Keep retained conversations visible without decoding their payloads in one
+    turn. The pass owns the deadline and cancellation across every census. */
+export async function* startupConversationRows(snapshot: RegistryFile, options?: StartupReadBudget) {
+  const budget = options ?? startupReadBudget.getStore() ?? {};
+  const check = () => {
+    budget.signal?.throwIfAborted();
+    budget.assertActive?.();
+    if (budget.deadline !== undefined && performance.now() >= budget.deadline) throw new Error("structured startup read deadline exceeded");
+  };
+  let slice = performance.now(), count = 0;
+  check();
+  for (const id of Object.keys(snapshot.conversations)) {
+    if (count >= 16 || performance.now() - slice >= 8) {
+      await yieldToRuntime(); check(); count = 0; slice = performance.now();
+    }
+    const conversation = performanceSpans.sync("runtime.startup.conversations", () => snapshot.conversations[id]);
+    if (conversation) yield conversation;
+    count++;
+  }
+  check();
+}
+
+/** These phases only inspect conversations whose current generation has a
+    structured host. Resolve those generations through the existing index. */
+async function* startupHostedConversationRows(snapshot: RegistryFile) {
+  for (const entry of await startupStructuredHostEntries(snapshot, assertStartupReadActive)) {
+    const key = sessionKeyId(entry.key);
+    for (const conversation of registryConversationsForEntryKey(snapshot, key)) {
+      assertStartupReadActive();
+      const generation = conversation.generations.at(-1);
+      if (generation && sessionKeyId({ engine: conversation.engine, sessionId: generation.id }) === key) yield conversation;
+    }
+  }
+}
+
+async function restartCutTargets(
+  registry: AgentRegistry,
+  seats: readonly OrchestratorSeat[],
+  /** Every record on file, arrivals already settled. */
+  obligations: readonly InterruptionObligation[],
+  scope: ReadonlySet<string> | null,
+  readLedger: typeof readHostTurnRecord,
+  prepared: RegistryFile | undefined = undefined,
+  now = Date.now(),
+): Promise<RestartCutRecognition> {
+  const snapshot = prepared ?? await preparedStartupSnapshot(registry);
+  const seated = new Set(seats.flatMap((seat) => seat.conversationId?.startsWith("conversation_")
+    ? [registry.canonicalConversationId(seat.conversationId as ViewerConversationId)]
+    : []));
+  /* A conversation whose continuation is still owed or on its way is covered
+     by it: whatever its transcript gained since is the provider's bookkeeping
+     or that continuation's turn. One that already arrived was settled before
+     this capture and covers nothing. This only postpones the question, and a
+     record that is still a proposal postpones nothing: its row is asked again
+     for as long as no successor has taken it. */
+  const recorded = new Map<string, InterruptionObligation[]>();
+  for (const obligation of obligations) {
+    const id = registry.canonicalConversationId(obligation.conversationId);
+    recorded.set(id, [...recorded.get(id) ?? [], obligation]);
+  }
+  const recognition: RestartCutRecognition = { cuts: [], undecided: new Set(), settled: new Set(), stamps: new Map(), disproved: [] };
+  const self = captureProcessIdentity(process.pid);
+  for await (const conversation of startupHostedConversationRows(snapshot)) {
+    const generation = conversation.generations.at(-1);
+    if ((conversation.engine !== "claude" && conversation.engine !== "codex") || !generation || conversation.supersededBy) continue;
+    const conversationId = registry.canonicalConversationId(conversation.id);
+    /* A seat has its own capture and is not stamped by this one. */
+    if (seated.has(conversationId)) continue;
+    const hostKey = sessionKeyId({ engine: conversation.engine, sessionId: generation.id });
+    const entry = snapshot.entries[hostKey];
+    const proposals = entry
+      ? (recorded.get(conversationId) ?? []).filter((obligation) => restartCutProposal(obligation, { hostKey, claimEpoch: entry.claimEpoch }))
+      : [];
+    const unresolved = (recorded.get(conversationId) ?? []).filter(interruptionObligationUnresolved);
+    if (unresolved.some((obligation) => !proposals.includes(obligation))) continue;
+    if (scope && !scope.has(hostKey)) continue;
+    /* Only a structured row a previous Viewer hosted: a pane belongs to its
+       terminal, and a row this process already claimed is its own work. The
+       whole identity is compared: a predecessor whose pid this process was
+       given is still a predecessor. An idle row is a Claude turn that ended. */
+    if (!entry?.structuredHost || entry.host !== null) continue;
+    // A deploy can checkpoint the engine as gone before startup observes it.
+    // Its busy conversation still needs cut recognition; durable turn evidence
+    // below decides whether work was interrupted or completed.
+    const releasedBusy = (entry.status === "dead" || entry.status === "unhosted")
+      && conversation.turn.state === "busy";
+    const live = entry.status === "live" || releasedBusy;
+    if (entry.structuredHost.process && verifiedCodexSocketOwner({ endpoint: entry.structuredHost.endpoint, process: entry.structuredHost.process })) continue;
+    if (!live && !(entry.status === "idle" && conversation.engine === "claude")) continue;
+    const claimant = entry.claimOwner ? structuredClaimIdentity(entry.claimOwner) : null;
+    if (claimant && sameRecordedProcessIdentity(self, claimant)) continue;
+    const transcript = transcriptIdentity(generation.path);
+    const ledger = readLedger(generation.id, { frames: conversation.engine === "claude" });
+    const tail: StableTailRead = transcript === "absent"
+      ? { integrity: "complete", prefixTruncated: false, records: [] }
+      : await readStableTailRecords(generation.path).catch((): StableTailRead => ({ integrity: "uncertain", records: [] }));
+    const evidence = tail.integrity === "complete" ? transcriptCutEvidenceFromRecords(tail.records, conversation.engine) : null;
+    const at = evidence?.lastWork?.at ?? null;
+    const files = restartCutStampFiles(
+      ledger.state === "read" ? ledger.identity : ledger.state === "absent" ? "absent" : hostTurnRecordIdentity(generation.id),
+      transcript,
+    );
+    const stamp: RestartCutStamp = {
+      sessionId: generation.id,
+      path: generation.path,
+      endpoint: entry.structuredHost.endpoint,
+      claimEpoch: entry.claimEpoch,
+      files,
+      value: restartCutStampValue(files, entry),
+    };
+    /* The same window bounds every adoption a turn claim alone asks for. It
+       dates the newest durable activity: the host ledger's last write or the
+       transcript's newest work, and the row where the conversation has neither.
+       Evidence whose records cannot be read is dated by its file's last write,
+       and evidence that cannot be dated at all is never provably old: either
+       is asked, and an undecided row is held, never aged out (C1). */
+    const ledgerWrite = ledger.state === "read" ? ledger.mtimeMs
+      : ledger.state === "absent" ? "absent" : hostTurnRecordModifiedAt(generation.id);
+    const transcriptWork = transcript === "absent" ? "absent"
+      : tail.integrity === "complete" ? at ?? "absent" : fileModifiedAt(generation.path);
+    if (ledgerWrite !== "unknown" && transcriptWork !== "unknown") {
+      const activity = Math.max(...[ledgerWrite, transcriptWork].map((date) => date === "absent" ? -Infinity : date));
+      if (now - (Number.isFinite(activity) ? activity : Date.parse(entry.updatedAt)) > startupTurnMaxAgeMs()) {
+        recognition.stamps.set(hostKey, stamp);
+        continue;
+      }
+    }
+    const stage = interruptionStageOf(snapshot.memberships, conversationId);
+    const host = hostTurnReading(ledger);
+    const background = evidence
+      ? await backgroundWorkAwaitedAtCut(conversation.engine, generation.path, evidence, now, host.state === "closed")
+      : { state: "read" as const, names: [] };
+    const backgroundTasks = background.state === "read" ? background.names : [];
+    const turnWord = live ? entry.structuredHost.activeTurnRef ?? null : null;
+    const decided = restartCutDecision({
+      host,
+      record: engineRecordSince(conversation.engine, ledger, tail),
+      row: { status: live ? "live" : "idle", turnRef: turnWord, neverObserved: conversation.turn.source === "empty" },
+      stage: stage !== null,
+      backgroundWork: background.state === "read" ? backgroundTasks.length > 0 : "unreadable",
+    });
+    /* Every row decided here is stamped, a cut one included: what is written
+       for it is a proposal until the row is taken. */
+    recognition.stamps.set(hostKey, stamp);
+    /* An undecided row is held whatever stands for it. A proposal read from
+       evidence that was whole is kept, and its continuation waits with the
+       row: the evidence that cannot be read now may show the turn ended. */
+    if (decided.decision === "undecided") {
+      recognition.undecided.add(hostKey);
+      continue;
+    }
+    if (decided.decision === "no-cut") {
+      /* The turn's own evidence now says it ended by itself. Row 12 is the
+         absence of evidence and disproves nothing. */
+      if (decided.row !== 12) {
+        recognition.settled.add(hostKey);
+        recognition.disproved.push(...proposals);
+      }
+      continue;
+    }
+    /* A proposal still owed owns the conversation's next message, and the
+       evidence still supports it. */
+    if (unresolved.length > 0) continue;
+    const memberships = snapshot.memberships[conversationId] ?? [];
+    recognition.cuts.push({
+      conversationId,
+      engine: conversation.engine,
+      hostKey,
+      path: generation.path,
+      claimEpoch: entry.claimEpoch,
+      turnRef: decided.namedBy === "turn" ? decided.turnId : turnWord,
+      boundary: decided.namedBy === "turn" ? "viewer-restart:turn" : `viewer-restart:${at ?? "launch"}`,
+      lastEvent: { kind: evidence?.lastWork?.kind ?? null, at },
+      backgroundTasks,
+      stage,
+      answeredBy: stage ? STAGE_CUT_RESOLUTION
+        : memberships.some((membership) => membership.kind === "flow" && membership.role === "reviewer")
+          ? REVIEWER_CUT_RESOLUTION
+          : null,
+    });
+  }
+  return recognition;
+}
+
+/** Records each cut once. A cut the host ledger decided is named by the turn
+    its host started, so a late echo of that turn's records moves only the
+    checkpoint; one decided without a ledger is named by the row's turn word
+    and the newest record the agent's work wrote. Either way a later pass that
+    finds the same cut lands on the record this one wrote, and a turn started
+    since gets its own. Every engine's continuation is keyed by that record. */
+function recordRestartCuts(
+  store: InterruptionObligationStore,
+  targets: readonly RestartCutTarget[],
+  found: Set<string>,
+): void {
+  for (const target of targets) {
+    found.add(target.hostKey);
+    const { obligation, created } = store.record({
+      conversationId: target.conversationId,
+      engine: target.engine,
+      hostKey: target.hostKey,
+      path: target.path,
+      owner: null,
+      claimEpoch: target.claimEpoch,
+      turnRef: target.turnRef,
+      boundary: target.boundary,
+      reason: "viewer-restart",
+      checkpoint: {
+        lastEventKind: target.lastEvent.kind,
+        lastEventAt: target.lastEvent.at,
+        ...(target.backgroundTasks.length > 0 ? { backgroundTasks: target.backgroundTasks } : {}),
+      },
+      seat: null,
+      stage: target.stage,
+      ...(target.answeredBy ? { answeredBy: target.answeredBy } : {}),
+    });
+    if (created) {
+      console.error("[structured hosts] recorded a turn the restart cut", {
+        conversationId: target.conversationId, obligation: obligation.id, state: obligation.state,
+        ...(target.stage ? { stage: target.stage } : {}),
+      });
+    }
+  }
+}
+
+/** Removes proposals the evidence no longer supports. The row is decided
+    again from what the evidence says now, and a cut found again is recorded
+    again under the same name. Returns the rows whose proposal is still on
+    file because the store could not remove it: those are held and asked
+    again, so the withdrawal is retried. */
+function withdrawRestartCutProposals(
+  store: InterruptionObligationStore,
+  proposals: readonly InterruptionObligation[],
+  found: Set<string>,
+  reason: string,
+): Set<string> {
+  const standing = new Set<string>();
+  for (const proposal of proposals) {
+    if (!store.withdraw(proposal.id)) {
+      if (store.list().some((obligation) => obligation.id === proposal.id)) {
+        console.error("[structured hosts] a restart cut record the evidence disproves could not be withdrawn; holding its row", {
+          conversationId: proposal.conversationId, obligation: proposal.id, reason,
+        });
+        standing.add(proposal.hostKey);
+      }
+      continue;
+    }
+    found.delete(proposal.hostKey);
+    console.error("[structured hosts] withdrew a restart cut record", {
+      conversationId: proposal.conversationId, obligation: proposal.id, reason,
+      ...(proposal.stage ? { stage: proposal.stage } : {}),
+    });
+  }
+  return standing;
+}
+
+/**
+ * Why an unresolved obligation is no longer owed, or null while it still is.
+ *
+ * Identity first: the conversation, its generation's host row and — for a
+ * seat — the seat itself must still be what was cut. Then evidence that the
+ * turn was already taken up: a message delivered to the conversation after the
+ * cut resumed it, so another continuation would be a second prompt. Provider bookkeeping written into the transcript on
+ * resume (a replayed continuation, a synthetic no-response) is not admitted
+ * work and is never read here.
+ */
+function interruptionObligationDischarge(
+  registry: AgentRegistry,
+  obligation: InterruptionObligation,
+  snapshot: RegistryFile,
+  seats: readonly OrchestratorSeat[],
+  admittedMessages: StructuredStartupSignals["admittedMessages"],
+  settledStageConversationIds: ReadonlySet<string>,
+  now = Date.now(),
+): string | null {
+  const conversationId = registry.canonicalConversationId(obligation.conversationId);
+  const conversation = snapshot.conversations[conversationId];
+  const generation = conversation?.generations.at(-1);
+  if (!conversation || !generation) return "the conversation no longer exists";
+  if (conversation.supersededBy) return "the conversation was superseded";
+  if (obligation.reason !== "account-guard" && sessionKeyId({ engine: conversation.engine, sessionId: generation.id }) !== obligation.hostKey) {
+    return "the conversation moved to another generation";
+  }
+  if (obligation.seat) {
+    const seat = seats.find((candidate) => candidate.project === obligation.seat!.project);
+    if (!seat
+      || seat.state !== "active"
+      || seat.seatEpoch !== obligation.seat.seatEpoch
+      || !seat.conversationId?.startsWith("conversation_")
+      || registry.canonicalConversationId(seat.conversationId as ViewerConversationId) !== conversationId) {
+      return "the orchestrator seat was rotated";
+    }
+  }
+  if (settledStageConversationIds.has(conversationId)) return "its pipeline stage is already settled";
+  const recordedAt = Date.parse(obligation.recordedAt);
+  if (now - recordedAt > INTERRUPTION_OBLIGATION_MAX_AGE_MS) return "the interruption is too old to resume unattended";
+  /* An admitted continuation is replayed under its own key until it reports
+     arrival; a later message cannot un-send it. */
+  if (obligation.state !== "owed") return null;
+  if (obligation.reason === "account-guard") return null; // The live credit guard owns its migration and continuation.
+  /* A stage's cut is its controller's to answer with one fresh attempt,
+     whoever recorded it: a continuation would resume the attempt it replaces. */
+  if (interruptionStageOf(snapshot.memberships, conversationId)) return STAGE_CUT_RESOLUTION;
+  /* The conversation's deliveries by index, under every id that resolves to
+     it; walking every retained delivery per obligation held the event loop
+     for most of a second each (#2761). */
+  const newerDelivered = newerInterruptionMessages(registry, obligation, snapshot, admittedMessages)
+    .some(message => message.delivered);
+  return newerDelivered ? "a newer message already resumed the conversation" : null;
+}
+
+/** Pending and ambiguous sends hold the cut regardless of admission time;
+    only positively timed post-cut delivery discharges it. */
+function newerInterruptionMessages(
+  registry: AgentRegistry,
+  obligation: InterruptionObligation,
+  snapshot: RegistryFile,
+  messages: StructuredStartupSignals["admittedMessages"],
+): { delivered: boolean; pending: boolean }[] {
+  const conversationId = registry.canonicalConversationId(obligation.conversationId);
+  const recordedAt = Date.parse(obligation.recordedAt);
+  const conversationIds = conversationIdsResolvingTo(snapshot, conversationId);
+  const held = registryRowsMatching(snapshot, "heldDeliveries", "conversationId", conversationIds).filter(delivery =>
+    (delivery.command.kind === "send" || delivery.command.kind === "steer")
+      && delivery.clientMessageId !== obligation.id);
+  const journal = (messages.get(conversationId) ?? []).filter(message => message.idempotencyKey !== obligation.id);
+  const owners = registryRowsMatching(snapshot, "deliveryOperationOwners", "conversationId", conversationIds).filter(owner =>
+    (owner.command.kind === "send" || owner.command.kind === "steer")
+      && owner.clientMessageId !== obligation.id);
+  return [
+    ...journal.map(message => ({
+      delivered: message.deliveredAt !== null && message.deliveredAt > recordedAt,
+      pending: message.pending,
+    })),
+    ...held.map(delivery => {
+      const deliveredAt = delivery.deliveredAt ? Date.parse(delivery.deliveredAt) : NaN;
+      return {
+        delivered: delivery.state === "delivered" && Number.isFinite(deliveredAt) && deliveredAt > recordedAt,
+        pending: delivery.state !== "delivered"
+          && !(delivery.state === "failed" && sendReceiptFor(snapshot, delivery.command.operationId)?.resend === "safe"),
+      };
+    }),
+    ...owners.map(owner => {
+      const receipt = sendReceiptFor(snapshot, owner.command.operationId);
+      const settledAt = owner.settledAt ? Date.parse(owner.settledAt) : NaN;
+      return {
+        delivered: owner.terminalState === "delivered" && Number.isFinite(settledAt) && settledAt > recordedAt,
+        pending: receipt?.state !== "delivered" && receipt?.resend !== "safe",
+      };
+    }),
+  ];
+}
+
+/**
+ * Settles each `submitted` obligation from the delivery its continuation was
+ * admitted as: arrival or refusal of that reservation is the obligation's own.
+ *
+ * The queue reports a first admission as queued; nothing in that send comes
+ * back to say it arrived, so a later boot is where it is read. A reservation
+ * whose row is gone was compacted after it settled — compaction drops only
+ * settled rows — so the continuation went out and is never sent again: a
+ * replay under its key would find no reservation to answer it and mint a
+ * second one. Returns what stays unresolved.
+ */
+function settleSubmittedInterruptionObligations(
+  registry: AgentRegistry,
+  store: InterruptionObligationStore,
+  obligations: readonly InterruptionObligation[],
+): InterruptionObligation[] {
+  const unresolved: InterruptionObligation[] = [];
+  for (const obligation of obligations) {
+    const snapshot = typeof registry.livenessConversationSnapshot === "function"
+      ? registry.livenessConversationSnapshot(obligation.conversationId) : startupSnapshot(registry);
+    const outcome = obligation.state === "submitted"
+      ? submittedContinuationOutcome(obligation, snapshot, (id) => registry.canonicalConversationId(id))
+      : null;
+    if (!outcome) {
+      unresolved.push(obligation);
+      continue;
+    }
+    store.update(obligation.id, { state: outcome.state, resolvedAt: outcome.at ?? new Date().toISOString(), resolution: outcome.resolution });
+  }
+  return unresolved;
+}
+
+function dischargeInterruptionObligations(
+  registry: AgentRegistry,
+  store: InterruptionObligationStore,
+  obligations: readonly InterruptionObligation[],
+  seats: readonly OrchestratorSeat[],
+  admittedMessages: StructuredStartupSignals["admittedMessages"],
+  settledStageConversationIds: ReadonlySet<string>,
+): InterruptionObligation[] {
+  const owed: InterruptionObligation[] = [];
+  /* One conversation is resumed once, by its newest cut: a restart that found
+     the turn in flight and a release that cut it again before the first
+     continuation went out describe one interrupted turn. The list is oldest
+     first, so the last record per conversation wins. */
+  const newest = new Map(obligations.map((obligation) =>
+    [registry.canonicalConversationId(obligation.conversationId), obligation.id] as const));
+  for (const obligation of obligations) {
+    const snapshot = typeof registry.livenessConversationSnapshot === "function"
+      ? registry.livenessConversationSnapshot(obligation.conversationId) : startupSnapshot(registry);
+    const reason = obligation.state === "owed"
+      && newest.get(registry.canonicalConversationId(obligation.conversationId)) !== obligation.id
+      ? "a newer cut of this conversation owes its one continuation"
+      : interruptionObligationDischarge(
+        registry, obligation, snapshot, seats, admittedMessages, settledStageConversationIds,
+      );
+    if (reason === null) {
+      owed.push(obligation);
+      continue;
+    }
+    store.update(obligation.id, { state: "discharged", resolvedAt: new Date().toISOString(), resolution: reason });
+    console.error("[structured hosts] interrupted turn needs no continuation", {
+      conversationId: obligation.conversationId, obligation: obligation.id, reason,
+    });
+  }
+  return owed;
+}
+
+/**
+ * Delivers the one continuation each still-owed obligation is owed (#1835).
+ *
+ * Only through a host this pass published, and only once the process that
+ * owned the cut turn no longer owns the row: a survivor the release could not
+ * stop keeps the obligation owed until adoption has taken the row from it.
+ * The obligation id is the delivery's client message id, so a retry, a
+ * replay after an unknown outcome, and a successor boot all converge on one
+ * reservation; the queue answers a repeat with the delivery it already made.
+ */
+async function deliverInterruptionContinuations(
+  registry: AgentRegistry,
+  client: RuntimeHostClient,
+  store: InterruptionObligationStore,
+  obligations: readonly InterruptionObligation[],
+  publishedHostKeys: ReadonlySet<string>,
+): Promise<string[]> {
+  const failures: string[] = [];
+  /* Each conversation's continuations are admitted one after another, every
+     conversation at once (B2): one host's unanswered admission delays no
+     other's, and each is bounded by its own calls' deadlines. */
+  const byConversation = new Map<string, InterruptionObligation[]>();
+  for (const obligation of obligations) {
+    const conversationId = registry.canonicalConversationId(obligation.conversationId);
+    byConversation.set(conversationId, [...byConversation.get(conversationId) ?? [], obligation]);
+  }
+  const deliverOne = async (obligation: InterruptionObligation): Promise<void> => {
+    if (obligation.reason === "account-guard") return;
+    if (!publishedHostKeys.has(obligation.hostKey)) return;
+    const snapshot = registry.livenessConversationSnapshot(obligation.conversationId);
+    const recorded = snapshot.entries[obligation.hostKey]?.structuredHost?.process ?? null;
+    if (obligation.owner && recorded
+      && recorded.pid === obligation.owner.pid
+      && recorded.startIdentity === obligation.owner.startIdentity) return;
+    const conversation = snapshot.conversations[registry.canonicalConversationId(obligation.conversationId)];
+    const generation = conversation?.generations.at(-1);
+    if (!conversation || !generation) return;
+    const result = await enqueueStructuredMessage({
+      path: generation.path,
+      conversationId: conversation.id,
+      clientMessageId: obligation.id,
+      text: interruptionContinuationText(obligation),
+      images: [],
+      origin: delegatusOriginForRecipient(snapshot, conversation.id, RECOVERY_NOTICE_ORIGIN.role ?? "runtime-host"),
+    }, {
+      enabled: () => true,
+      client: () => client,
+      registry: () => registry,
+      interruptionContinuation: true,
+    });
+    if (result?.ok) {
+      store.update(obligation.id, {
+        state: result.outcome === "delivered" ? "delivered" : "submitted",
+        operationId: result.operationId,
+        attempts: obligation.attempts + 1,
+        ...(result.outcome === "delivered" ? { resolvedAt: new Date().toISOString(), resolution: "delivered" } : {}),
+      });
+      return;
+    }
+    const error = result?.error ?? "structured delivery unavailable";
+    const status = result?.status ?? 503;
+    console.error("[structured hosts] interrupted turn continuation was not admitted", {
+      conversationId: obligation.conversationId, obligation: obligation.id, status, error,
+    });
+    /* A refusal the queue will repeat for this key forever is final; anything
+       else — an unavailable host, an outcome nobody saw — keeps the obligation
+       owed under the same key for the next pass. */
+    if (status === 409 && !result?.transportUncertain) {
+      store.update(obligation.id, {
+        state: "failed", attempts: obligation.attempts + 1, resolvedAt: new Date().toISOString(), resolution: error,
+      });
+      return;
+    }
+    store.update(obligation.id, { attempts: obligation.attempts + 1 });
+    failures.push(`${obligation.conversationId}: ${error}`);
+  };
+  await Promise.all([...byConversation.values()].map(async (group) => {
+    for (const obligation of group) {
+      try {
+        await deliverOne(obligation);
+      } catch (error) {
+        failures.push(`${obligation.conversationId}: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
+  }));
+  return failures;
+}
+
+/**
+ * Every host this pass started has to be resolvable before the pass reports
+ * success (#1282).
+ *
+ * A launch that nothing claims is the worst shape this file can produce: the
+ * process exists, holds its stdin and its memory, and reads `live` to every
+ * consumer, while no owner can ever write a turn into it. Publication runs over
+ * the runtime-host socket, so a control-plane seam — a successor generation
+ * between the predecessor's last byte and its own listener — can leave a
+ * registration uncommitted. Throwing here keeps the hosts in the startup retry
+ * set, which re-registers them on the next pass; the alternative is the silence
+ * that produced a host parked in `epoll_wait` for half an hour.
+ */
+function assertAdoptedHostsAreClaimed(
+  adopted: readonly AdoptedStructuredHost[],
+  claimed: (key: SessionKey) => boolean = hasStructuredDeliveryHost,
+): void {
+  const unclaimed = adopted.filter((item) => !claimed(item.key));
+  if (unclaimed.length === 0) return;
+  const keys = unclaimed.map((item) => sessionKeyId(item.key));
+  console.error("[structured hosts] adopted hosts were left unclaimed by the delivery controller", { keys });
+  throw Object.assign(new RuntimeHostUnavailableError(
+    `structured delivery controller did not claim ${unclaimed.length} adopted host(s): ${keys.join(", ")}`,
+  ), { hostKey: keys[0] });
+}
+
+/** Every row selected before adoption must end the pass with a host published
+    by this Viewer or cease to be eligible. The durable target appoints the
+    candidate before the incumbent's demotion poll releases its engines. A
+    candidate that reaches adoption in that window sees the old live process
+    and must retry until demotion records and completes the handoff (#1296).
+
+    A live recorded engine process argues that window is open, and so does a
+    row the demotion marked handed over and released after the adopter passed
+    it. Any other row whose process is gone has nothing left to hand over — its
+    adoption attempt ran this pass and produced nothing, and rows with
+    permanently pending work (a held delivery for a dead session) stay in that
+    shape forever. Failing the pass for them replays full startup every minute
+    without end (#1364); their work waits for on-demand hosting instead. */
+async function unresolvedEligibleHosts(
+  registry: AgentRegistry,
+  shouldAdopt: StructuredHostAdoptionFilter,
+  adopted: readonly AdoptedStructuredHost[],
+  productionAdopter: (key: SessionKey) => boolean,
+  claimed: (key: SessionKey) => boolean = hasStructuredDeliveryHost,
+  prepared?: RegistryFile,
+  processAlive: (identity: ProcessIdentity) => boolean = processIdentityMayOwn,
+): Promise<string[]> {
+  const snapshot = prepared && registryStartupSelectionUnchanged(prepared) === true
+    ? prepared : await preparedStartupSnapshot(registry);
+  const adoptedKeys = new Set(adopted.map((item) => sessionKeyId(item.key)));
+  const unresolved: AgentRegistryEntry[] = [];
+  await forEachCooperatively(await startupStructuredHostEntries(snapshot, assertStartupReadActive), entry => {
+    if (!productionAdopter(entry.key) || adoptedKeys.has(sessionKeyId(entry.key)) || claimed(entry.key)) return;
+    const current = startupHostSnapshot(registry, entry.key).entries[sessionKeyId(entry.key)];
+    if (current?.structuredHost && shouldAdopt(current)) unresolved.push(current);
+  }, { batchSize: 16, timeBudgetMs: 8 });
+  if (unresolved.length === 0) return [];
+  /* A row the incumbent handed over while this pass ran is contested too: its
+     claim came free only after the adopter had passed it, and the next pass
+     adopts it. One whose adoption fails ends dead, so this cannot replay
+     startup without end the way a permanently pending row would (#1364). */
+  const contested = unresolved.filter((entry) => {
+    const process = entry.structuredHost?.process;
+    return Boolean(process && processAlive(process)) || (entry.pendingAction === "handoff" && entry.status !== "dead");
+  });
+  const abandoned = unresolved.filter((entry) => !contested.includes(entry));
+  if (abandoned.length > 0) {
+    console.error("[structured hosts] eligible hosts have no live engine process to hand over; leaving them to on-demand hosting", {
+      keys: abandoned.map((entry) => sessionKeyId(entry.key)),
+    });
+  }
+  if (contested.length === 0) return [];
+  const keys = contested.map((entry) => sessionKeyId(entry.key));
+  return keys;
+}
+
+/**
+ * The host rows the generic Codex nudge below never answers: a row this pass
+ * decided cut, could not decide or found ended by itself, a row this process
+ * has found cut, and a pipeline stage, whose cuts are its controller's. The
+ * nudge is keyed by the claim, which every boot and every generation renews,
+ * so it would answer such a cut once more on each of them, and it would
+ * resume a turn its host saw complete or interrupted.
+ */
+async function rowsTheNudgeNeverAnswers(
+  registry: AgentRegistry,
+  held: ReadonlySet<string>,
+  found: ReadonlySet<string>,
+  settled: ReadonlySet<string>,
+  prepared?: RegistryFile,
+): Promise<Set<string>> {
+  const snapshot = prepared && registryStartupSelectionUnchanged(prepared) === true
+    ? prepared : await preparedStartupSnapshot(registry);
+  const answered = new Set([...held, ...found, ...settled]);
+  for await (const conversation of startupHostedConversationRows(snapshot)) {
+    const generation = conversation.generations.at(-1);
+    /* Resolved against the snapshot in hand: a keyed transaction per retained
+       conversation held the event loop for a fifth of a second (#2761). */
+    if (generation && interruptionStageOf(snapshot.memberships, resolveConversationAlias(snapshot, conversation.id))) {
+      answered.add(sessionKeyId({ engine: conversation.engine, sessionId: generation.id }));
+    }
+  }
+  return answered;
+}
+
+function interruptedCodexContinuationOperationId(sessionId: string, claimEpoch: number): string {
+  return `${INTERRUPTED_CODEX_CONTINUATION_OPERATION_PREFIX}-${sessionId}-${claimEpoch}`;
+}
+
+async function interruptedCodexConversations(
+  registry: AgentRegistry,
+  shouldAdopt: StructuredHostAdoptionFilter,
+  runtimeRunningConversationIds: ReadonlySet<string>,
+  unreadableTranscriptHostKeys: ReadonlySet<string>,
+  prepared: RegistryFile | undefined = undefined,
+): Promise<ReadonlyMap<string, ViewerConversationId>> {
+  const snapshot = prepared ?? await preparedStartupSnapshot(registry);
+  const selected: Array<readonly [string, ViewerConversationId]> = [];
+  for await (const conversation of startupHostedConversationRows(snapshot)) {
+    const matches = (() => {
+    const generation = conversation.generations.at(-1);
+    if (conversation.engine !== "codex" || !generation) return [];
+    const key = { engine: "codex" as const, sessionId: generation.id };
+    const entry = snapshot.entries[sessionKeyId(key)];
+    if (entry?.structuredHost?.process && verifiedCodexSocketOwner({ endpoint: entry.structuredHost.endpoint, process: entry.structuredHost.process })) return [];
+    /* A continuation is a paid turn spent telling a seat to resume something.
+       When this boot could not read the transcript at all, the word on the row
+       is the only thing left saying there is anything to resume — and it is
+       inherited from whoever wrote it last, so it says that just as loudly for
+       a turn that ended hours ago (#1281). No current evidence, no nudge. */
+    if (unreadableTranscriptHostKeys.has(sessionKeyId(key))) return [];
+    const interrupted = conversation.turn.state === "busy"
+      || (conversation.turn.state === "unknown"
+        && (Boolean(entry?.structuredHost?.activeTurnRef)
+          || runtimeRunningConversationIds.has(resolveConversationAlias(snapshot, conversation.id))));
+    return interrupted && entry?.structuredHost && shouldAdopt(entry)
+      ? [[sessionKeyId(key), conversation.id] as const]
+      : [];
+    })();
+    selected.push(...matches);
+  }
+  return new Map(selected);
+}
+
+/**
+ * The interrupted-Codex continuation and its one retry (P19), admitted for
+ * every adopted host at once (B2) and collected: one host's failure neither
+ * delays nor skips another's, and the pass reports them after every host was
+ * tried.
+ *
+ * The continuation is an accepted send like any other: it is admitted through
+ * the ordinary structured admission under its deterministic operation id, so
+ * it has a reservation, an owner row, a deadline and a progress record before
+ * its command leaves the process, and a repeat under the same id is
+ * deduplicated by the journal. A retry of a continuation that failed in the
+ * journal writes its own row first (A2), adopting the continuation's known
+ * identity when older code left nothing durable behind it.
+ */
+async function enqueueInterruptedCodexContinuations(
+  registry: AgentRegistry,
+  client: RuntimeHostClient,
+  adopted: readonly AdoptedCodexHost[],
+  interrupted: ReadonlyMap<string, ViewerConversationId>,
+  existingByKey: ReadonlyMap<string, RuntimeOperationResult>,
+  pendingContinuationConversationIds: ReadonlySet<string>,
+): Promise<string[]> {
+  const failures: string[] = [];
+  await Promise.all(adopted.map(async (item) => {
+    const key = sessionKeyId(item.key);
+    const conversationId = interrupted.get(key);
+    if (!conversationId) return;
+    if (pendingContinuationConversationIds.has(conversationId)) return;
+    try {
+      const entry = startupHostSnapshot(registry, item.key).entries[key];
+      if (!entry) throw new Error(`adopted Codex registry row disappeared: ${key}`);
+      const operationId = interruptedCodexContinuationOperationId(item.key.sessionId, entry.claimEpoch);
+      const origin = delegatusOriginForRecipient(registry.livenessConversationSnapshot(conversationId), conversationId, RECOVERY_NOTICE_ORIGIN.role ?? "runtime-host");
+      const existing = existingByKey.get(key);
+      if (existing) {
+        if (existing.receipt.status === "failed" || existing.receipt.status === "rejected") {
+          if (!existing.receipt.retryOfOperationId) {
+            const failure = await retryInterruptedCodexContinuation(registry, client, conversationId, existing, origin);
+            if (failure) failures.push(`${conversationId}: ${failure}`);
+          }
+          return;
+        }
+        if (existing.operationId === operationId
+          || existing.receipt.status !== "delivered"
+          || existing.receipt.retryOfOperationId) return;
+      }
+      const generation = registry.conversation(conversationId)?.generations.at(-1);
+      const result = await enqueueStructuredMessage({
+        path: generation?.path ?? "",
+        conversationId,
+        clientMessageId: operationId,
+        operationId,
+        kind: "send",
+        policy: "queue",
+        turnId: null,
+        text: INTERRUPTED_CODEX_CONTINUATION_TEXT,
+        images: [],
+        origin,
+      }, {
+        enabled: () => true,
+        client: () => client,
+        registry: () => registry,
+        interruptionContinuation: true,
+      });
+      if (!result) {
+        failures.push(`${conversationId}: structured delivery unavailable`);
+        return;
+      }
+      /* A definitive refusal (a 409 the journal or admission will repeat)
+         ends this continuation; anything that may have been accepted, or was
+         not admitted for now, is the next pass's under the same key. */
+      if (!result.ok && (result.transportUncertain || result.status !== 409)) {
+        failures.push(`${conversationId}: ${result.error}`);
+      }
+    } catch (error) {
+      failures.push(`${conversationId}: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }));
+  return failures;
+}
+
+const STARTUP_RETRY_ADMITTING = "admitting to the runtime journal";
+const STARTUP_RETRY_UNACKNOWLEDGED = "the runtime journal did not acknowledge the retry";
+
+/** Whether a startup pass wrote this record: its admission note or its lost
+    reply. Neither carries a queue executor. */
+function startupRetryWrote(record: DeliveryProgressRecord): boolean {
+  return record.executorId === null
+    && ((record.waitReason === "checking" && record.detail === STARTUP_RETRY_ADMITTING)
+      || (record.waitReason === "evidence-unreadable" && Boolean(record.detail?.startsWith(STARTUP_RETRY_UNACKNOWLEDGED))));
+}
+
+/**
+ * The one retry of a failed continuation (A2): its row and record exist
+ * before `retryOperation` leaves the process, under the deterministic id the
+ * journal gives the attempt. A row the settlement already ended is never sent
+ * again. Answers the failure to report, or null.
+ */
+async function retryInterruptedCodexContinuation(
+  registry: AgentRegistry,
+  client: RuntimeHostClient,
+  conversationId: ViewerConversationId,
+  existing: RuntimeOperationResult,
+  origin: ReturnType<typeof delegatusOriginForRecipient>,
+): Promise<string | null> {
+  const retryOperationId = terminalRetryOperationId(existing.operationId);
+  const text = INTERRUPTED_CODEX_CONTINUATION_TEXT;
+  const row = await registry.deliveryWrite({ label: "delivery.direct-admission", operationId: retryOperationId }, () => registry.recordDirectAdmission({
+    operationId: retryOperationId,
+    retryOf: existing.operationId,
+    identity: {
+      conversationId,
+      clientMessageId: existing.receipt.idempotencyKey || existing.operationId,
+      command: { operationId: retryOperationId, kind: "send", policy: "queue", turnId: null, ...(origin ? { origin } : {}) },
+      text,
+      contentDigest: structuredContentDigest({ text, images: [] }),
+      evidenceText: text,
+      evidenceImageCount: 0,
+    },
+  }));
+  if (!row.acquired) return "the retry's delivery record could not be written";
+  if (!row.value) return "the retried continuation has no durable identity";
+  if (row.value.terminalState !== null) return null;
+  const progress = ownedDeliveryProgressStore();
+  /* A repeated pass, or one whose continuation lookup raced the retry's
+     admission, finds the row already written: it carries on the record a
+     startup pass wrote and leaves one the queue already leads as it stands
+     (rule a, step 4). */
+  const standing = admissionRecordStanding(progress, retryOperationId, startupRetryWrote);
+  const written = standing.standing === "fresh"
+    ? recordDirectWait(progress, registry, row.value, {
+      reason: "checking",
+      detail: STARTUP_RETRY_ADMITTING,
+      nextWakeMs: null,
+    })
+    : standing.standing === "continue" ? standing.record : null;
+  try {
+    const result = await client.retryOperation(
+      existing.operationId,
+      `${existing.receipt.idempotencyKey}-retry-1`,
+      { requireHostedConversationId: conversationId },
+    );
+    const status = result.receipt.status;
+    if (status === "queued" || status === "pending") {
+      if (progress && written && stillAtStep(progress.get(retryOperationId), written)) {
+        recordDirectWait(progress, registry, row.value, { reason: "queued", nextWakeMs: STRUCTURED_DELIVERY_TIMING.retryMs });
+      }
+    }
+    return null;
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    /* The journal answered with a refusal: nothing was admitted under the
+       attempt's id, so its row ends lost. Anything else may have reached the
+       journal; the row stays open for the queue, the next pass and the
+       settlement deadline, and its record says why it waits. */
+    if (error instanceof RuntimeHostUnavailableError && !isRuntimeHostTransportFailure(error)
+      && error.message !== "runtime host request cancelled") {
+      await registry.deliveryWrite({ label: "delivery.settle", operationId: retryOperationId },
+        () => registry.settleDirectAdmission(retryOperationId, "failed", message, "lost"));
+      progress?.settle(retryOperationId, "failed", message);
+      return message;
+    }
+    /* Only over the record written before the command: a queue that already
+       listed the retry owns it. */
+    if (stillOwnsRecord(progress, retryOperationId, written)) recordDirectWait(progress, registry, row.value, {
+      reason: "evidence-unreadable",
+      detail: `${STARTUP_RETRY_UNACKNOWLEDGED}: ${message}`,
+      attempted: true,
+      nextWakeMs: STRUCTURED_DELIVERY_TIMING.retryMs,
+    });
+    void kickStructuredDeliveryQueue();
+    return message;
+  }
+}
+
+async function interruptedCodexContinuations(
+  registry: AgentRegistry,
+  client: RuntimeHostClient,
+  adopted: readonly AdoptedCodexHost[],
+): Promise<ReadonlyMap<string, RuntimeOperationResult>> {
+  const existingByKey = new Map<string, RuntimeOperationResult>();
+  await forEachStartupBatch(adopted, async (item) => {
+    const key = sessionKeyId(item.key);
+    const entry = startupHostSnapshot(registry, item.key).entries[key];
+    if (!entry) return;
+    const current = await client.operationStatus(
+      interruptedCodexContinuationOperationId(item.key.sessionId, entry.claimEpoch),
+      { currentRetryLeaf: true },
+    );
+    if (current) {
+      existingByKey.set(key, current);
+      return;
+    }
+    if (entry.claimEpoch <= 0) return;
+    const previous = await client.operationStatus(
+      interruptedCodexContinuationOperationId(item.key.sessionId, entry.claimEpoch - 1),
+      { currentRetryLeaf: true },
+    );
+    if (previous) existingByKey.set(key, previous);
+  });
+  return existingByKey;
+}
+
+function persistedTurnState(
+  records: Record<string, unknown>[],
+  engine: "codex" | "claude" | "copilot",
+  prefixTruncated: boolean,
+) {
+  if (engine === "claude" || engine === "copilot") return turnStateFromRecords(records, engine);
+  if (!prefixTruncated) return turnStateFromRecords(records, "codex", true);
+
+  const turnStartIndex = records.findLastIndex((record) => {
+    const payload = record.payload;
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) return false;
+    const type = (payload as Record<string, unknown>).type;
+    return type === "task_started" || type === "turn_started" || type === "user_message";
+  });
+  if (turnStartIndex < 0) {
+    const turn = turnStateFromRecords(records, "codex", true);
+    return turn.state === "terminal"
+      ? { state: "unknown" as const, source: "empty" as const, terminalAt: null }
+      : turn;
+  }
+  return turnStateFromRecords(records.slice(turnStartIndex), "codex", true);
+}
+
+/**
+ * Reconciles what the transcripts on disk currently say, and reports the live
+ * conversations whose transcript this boot could not read.
+ *
+ * The second half is load-bearing (#1281). A tail read that comes back
+ * `uncertain` — corrupt JSON, a record truncated mid-write, a file that grew
+ * under the read, a path that is missing or unreadable — makes no observation,
+ * so the conversation keeps whatever turn word the last writer left on the row.
+ * That word then decided both whether to launch a host for the row and whether
+ * to tell it to continue, which is a status word deciding a paid turn on a
+ * transcript nobody in this process has managed to read.
+ */
+async function refreshStructuredTranscriptState(
+  registry: AgentRegistry,
+  assertActive: () => void = () => {},
+  lastEventByHost: Map<string, number | null> = new Map(),
+  hostKeys: ReadonlySet<string> | null = null,
+  prepared?: RegistryFile,
+): Promise<ReadonlySet<string>> {
+  const reuse = prepared && registryStartupSelectionUnchanged(prepared) === true;
+  const snapshot = reuse ? prepared : await preparedStartupSnapshot(registry);
+  const observedAt = new Date().toISOString();
+  const candidates: Array<{ conversation: RegistryFile["conversations"][string]; generation: RegistryFile["conversations"][string]["generations"][number]; hostKey: string }> = [];
+  for await (const conversation of startupHostedConversationRows(snapshot)) {
+    const generation = conversation.generations.at(-1);
+    if (!generation) continue;
+    const hostKey = sessionKeyId({ engine: conversation.engine, sessionId: generation.id });
+    const entry = snapshot.entries[hostKey];
+    if ((!hostKeys || hostKeys.has(hostKey)) && entry?.structuredHost) {
+      const current = reuse ? startupHostSnapshot(registry, entry.key) : snapshot;
+      const currentEntry = current.entries[hostKey];
+      const currentConversation = current.conversations[conversation.id];
+      const currentGeneration = currentConversation?.generations.at(-1);
+      if (currentEntry?.structuredHost && currentEntry.status === "live" && currentConversation && !currentConversation.supersededBy
+        && currentGeneration && sessionKeyId({ engine: currentConversation.engine, sessionId: currentGeneration.id }) === hostKey) {
+        candidates.push({ conversation: currentConversation, generation: currentGeneration, hostKey });
+      }
+    }
+  }
+  const observations: Parameters<AgentRegistry["reconcileConversations"]>[0] = [];
+  const unreadable = new Set<string>();
+  let nextCandidate = 0;
+  const workers = Array.from(
+    { length: Math.min(TRANSCRIPT_REFRESH_CONCURRENCY, candidates.length) },
+    async () => {
+      while (nextCandidate < candidates.length) {
+        const candidate = candidates[nextCandidate++];
+        if (!candidate) continue;
+        const { conversation, generation, hostKey } = candidate;
+        const tail = await readStableTailRecords(generation.path);
+        lastEventByHost.set(hostKey, tail.integrity === "complete"
+          ? transcriptEvidenceFromRecords(tail.records, conversation.engine, null).lastEventAt
+          : null);
+        if (tail.integrity !== "complete") {
+          unreadable.add(hostKey);
+          continue;
+        }
+        const turn = persistedTurnState(tail.records, conversation.engine, tail.prefixTruncated);
+        if (turn.state !== "busy" && turn.state !== "terminal") continue;
+        observations.push({
+          engine: conversation.engine,
+          path: generation.path,
+          accountId: generation.accountId,
+          launchProfile: generation.launchProfile,
+          turn,
+          expectedTurnObservedAt: conversation.turn.observedAt,
+          observedAt,
+        });
+      }
+    },
+  );
+  await Promise.all(workers);
+  assertActive();
+  /* The refreshed rows are read back through the next snapshot; asking for a
+     copy of the whole registry here cost a retained history seconds (#2761). */
+  if (observations.length > 0) (await registry.deliveryWriteOrBusy({ label: "registry.reconcileConversations" }, registry.reconcileConversations.bind(registry, observations, { snapshot: false })));
+  return unreadable;
+}
+
+function canonicalConversationId(registry: AgentRegistry, conversationId: string): string {
+  return conversationId.startsWith("conversation_")
+    ? registry.canonicalConversationId(conversationId as ViewerConversationId)
+    : conversationId;
+}
+
+/** Every send or steer the runtime snapshot shows admitted, by canonical
+    conversation. */
+async function admittedRuntimeMessages(
+  registry: AgentRegistry,
+  runtime: Pick<Awaited<ReturnType<RuntimeHostClient["snapshot"]>>, "sessions" | "recentOperations">,
+): Promise<StructuredStartupSignals["admittedMessages"]> {
+  const admittedMessages = new Map<string, { idempotencyKey: string; deliveredAt: number | null; pending: boolean }[]>();
+  let snapshot: RegistryFile | undefined;
+  for (const receipt of [...runtime.recentOperations, ...runtime.sessions.flatMap((session) => session.recentReceipts ?? [])]) {
+    if (receipt.kind !== "send" && receipt.kind !== "steer") continue;
+    /* `at` moves with status; only it can prove the send arrived after the
+       restart cut. `admittedAt` may be much earlier, during Viewer downtime. */
+    const delivered = receipt.status === "delivered"
+      || receipt.status === "turn-started"
+      || receipt.status === "steered";
+    const arrival = delivered ? Date.parse(receipt.at) : NaN;
+    const conversationId = canonicalConversationId(registry, receipt.conversationId);
+    const messages = admittedMessages.get(conversationId) ?? [];
+    // Only an ambiguous failure needs the registry's settlement evidence.
+    // Delivered, pending and explicitly safe outcomes consume no registry row.
+    if (receipt.status === "failed" && receipt.resend !== "safe") snapshot ??= await preparedStartupSnapshot(registry);
+    const safeFailure = receipt.status === "rejected" || (receipt.status === "failed"
+      && (receipt.resend === "safe" || sendReceiptFor(snapshot!, receipt.operationId)?.resend === "safe"));
+    messages.push({
+      idempotencyKey: receipt.idempotencyKey,
+      deliveredAt: Number.isFinite(arrival) ? arrival : null,
+      pending: !delivered && !safeFailure,
+    });
+    admittedMessages.set(conversationId, messages);
+  }
+  return admittedMessages;
+}
+
+/** The conversations whose runtime evidence a startup decision can read. The
+    signals gate only a row whose current entry has a structured host, and
+    admitted messages settle only the obligations this pass holds; every
+    registry spelling of such a conversation is read, because receipts are
+    matched by canonical id. The rest of the retained history is a read per
+    conversation that no decision consumes. */
+async function startupRuntimeConversationIds(
+  registry: AgentRegistry,
+  owedConversationIds: ReadonlySet<string>,
+  prepared: RegistryFile | undefined = undefined,
+  scope: ReadonlySet<string> | null = null,
+): Promise<string[]> {
+  const snapshot = prepared ?? await preparedStartupSnapshot(registry);
+  const selected = new Set<string>();
+  const take = (canonicalId: ViewerConversationId) => {
+    for (const id of conversationIdsResolvingTo(snapshot, canonicalId)) {
+      if (snapshot.conversations[id]) selected.add(id);
+    }
+  };
+  // Owed conversations need runtime evidence even without a resident host.
+  for (const id of owedConversationIds) take(resolveConversationAlias(snapshot, id as ViewerConversationId));
+  for await (const conversation of startupHostedConversationRows(snapshot)) {
+    const canonicalId = resolveConversationAlias(snapshot, conversation.id);
+    const canonical = snapshot.conversations[canonicalId] ?? conversation;
+    const generation = canonical.generations.at(-1);
+    if (scope && generation && !scope.has(sessionKeyId({ engine: canonical.engine, sessionId: generation.id }))) continue;
+    if (generation && snapshot.entries[sessionKeyId({ engine: canonical.engine, sessionId: generation.id })]?.structuredHost) take(canonicalId);
+  }
+  return [...selected];
+}
+
+async function readStartupRuntime(
+  registry: AgentRegistry,
+  client: RuntimeHostClient,
+  conversationIds: readonly string[],
+): Promise<Pick<Awaited<ReturnType<RuntimeHostClient["snapshot"]>>, "sessions" | "recentOperations">> {
+  // Compatibility with older embedders; the production client has session-read.
+  if (!client.readSession) return client.snapshot(undefined, { timeoutMs: RUNTIME_STARTUP_READ_DEADLINE_MS });
+  const sessions: RuntimeSession[] = [];
+  await forEachStartupBatch(conversationIds, async (conversationId) => {
+    const session = await client.readSession!({ conversationId }, { timeoutMs: RUNTIME_STARTUP_READ_DEADLINE_MS });
+    if (session) sessions.push(session);
+  });
+  return { sessions, recentOperations: sessions.flatMap((session) => session.recentReceipts ?? []) };
+}
+
+export async function structuredStartupSignals(
+  registry: AgentRegistry,
+  client: RuntimeHostClient | null,
+  owedConversationIds: ReadonlySet<string> = new Set(),
+  scope: ReadonlySet<string> | null = null,
+  prepared?: RegistryFile,
+): Promise<StructuredStartupSignals> {
+  if (!client) {
+    return {
+      hostedRunningConversationIds: new Set(),
+      pendingOperationConversationIds: new Set(),
+      pendingCodexContinuationConversationIds: new Set(),
+      admittedMessages: new Map(),
+    };
+  }
+  // This view selects identities only. Runtime and settlement evidence below
+  // are read after selection, and adoption still checks current custody by key.
+  const selection = prepared && registryStartupSelectionUnchanged(prepared) === true
+    ? prepared : await preparedStartupSnapshot(registry);
+  const runtime = await readStartupRuntime(registry, client, await startupRuntimeConversationIds(registry, owedConversationIds, selection, scope));
+  /* #1846: an account pick waits for the conversation's next engagement, so on its own it is no work that
+     needs a host at startup. Its message, once there is one, is. */
+  const waitingSwitches = new Set<string>();
+  const hostedRunningConversationIds = new Set(runtime.sessions
+    .filter((session) => session.host === "hosted"
+      && (session.turn === "running" || session.turn === "interrupt_requested"))
+    .map((session) => canonicalConversationId(registry, session.conversationId)));
+  const pendingOperationConversationIds = new Set<string>();
+  const pendingCodexContinuationConversationIds = new Set<string>();
+  let afterEventSeq = 0;
+  while (true) {
+    const batch = await client.effectBatch(STRUCTURED_HOST_OPERATION_EFFECT_KINDS, afterEventSeq);
+    for (const effect of batch) {
+      const conversationId = effect.payload.conversationId;
+      if (effect.kind === "runtime.reconfigure"
+        && typeof effect.payload.accountId === "string"
+        && typeof effect.payload.operationId === "string") {
+        waitingSwitches.add(effect.payload.operationId);
+        continue;
+      }
+      if (typeof conversationId === "string") {
+        const canonicalId = canonicalConversationId(registry, conversationId);
+        pendingOperationConversationIds.add(canonicalId);
+        if (effect.kind === "runtime.send"
+          && typeof effect.payload.operationId === "string"
+          && effect.payload.operationId.startsWith(`${INTERRUPTED_CODEX_CONTINUATION_OPERATION_PREFIX}-`)) {
+          pendingCodexContinuationConversationIds.add(canonicalId);
+        }
+      }
+    }
+    if (batch.length < RUNTIME_EFFECT_PAGE_SIZE) break;
+    const next = Math.max(...batch.map((effect) => effect.eventSeq));
+    if (!Number.isSafeInteger(next) || next <= afterEventSeq) {
+      throw new Error("structured startup operation page did not advance");
+    }
+    afterEventSeq = next;
+  }
+  for (const receipt of runtime.recentOperations) {
+    if (receipt.status !== "pending" && receipt.status !== "queued" && receipt.status !== "delivering" && receipt.status !== "applying") continue;
+    if (receipt.kind === "kill") continue;
+    if (receipt.kind === "reconfigure" && receipt.status !== "applying" && waitingSwitches.has(receipt.operationId)) continue;
+    pendingOperationConversationIds.add(canonicalConversationId(registry, receipt.conversationId));
+  }
+  const admittedMessages = await admittedRuntimeMessages(registry, runtime);
+  return {
+    hostedRunningConversationIds,
+    pendingOperationConversationIds,
+    pendingCodexContinuationConversationIds,
+    admittedMessages,
+  };
+}
+
+/** Like LLV_HOST_RETIREMENT_IDLE_HOURS, this bounds speculative host residency.
+    Owed work and severed seats bypass this window. Invalid values use six hours. */
+/** A turn of the event loop: timers and socket I/O run before the next phase. */
+function startupTurn(): Promise<void> {
+  return new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
+
+function startupTurnMaxAgeMs(): number {
+  const hours = Number(process.env.LLV_HOST_ADOPTION_MAX_TURN_AGE_HOURS ?? 6);
+  return (Number.isFinite(hours) && hours > 0 ? hours : 6) * 3_600_000;
+}
+
+export async function structuredStartupAdoptionFilter(
+  registry: AgentRegistry,
+  signals: StructuredStartupSignals,
+  prepared: RegistryFile | undefined = undefined,
+  orchestratorRecoveries: ReadonlyMap<string, readonly OrchestratorRestartRecoveryTarget[]> = new Map(),
+  orchestratorSeats: () => OrchestratorSeat[] = activeOrchestratorSeats,
+  unreadableTranscriptHostKeys: ReadonlySet<string> = new Set(),
+  settledStageConversationIds: ReadonlySet<string> = new Set(),
+  deferredStageConversationIds: ReadonlySet<string> = new Set(),
+  lastEventByHost: Map<string, number | null> = new Map(),
+  interruptedHostKeys: ReadonlySet<string> = new Set(),
+  scope: ReadonlySet<string> | null = null,
+): Promise<StartupAdoptionFilter> {
+  const snapshot = prepared ?? await preparedStartupSnapshot(registry);
+  const conversationsByCurrentEntry = new Map<string, RegistryFile["conversations"][string]>();
+  for await (const conversation of startupHostedConversationRows(snapshot)) {
+    const generation = conversation.generations.at(-1);
+    if (generation) conversationsByCurrentEntry.set(sessionKeyId({ engine: conversation.engine, sessionId: generation.id }), conversation);
+  }
+  const pendingDeliveryConversationIds = new Set(hotRegistryRows(snapshot, "heldDeliveries").map(([, row]) => row)
+    .filter((delivery) => delivery.state === "held"
+      || delivery.state === "assigned"
+      || delivery.state === "delivery-uncertain")
+    .map((delivery) => registry.canonicalConversationId(delivery.conversationId)));
+  // Reuse the refresh's bounded read across both adoption and publication.
+  // An injected refresh or a newly registered host may not have supplied it.
+  for (const [key, conversation] of conversationsByCurrentEntry) {
+    if (scope && !scope.has(key)) continue;
+    const entry = snapshot.entries[key];
+    if (entry?.status !== "live" || !entry.structuredHost || conversation.supersededBy || lastEventByHost.has(key)) continue;
+    const evidence = await readTranscriptEvidence(conversation.engine, conversation.generations.at(-1)!.path);
+    lastEventByHost.set(key, evidence.lastEventAt);
+  }
+  // The returned callbacks outlive preparation. Build them outside this async
+  // scope so their closure cannot retain the full registry generation. Keep
+  // SWC from moving the factory back into this scope during minification.
+  return /*#__NOINLINE__*/ startupAdoptionPredicate(registry, { signals, conversationsByCurrentEntry, pendingDeliveryConversationIds, orchestratorRecoveries,
+    orchestratorSeats, unreadableTranscriptHostKeys, settledStageConversationIds, deferredStageConversationIds,
+    lastEventByHost, interruptedHostKeys });
+}
+
+function startupAdoptionPredicate(registry: AgentRegistry, facts: {
+  signals: StructuredStartupSignals;
+  conversationsByCurrentEntry: ReadonlyMap<string, RegistryFile["conversations"][string]>;
+  pendingDeliveryConversationIds: ReadonlySet<string>;
+  orchestratorRecoveries: ReadonlyMap<string, readonly OrchestratorRestartRecoveryTarget[]>;
+  orchestratorSeats: () => OrchestratorSeat[];
+  unreadableTranscriptHostKeys: ReadonlySet<string>;
+  settledStageConversationIds: ReadonlySet<string>;
+  deferredStageConversationIds: ReadonlySet<string>;
+  lastEventByHost: ReadonlyMap<string, number | null>;
+  interruptedHostKeys: ReadonlySet<string>;
+}): StartupAdoptionFilter {
+  const { signals, conversationsByCurrentEntry, pendingDeliveryConversationIds, orchestratorRecoveries,
+    orchestratorSeats, unreadableTranscriptHostKeys, settledStageConversationIds, deferredStageConversationIds,
+    lastEventByHost, interruptedHostKeys } = facts;
+  const now = Date.now();
+  const maxAgeMs = startupTurnMaxAgeMs();
+  const loggedRefusals = new Set<string>();
+  const pendingWork = (entry: AgentRegistryEntry): boolean => {
+    const conversation = conversationsByCurrentEntry.get(sessionKeyId(entry.key));
+    if (!conversation || conversation.supersededBy) return false;
+    if (recordedHostHeld(conversation.id)) return true;
+    const conversationId = registry.canonicalConversationId(conversation.id);
+    return !deferredStageConversationIds.has(conversationId)
+      && (pendingDeliveryConversationIds.has(conversationId)
+        || signals.pendingOperationConversationIds.has(conversationId)
+        || entry.pendingAction === "handoff");
+  };
+  return Object.assign((entry: AgentRegistryEntry) => {
+    const conversation = conversationsByCurrentEntry.get(sessionKeyId(entry.key));
+    if (!conversation || codexBootAdoptionRetired(entry)) return false;
+    if (recordedHostHeld(conversation.id)) return !!entry.structuredHost?.process
+      && verifiedCodexSocketOwner({ endpoint: entry.structuredHost.endpoint, process: entry.structuredHost.process });
+    /* A superseded conversation is terminal (issue #383): a boot can never
+       revive a retired round, held work or not — the successor owns it. */
+    if (conversation.supersededBy) return false;
+    if (deferredStageConversationIds.has(registry.canonicalConversationId(conversation.id))) return false;
+    /* A turn a release or restart cut is owed its continuation whatever the
+       transcript now reads: provider bookkeeping written on the way down can
+       close the turn on disk without anyone having resumed it (#1835). */
+    if (interruptedHostKeys.has(sessionKeyId(entry.key))
+      && ((entry.status === "live" || entry.status === "idle")
+        // A fresh seat capture still obeys its row's liveness fence this pass.
+        // A prior durable cut can recover a row already recorded as dead.
+        || !orchestratorRecoveries.get(sessionKeyId(entry.key))?.some(target =>
+          target.statusAtCapture === "live" || target.statusAtCapture === "idle"))) return true;
+    const orchestratorRecoveryTargets = orchestratorRecoveries.get(sessionKeyId(entry.key));
+    if (orchestratorRecoveryTargets?.some((target) =>
+      orchestratorRestartRecoveryTargetIsCurrent(registry, target, orchestratorSeats()))) {
+      return true;
+    }
+    const conversationId = registry.canonicalConversationId(conversation.id);
+    if (pendingWork(entry)) return true;
+    if (!settledStageConversationIds.has(conversationId) && entry.structuredHost?.pendingAttention.length
+      && entry.structuredHost.process && verifiedCodexSocketOwner({ endpoint: entry.structuredHost.endpoint, process: entry.structuredHost.process })) return true;
+    if (conversation.turn.state === "terminal") return false;
+    /* A stage attempt the pipeline has already settled has no controller
+       left to drive it: no verdict will be accepted and no next stage will
+       spawn, so re-hosting it on the strength of its turn claim alone starts
+       an agent the product runs but will not listen to (#1501). Work owed to
+       it — a held delivery, a pending operation — was answered above and
+       still hosts it; the turn claim by itself does not. */
+    if (settledStageConversationIds.has(conversationId)) return false;
+    /* Past this point the only thing left arguing for a launch is the turn the
+       row claims is unfinished. When this boot could not read the transcript,
+       that claim rests on a word nothing has confirmed since the last writer
+       left it, so it starts a CLI process — and, for Codex, a continuation
+       nudge — for a turn that may have ended long ago (#1281). Work that is
+       actually owed still wins: a held delivery or a pending operation is
+       evidence in its own right, and both were answered above. Refusing the
+       launch is the whole of it: the row itself is held out of the demotion
+       below, so unreadable evidence retires nothing either. */
+    if (unreadableTranscriptHostKeys.has(sessionKeyId(entry.key))) return false;
+    const runtimeHostedRunning = signals.hostedRunningConversationIds.has(conversationId);
+    const unfinishedTurn = conversation.turn.state === "busy"
+      || Boolean(entry.structuredHost?.activeTurnRef)
+      || (entry.status === "live" && runtimeHostedRunning);
+    /* Runtime snapshots survive host epochs. A stale hosted/running row cannot
+       resurrect an idle or dead registry host by itself; the registry's live
+       process evidence remains the startup liveness gate. */
+    const liveHost = entry.status === "live";
+    if (!liveHost || !unfinishedTurn) return false;
+    const key = sessionKeyId(entry.key);
+    const lastEventAt = lastEventByHost.get(key) ?? null;
+    const ageMs = lastEventAt === null ? null : Math.max(0, now - lastEventAt);
+    if (ageMs !== null && ageMs <= maxAgeMs) return true;
+    if (!loggedRefusals.has(key)) {
+      console.warn("[structured hosts] refusing stale turn-claim adoption", { key, ageMs, maxAgeMs });
+      loggedRefusals.add(key);
+    }
+    return false;
+  }, { pendingWork });
+}
+
+/** The adoption filter, and its answer to whether a row has work waiting on
+    it: a held delivery, a pending runtime operation, a handoff. */
+type StartupAdoptionFilter = StructuredHostAdoptionFilter & { pendingWork(entry: AgentRegistryEntry): boolean };
+
+const SETTLED_STAGE_ATTEMPT_STATES = new Set(["passed", "failed", "needs_decision", "skipped"]);
+
+interface PipelineStartupEvidence {
+  settled: ReadonlySet<string>;
+  deferred: ReadonlySet<string>;
+  changed?: boolean;
+  membershipIdentity?: string;
+}
+
+function* pipelineStartupMembershipSteps(registry: AgentRegistry, host?: AgentRegistryEntry, prepared?: RegistryFile) {
+  const sourceSnapshot = host ? startupHostSnapshot(registry, host.key) : prepared ?? registry.readOnlySnapshot();
+  // Only hosts this pass may adopt need membership evidence. Keyed generation
+  // lookups keep retained conversations and memberships off the retry loop.
+  const snapshot = host ? sourceSnapshot : startupSnapshot(registry, sourceSnapshot);
+  const memberships: RegistryFile["memberships"] = {};
+  const canonicalIds = new Map<string, ViewerConversationId>();
+  const take = (conversationId: ViewerConversationId) => {
+    if (canonicalIds.has(conversationId)) return;
+    const canonical = resolveConversationAlias(snapshot, conversationId);
+    for (const id of conversationIdsResolvingTo(snapshot, canonical)) {
+      if (canonicalIds.has(id)) continue;
+      canonicalIds.set(id, canonical);
+      const entries = snapshot.memberships[id];
+      if (entries) memberships[id] = entries;
+    }
+  };
+  const hostKeys = host ? [sessionKeyId(host.key)] : registryKeysMatching(snapshot, "entries", "structuredHost.kind", ["codex-app-server", "claude-broker", "copilot-acp"]);
+  for (const key of hostKeys) {
+    const entry = snapshot.entries[key];
+    if (!entry || !startupHostInScope(registry, key)) continue;
+    for (const conversation of registryConversationsForEntryKey(snapshot, sessionKeyId(entry.key))) take(conversation.id);
+    yield;
+  }
+  // Pending structured spawns can have membership before an entry exists.
+  // They need the same unreadable-pipeline fence as resident hosts.
+  if (!host) for (const key of registryKeysMatching(snapshot, "receipts", "state", ["starting", "path-pending", "pane-bound", "host-verified", "prompt-delivered"])) {
+    const receipt = snapshot.receipts[key];
+    if (receipt) take(receipt.conversationId);
+    yield;
+  }
+  const resolve = (id: string) => canonicalIds.get(id) ?? resolveConversationAlias(snapshot, id as ViewerConversationId);
+  const byPipeline = new Map<string, string[]>();
+  for (const [id, entries] of Object.entries(memberships)) for (const entry of entries) {
+    if (entry.kind !== "pipeline") continue;
+    const ids = byPipeline.get(entry.containerId) ?? [];
+    ids.push(id); byPipeline.set(entry.containerId, ids);
+    yield;
+  }
+  return { memberships, resolve, byPipeline, selectedIds: new Set(canonicalIds.keys()), snapshot: sourceSnapshot };
+}
+
+/** A host, conversation, pending launch, alias or membership changed after
+    the startup selection read it. The bulk evidence reads only the selection
+    again; the rest of the pass keeps its work. */
+export class StartupMembershipChangedError extends Error {
+  constructor() { super("startup membership revision changed"); }
+}
+
+/** Fresh keyed checks never enumerate the other hosts or pending launches. */
+export function pipelineStartupMemberships(registry: AgentRegistry, host?: AgentRegistryEntry) {
+  const steps = pipelineStartupMembershipSteps(registry, host);
+  let next = steps.next();
+  while (!next.done) next = steps.next();
+  return next.value;
+}
+
+export async function pipelineStartupMembershipsAsync(registry: AgentRegistry, budget: { signal?: AbortSignal; deadline?: number } = {}, prepared?: RegistryFile) {
+  return withViewerOperation("runtime.startup", async () => {
+    const snapshot = prepared && registryStartupSelectionUnchanged(prepared) === true ? prepared
+      : typeof registry.prepareReadOnlySnapshot === "function"
+        ? await registry.prepareReadOnlySnapshot(budget.signal) : registry.readOnlySnapshot();
+    const steps = pipelineStartupMembershipSteps(registry, undefined, snapshot);
+    const check = () => {
+      budget.signal?.throwIfAborted();
+      if (budget.deadline !== undefined && performance.now() >= budget.deadline) throw new Error("startup membership deadline exceeded");
+      if (!(registryStartupSelectionUnchanged(snapshot) ?? registry.readOnlySnapshot() === snapshot)) throw new StartupMembershipChangedError();
+    };
+    try {
+      await yieldToRuntime();
+      check();
+      let next: ReturnType<typeof steps.next>;
+      do {
+        const began = performance.now();
+        let count = 0;
+        next = performanceSpans.sync("runtime.startup.memberships", () => {
+          let result = steps.next();
+          while (!result.done && ++count < 16 && performance.now() - began < 8) result = steps.next();
+          return result;
+        });
+        if (!next.done) { await yieldToRuntime(); check(); }
+      } while (!next.done);
+      check();
+      return next.value;
+    } finally { steps.return(undefined as never); }
+  });
+}
+
+function startupMembershipIdentity(selection: ReturnType<typeof pipelineStartupMemberships>): string {
+  return JSON.stringify([...selection.selectedIds].map(id => [id, selection.resolve(id), selection.memberships[id] ?? []]));
+}
+
+async function deferredPipelineStartupEvidence(registry: AgentRegistry, host?: AgentRegistryEntry, prepared?: ReturnType<typeof pipelineStartupMemberships>): Promise<PipelineStartupEvidence> {
+  const deferred = new Set<string>();
+  if (prepared && !(registryStartupSelectionUnchanged(prepared.snapshot) ?? registry.readOnlySnapshot() === prepared.snapshot)) throw new StartupMembershipChangedError();
+  const selection = prepared ?? (host ? pipelineStartupMemberships(registry, host) : await pipelineStartupMembershipsAsync(registry));
+  const { memberships, resolve } = selection;
+  for (const [id, entries] of Object.entries(memberships)) {
+    if (entries.some((membership) => membership.kind === "pipeline")) deferred.add(resolve(id));
+  }
+  return { settled: new Set(), deferred, membershipIdentity: host ? startupMembershipIdentity(selection) : undefined };
+}
+
+function reportPipelineStartupRefusal(error: unknown): void {
+  console.error(`[structured hosts] pipeline registry unreadable; deferring pipeline adoption ${JSON.stringify({
+    pid: process.pid, role: process.env.LLV_STATE_OWNER ?? stateLockProcessKind(),
+    error: error instanceof Error ? error.message : String(error),
+  })}`);
+}
+
+/** Pipeline attempts and frozen close hosts determine whether startup may create another writer.
+    A failed read retains pipeline members without launch or demotion; a
+    captured survivor blocks even pending work until its identity is dead. */
+async function pipelineStartupEvidence(registry: AgentRegistry, available = true, host?: AgentRegistryEntry, selection?: ReturnType<typeof pipelineStartupMemberships>): Promise<PipelineStartupEvidence> {
+  if (selection && !(registryStartupSelectionUnchanged(selection.snapshot) ?? registry.readOnlySnapshot() === selection.snapshot)) throw new StartupMembershipChangedError();
+  if (!available) return deferredPipelineStartupEvidence(registry, host, selection);
+  const settled = new Set<string>();
+  const deferred = new Set<string>();
+  const { memberships, resolve, byPipeline, selectedIds, snapshot } = selection ?? (host ? pipelineStartupMemberships(registry, host) : await pipelineStartupMembershipsAsync(registry));
+  let pipelines;
+  let preservedIds: Set<string>;
+  try {
+    pipelines = await loadPipelineOwnershipForStartupAsync(host ? [...byPipeline.keys()] : undefined, host ? selectedIds : undefined);
+    preservedIds = new Set((await pipelineRegistryHealthAsync()).map((issue) => issue.id));
+  } catch (error) {
+    reportPipelineStartupRefusal(error);
+    return deferredPipelineStartupEvidence(registry, host, selection);
+  }
+  if (host) {
+    const current = pipelineStartupMemberships(registry, host);
+    if (startupMembershipIdentity(current) !== startupMembershipIdentity({ memberships, resolve, byPipeline, selectedIds, snapshot })) {
+      return { ...await deferredPipelineStartupEvidence(registry, host), changed: true };
+    }
+  } else if (!(registryStartupSelectionUnchanged(snapshot) ?? registry.readOnlySnapshot() === snapshot)) throw new StartupMembershipChangedError();
+  for (const [id, entries] of Object.entries(memberships)) {
+    if (entries.some((entry) => entry.kind === "pipeline" && preservedIds.has(entry.containerId))) {
+      deferred.add(resolve(id));
+    }
+  }
+  for (const pipeline of pipelines) {
+    const blocked = pipeline.survivors.some(identity => processIdentityStatus(identity) !== "dead");
+    // Reviewer synchronization can move survivors off the current attempt
+    // into frozen close custody. Either record fences every pipeline writer.
+    // Memberships also retain conversations absent from an older attempt row.
+    if (blocked) {
+      for (const id of byPipeline.get(pipeline.id) ?? []) deferred.add(resolve(id));
+    }
+    for (const attempt of pipeline.attempts) {
+      if (!attempt.conversationId?.startsWith("conversation_") || !selectedIds.has(attempt.conversationId)) continue;
+      const id = resolve(attempt.conversationId);
+      if (SETTLED_STAGE_ATTEMPT_STATES.has(attempt.state)) settled.add(id);
+      if (blocked) deferred.add(id);
+    }
+  }
+  return { settled, deferred, membershipIdentity: host ? startupMembershipIdentity({ memberships, resolve, byPipeline, selectedIds, snapshot }) : undefined };
+}
+
+export interface StructuredStartupDependencies {
+  signal?: AbortSignal;
+  /** Release retirement stops at awaited phase boundaries. */
+  assertActive?: () => void;
+  registry?: AgentRegistry;
+  client?: RuntimeHostClient | null;
+  /** Observe complete lease holds, including state loading and release. */
+  observeLeaseHold?: (heldMs: number) => void;
+  /** Process and transcript readers behind the restart-recovery evidence. */
+  liveness?: TurnLivenessDependencies;
+  /** Whether the delivery controller resolves a host this pass adopted. */
+  hostClaimed?: (key: SessionKey) => boolean;
+  /** Settled stages and conversations deferred by unavailable pipeline state
+      or unresolved survivors. Defaults to reading active and archived records. */
+  pipelineEvidence?: (registry: AgentRegistry) => PipelineStartupEvidence;
+  /** Timer behind the deferred-evidence re-probe. Defaults to an unref'd
+      setTimeout, so the re-probe never holds a Viewer that is shutting down. */
+  schedule?: (callback: () => void, delayMs: number) => { unref?(): void };
+  orchestratorSeats?: typeof activeOrchestratorSeats;
+  /** Durable interruption obligations (#1835). Defaults to the directory
+      beside the registry file. */
+  interruptions?: InterruptionObligationStore;
+  /** Reads a session's host ledger for the restart cut decision. Defaults to
+      one stable read of the file the engine host writes. */
+  readHostTurnRecord?: typeof readHostTurnRecord;
+  /** Reconciles transcript state, answering which conversations it could not
+      read. A stub that answers nothing reports nothing unreadable. */
+  refreshTranscriptState?: (registry: AgentRegistry) => Promise<ReadonlySet<string> | void>;
+  adopt?: typeof adoptCodexRegistryHosts;
+  /** Starts the engine of one adopted Codex row inside the production
+      adoption pass, whose selection, claims and hand-over refusals it keeps;
+      the candidate performance gate runs a synthetic engine through it. */
+  adoptCodexHost?: NonNullable<Parameters<typeof adoptCodexRegistryHosts>[5]>["adoptHost"];
+  adoptClaude?: typeof adoptClaudeRegistryHosts;
+  resolveCodexOwner?: (entry: AgentRegistryEntry) => { home: string; kind: "legacy" | "managed" } | null;
+  resolveClaudeOwner?: (entry: AgentRegistryEntry) => ClaudeStartupOwner | null;
+}
+
+/**
+ * The grant a boot re-host replays, read again when the host is about to
+ * receive the connector token. Bringing the connection back can take the
+ * launch's whole wait, and a grant withdrawn inside that wait refuses the
+ * start the way it does on every other launch.
+ */
+export function startupTelegramGrantCheck(registry: Pick<AgentRegistry, "readOnlySnapshot"> & Partial<Pick<AgentRegistry, "startupHostSnapshot">>, entry: AgentRegistryEntry): (() => void) | undefined {
+  if (!entry.launchProfile?.mcpServers.includes("telegram")) return undefined;
+  return () => {
+    const current = (registry.startupHostSnapshot?.(entry.key) ?? registry.readOnlySnapshot()).entries[sessionKeyId(entry.key)];
+    if (!current?.launchProfile?.mcpServers.includes("telegram")) throw new Error(TELEGRAM_GRANT_REVOKED_BEFORE_LAUNCH);
+  };
+}
+
+/** The account a boot re-host resumes one Claude row under. */
+export type ClaudeStartupOwner = {
+  home: string;
+  kind: "legacy" | "managed";
+  transcriptRoot: string;
+  env: NodeJS.ProcessEnv;
+  claudeProvider?: { baseUrl: string; model: string; smallFastModel: string | null };
+};
+
+/**
+ * The launch options a boot re-host hands the Claude broker for one row.
+ *
+ * Exported because the guarantee lives here rather than in the adopter. The
+ * #1346 fix asserted the relaunched viewer connector against a hand-written
+ * option object, so nothing ever ran this builder, and the managed-only
+ * `claudeConfigDir` it used to answer went unseen until a legacy-owned seat
+ * re-hosted across its own deploy came back with every `mcp__viewer__*` tool
+ * retracted as `not_configured` (#1732). An owner of any kind now answers the
+ * same launch paths a fresh spawn of that account would use.
+ */
+export async function claudeStartupHostOptions(
+  entry: AgentRegistryEntry,
+  owner: ClaudeStartupOwner | null,
+  capability: string | null,
+  startupEnvironment: NodeJS.ProcessEnv,
+  agentRole?: string | null,
+  identity?: ReturnType<typeof memoryStartIdentity>,
+  tempOwner?: Parameters<typeof materializeOwnedStructuredHostAccess>[3],
+) {
+  const access = await materializeOwnedStructuredHostAccess(
+    structuredHostAccessPolicy(entry.launchProfile),
+    { ...withoutUnsupportedApiCredentials(owner?.env ?? startupEnvironment),
+      ...await restoreStageGitGuard(entry.structuredHostOperationId, entry.cwd, realExec) },
+    capability,
+    tempOwner ?? (() => ({ pipelineId: null, launchId: sessionKeyId(entry.key), retainUntilClose: false })),
+  );
+  /* No owner means no account answered for this transcript, so there is no
+     home to read a server definition out of and none is invented here. */
+  const launchPaths = owner ? claudeHostLaunchPaths(owner) : null;
+  return {
+    cwd: entry.cwd,
+    claudeConfigDir: launchPaths?.claudeConfigDir,
+    claudeProjectsDir: owner?.transcriptRoot,
+    providerAccount: Boolean(owner?.claudeProvider),
+    spawnPolicyBaseSettingsPath: launchPaths?.spawnPolicyBaseSettingsPath ?? null,
+    allowSubagents: entry.launchProfile?.allowSubagents ?? false,
+    operatorDecisionForms: operatorDecisionFormsRequired(agentRole, entry.artifactPath),
+    cleanMemory: entry.launchProfile?.cleanMemory === true,
+    appendSystemPrompt: await learnedRulesForLaunchProfile(entry.launchProfile, identity ? { engine: "claude", ...identity, cwd: entry.cwd, home: owner?.home, env: access.env, claudeSettingsPath: launchPaths?.spawnPolicyBaseSettingsPath, providerAccount: Boolean(owner?.claudeProvider) } : undefined),
+    mcpServers: entry.launchProfile?.mcpServers ?? ["viewer"],
+    mcpStatePath: launchPaths?.mcpStatePath,
+    readOnly: launchProfileEngineReadOnly(entry.launchProfile),
+    restricted: entry.launchProfile?.sandbox === "restricted",
+    env: access.env,
+    ...access.host,
+    model: owner?.claudeProvider
+      ? entry.launchProfile?.model === "haiku" && owner.claudeProvider.smallFastModel
+        ? owner.claudeProvider.smallFastModel
+        : owner.claudeProvider.model
+      : entry.launchProfile?.model ?? undefined,
+    effort: entry.launchProfile?.effort ?? undefined,
+    permissionMode: effectiveClaudePermissionMode({ ...entry.launchProfile, permissionMode: entry.launchProfile?.permissionMode
+      ?? (entry.launchProfile?.readOnly ? "plan" : await readClaudePermissionMode(entry.artifactPath)) }),
+  };
+}
+
+/** Called once by Next instrumentation before the Node server accepts requests. */
+export async function adoptStructuredHostsAtStartup(
+  dependencies: StructuredStartupDependencies = {},
+): Promise<AdoptedStructuredHost[]> {
+  return startStructuredHostPass(dependencies);
+}
+
+function startStructuredHostPass(
+  dependencies: StructuredStartupDependencies,
+  resumeDeferred: ReadonlySet<string> | null = null,
+  /** The re-probe of rows held for their restart cut evidence reached its
+      cap: pending work may adopt them. */
+  admitHeldPendingWork = false,
+  rowRetry = false,
+): Promise<AdoptedStructuredHost[]> {
+  dependencies.assertActive?.();
+  const registry = dependencies.registry ?? agentRegistry();
+  let state = startupPasses.get(registry);
+  if (!state) {
+    state = {};
+    startupPasses.set(registry, state);
+  }
+  if (state.pending) return rowRetry
+    ? state.pending.catch(() => {}).then(() => startStructuredHostPass(dependencies, resumeDeferred, admitHeldPendingWork, rowRetry))
+    : state.pending;
+  const current = state;
+  // Install before the generation read, which can itself await a host on Windows.
+  current.pending = Promise.resolve().then(async () => {
+    const client = dependencies.client === undefined ? runtimeHostClient() : dependencies.client;
+    const generation = await client?.startupGeneration?.() ?? null;
+    const replaced = Boolean(current.ready && generation && current.generation && generation !== current.generation);
+    if (current.ready && !resumeDeferred && !replaced) return current.ready;
+    const isolatedRowRetry = rowRetry && !replaced;
+    startupDiagnostic("error", isolatedRowRetry ? "[structured hosts] row retry admitted" : "[structured hosts] startup pass admitted", {
+      trigger: replaced ? "runtime-host-replaced" : resumeDeferred ? "deferred-evidence-changed" : "startup-retry",
+      completed: Boolean(current.ready), generationChanged: replaced,
+    });
+    // Publish launch admission before the registry census and transcript I/O.
+    // Existing queued work stays fenced until startup evidence admits recovery.
+    if (client && (replaced || !hasStructuredDeliveryController(registry))) {
+      assertDarwinStructuredRuntime();
+      dependencies.signal?.throwIfAborted();
+      dependencies.assertActive?.();
+      await withViewerOperation("runtime.startup-bind", () =>
+        bindStructuredDeliveryQueue([], { registry, client, deferStartupWork: true }));
+    }
+    const hosts = await startupReadBudget.run({ signal: dependencies.signal, assertActive: dependencies.assertActive, deadline: performance.now() + STRUCTURED_STARTUP_PASS_DEADLINE_MS }, () => withViewerOperation(isolatedRowRetry ? "runtime.startup-row" : "runtime.startup", async () => {
+      const scope = replaced ? new Set(Object.keys((await preparedStartupSnapshot(registry)).entries)
+        .filter((key) => !current.ready!.some((item) => sessionKeyId(item.key) === key))) : resumeDeferred;
+      return withStartupRowScope(registry, isolatedRowRetry ? scope : null, () =>
+        adoptStructuredHostsPass({ ...dependencies, registry, client }, scope, admitHeldPendingWork, isolatedRowRetry, dependencies));
+    }));
+    current.generation = generation;
+    current.ready = hosts;
+    return hosts;
+  }).finally(() => { current.pending = undefined; });
+  return current.pending;
+}
+
+/** A retry outlives the pass that scheduled it. Its callable must be created
+ * outside that pass's lexical scope: otherwise it keeps the registry snapshots,
+ * membership projections and all other captured pass locals alive. A class
+ * constructor also preserves this boundary in the production minified bundle. */
+class StartupRowRetryJob {
+  private readonly key: string;
+  private readonly entry: Pick<AgentRegistryEntry, "key" | "cwd">;
+  constructor(
+    private readonly registry: AgentRegistry,
+    entry: AgentRegistryEntry,
+    private readonly lifetime: Pick<StructuredStartupDependencies, "signal" | "assertActive">,
+    private readonly retryDependencies: StructuredStartupDependencies,
+    private readonly schedule: NonNullable<StructuredStartupDependencies["schedule"]>,
+  ) {
+    this.key = sessionKeyId(entry.key);
+    this.entry = { key: { ...entry.key }, cwd: entry.cwd };
+  }
+
+  private assertActive(deadline: number): void {
+    this.lifetime.signal?.throwIfAborted();
+    this.lifetime.assertActive?.();
+    if (performance.now() >= deadline) throw new Error("structured startup pass deadline exceeded");
+  }
+
+  readonly run = async (): Promise<void> => {
+    const rowRetries = startupRowRetries(this.registry);
+    const deadline = performance.now() + STRUCTURED_STARTUP_PASS_DEADLINE_MS;
+    const retryActive = () => this.assertActive(deadline);
+    const releaseActive = () => this.assertActive(Number.POSITIVE_INFINITY);
+    try { releaseActive(); } catch { return; }
+    try {
+      const current = startupHostSnapshot(this.registry, this.entry.key).entries[this.key];
+      if (!current?.structuredHost || rowRetries.get(this.key)?.resolved) {
+        await startupRowNotice(this.entry, null, retryActive);
+        await rowRetries.clear(this.key, retryActive);
+        return;
+      }
+      await startStructuredHostPass(this.retryDependencies, new Set([this.key]), false, true);
+    } catch (error) {
+      try {
+        releaseActive();
+        const failed = await rowRetries.failed(this.key, startupRowReason(error), Date.now(), releaseActive);
+        if (failed.quarantined && !failed.resolved && failed.noticePending !== false) {
+          try {
+            await startupRowNotice(this.entry, failed, retryActive);
+            await rowRetries.notified(failed, releaseActive);
+          } catch { console.error("[structured hosts] quarantine card publication deferred", { key: this.key }); }
+        }
+      } catch { console.error("[structured hosts] row retry could not be recorded", { key: this.key }); }
+      try { releaseActive(); } catch { return; }
+      rowRetries.schedule(this.key, this.schedule, this.run);
+    }
+  };
+}
+
+async function adoptStructuredHostsPass(
+  dependencies: StructuredStartupDependencies,
+  resumeDeferred: ReadonlySet<string> | null = null,
+  admitHeldPendingWork = false,
+  rowRetry = false,
+  retryDependencies = dependencies,
+): Promise<AdoptedStructuredHost[]> {
+  const passDeadline = startupReadBudget.getStore()?.deadline ?? performance.now() + STRUCTURED_STARTUP_PASS_DEADLINE_MS;
+  /* Row retry timers outlive this pass and its deadline: they check only the
+     release's lifetime, and each run carries a deadline of its own. */
+  const activeUntil = (deadline: number) => () => {
+    dependencies.signal?.throwIfAborted();
+    dependencies.assertActive?.();
+    if (performance.now() >= deadline) throw new Error("structured startup pass deadline exceeded");
+  };
+  const assertActive = activeUntil(passDeadline);
+  let authorityUnavailable = false;
+  const admitState = <T>(admit: (available: boolean) => Promise<T>, phase = "startup evidence") => {
+    const checked = (available: boolean, refusal?: unknown) => {
+      assertActive();
+      if (!available && !authorityUnavailable) {
+        authorityUnavailable = true;
+        reportPipelineStartupRefusal(refusal);
+      }
+      return admit(available);
+    };
+    // A refused deadline belongs to the pass, rather than to every host row.
+    // Preserve all pipeline members until the deferred-evidence probe recovers.
+    return authorityUnavailable ? checked(false) : withPipelineStartupAdmission(
+      checked, phase, dependencies.observeLeaseHold, true, { signal: dependencies.signal });
+  };
+  assertActive();
+  assertDarwinStructuredRuntime();
+  const registry = dependencies.registry ?? agentRegistry();
+  const client = dependencies.client === undefined ? runtimeHostClient() : dependencies.client;
+  const rowRetries = startupRowRetries(registry);
+  const initialSnapshot = await preparedStartupSnapshot(registry);
+  const retryEntries = (await startupStructuredHostEntries(initialSnapshot, assertActive)).filter(entry => !resumeDeferred || resumeDeferred.has(sessionKeyId(entry.key)));
+  await rowRetries.load(retryEntries.map(entry => sessionKeyId(entry.key)));
+  assertActive();
+  const delayedRows = new Set(retryEntries.filter(entry => {
+    const key = sessionKeyId(entry.key);
+    return !codexBootAdoptionRetired(entry) && (rowRetries.get(key)?.resolved || !rowRetries.due(key));
+  }).map(entry => sessionKeyId(entry.key)));
+  const failures = new Map<string, StartupRowReason>();
+  const onFailure = (entry: AgentRegistryEntry, error: unknown) => failures.set(sessionKeyId(entry.key), startupRowReason(error));
+  const orchestratorSeats = dependencies.orchestratorSeats ?? activeOrchestratorSeats;
+  /* Capture hosted seat ownership before any awaited startup work can refresh
+     a terminal transcript or reconcile away the predecessor host wrapper. */
+  const allInterruptions = dependencies.interruptions
+    ?? interruptionObligationStore(interruptionObligationDirectory(registry.filename));
+  const interruptions = !rowRetry ? allInterruptions : new Proxy(allInterruptions, {
+    get(target, property) {
+      if (property === "list") return () => target.list().filter(item => startupHostInScope(registry, item.hostKey));
+      const value = Reflect.get(target, property);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+  const capturedOrchestratorRecoveries = await orchestratorRestartRecoveryTargets(
+    registry,
+    orchestratorSeats().filter(seat => !rowRetry || Boolean(seat.conversationId && initialSnapshot.conversations[seat.conversationId])),
+    initialSnapshot,
+    dependencies.liveness ?? {},
+    orchestratorSeats,
+  );
+  /* Revalidate every capture after the final awaited transcript read and
+     immediately before the durable writes. No later seat's I/O may leave an
+     earlier seat's stale claim recorded as owed. */
+  const recoveryBoundarySnapshot = capturedOrchestratorRecoveries.length || startupPasses.get(registry)?.recoveries?.length
+    ? await preparedStartupSnapshot(registry) : initialSnapshot;
+  const recoveryBoundarySeats = orchestratorSeats();
+  const orchestratorRecoveries = mergeOrchestratorRestartRecoveries(
+    startupPasses.get(registry)?.recoveries ?? [],
+    capturedOrchestratorRecoveries,
+  ).filter((target) => !startupHostInScope(registry, target.hostKey) || orchestratorRestartRecoveryCaptureIsCurrent(
+    registry, target, recoveryBoundarySeats, recoveryBoundarySnapshot,
+  ));
+  const orchestratorRecoveriesByHostKey = orchestratorRestartRecoveriesByHostKey(orchestratorRecoveries);
+  recordOrchestratorRestartObligations(interruptions, orchestratorRecoveries.filter(target => startupHostInScope(registry, target.hostKey)));
+  /* Every pass asks the rows in its scope before it adopts, demotes or nudges
+     any of them; a decision belongs to the pass that made it. A continuation
+     that already arrived covers nothing any more: settle it first, so a turn
+     the agent resumed and the restart cut again is seen. */
+  settleSubmittedInterruptionObligations(registry, interruptions,
+    interruptions.list().filter(interruptionObligationUnresolved));
+  const recognition = await restartCutTargets(
+    registry,
+    orchestratorSeats(),
+    interruptions.list(),
+    resumeDeferred,
+    dependencies.readHostTurnRecord ?? readHostTurnRecord,
+    recoveryBoundarySnapshot,
+  );
+  const passState = startupPasses.get(registry);
+  const cutHostKeys = passState ? passState.cutHostKeys ??= new Set<string>() : new Set<string>();
+  recordRestartCuts(interruptions, recognition.cuts, cutHostKeys);
+  /* A cut is a proposal until its row is taken: one the turn's own evidence
+     has since disproved is withdrawn before anything answers it. */
+  const unwithdrawn = withdrawRestartCutProposals(interruptions, recognition.disproved, cutHostKeys,
+    "the turn's own evidence shows it ended by itself");
+  /* Rows whose evidence is undecided, or moved after it was decided, or whose
+     disproved proposal is still on file: left exactly as they were, and asked
+     again by the deferral re-probe. */
+  const heldHostKeys = new Set([...recognition.undecided, ...unwithdrawn]);
+  for (const key of [...recognition.stamps.keys(), ...recognition.cuts.map((cut) => cut.hostKey)]) {
+    if (!heldHostKeys.has(key)) releaseRestartCutRow(key);
+  }
+  /* A queued message's on-demand recovery waits for these rows as well, until
+     the re-probe decides them or reaches its cap. */
+  for (const key of heldHostKeys) holdRestartCutRow(key, { admitPendingWork: admitHeldPendingWork });
+  const stamps = recognition.stamps;
+  const self = captureProcessIdentity(process.pid);
+  const withdrawMovedProposals = (key: string, stamp: RestartCutStamp): void => {
+    withdrawRestartCutProposals(
+      interruptions,
+      interruptions.list().filter((obligation) => restartCutProposal(obligation, { hostKey: key, claimEpoch: stamp.claimEpoch })),
+      cutHostKeys,
+      "its evidence moved before the row was taken",
+    );
+  };
+  const evidenceMoved = (entry: AgentRegistryEntry): boolean => {
+    const key = sessionKeyId(entry.key);
+    if (heldHostKeys.has(key)) return true;
+    const stamp = stamps.get(key);
+    if (!stamp) return false;
+    /* A row this process claimed and whose endpoint it replaced is its own
+       from here on: it opened the host or retired the row. A row that reads
+       dead or unhosted was retired by this pass's own cleanup or given up by
+       an owner that was alive to say so, and a release records what it cuts. */
+    const claimant = entry.claimOwner ? structuredClaimIdentity(entry.claimOwner) : null;
+    const ownRow = Boolean(claimant && sameRecordedProcessIdentity(self, claimant) && entry.structuredHost?.endpoint !== stamp.endpoint);
+    if (ownRow || entry.status === "dead" || entry.status === "unhosted") {
+      /* An owner that gave the row up wrote its ledger as it did, and what it
+         cut is its release's to record: a proposal read before that rests on
+         files that have since moved. This pass's own cleanup moves no file. */
+      if (!ownRow && currentRestartCutStampFiles(stamp) !== stamp.files) withdrawMovedProposals(key, stamp);
+      stamps.delete(key);
+      return false;
+    }
+    if (currentRestartCutStamp(stamp, entry) === stamp.value) return false;
+    console.error("[structured hosts] restart cut evidence moved after it was decided; holding the row", { key });
+    withdrawMovedProposals(key, stamp);
+    heldHostKeys.add(key);
+    holdRestartCutRow(key, { admitPendingWork: admitHeldPendingWork });
+    return true;
+  };
+  const controllerBoundEarly = client !== null;
+  if (client && !hasStructuredDeliveryController(registry)) {
+    await bindStructuredDeliveryQueue([], {
+      registry,
+      client,
+      deferStartupWork: true,
+    });
+  }
+  let membershipSelection: { snapshot: RegistryFile; value: ReturnType<typeof pipelineStartupMemberships> } | undefined;
+  const membershipDeadline = passDeadline;
+  const selectionCurrent = () => membershipSelection && (registryStartupSelectionUnchanged(membershipSelection.snapshot)
+    ?? registry.readOnlySnapshot() === membershipSelection.snapshot);
+  const readEvidence = async (entry?: AgentRegistryEntry) => {
+    if (dependencies.pipelineEvidence) return dependencies.pipelineEvidence(registry);
+    if (entry) return pipelineStartupEvidence(registry, true, entry);
+    if (!selectionCurrent()) throw new StartupMembershipChangedError();
+    return pipelineStartupEvidence(registry, true, undefined, membershipSelection!.value);
+  };
+  const readBulkEvidence = async (phase?: string) => {
+    for (;;) {
+      try {
+        // Registry I/O and census yields precede pipeline admission. Only the
+        // revision proof and current pipeline ownership belong to that lease.
+        if (!dependencies.pipelineEvidence && !selectionCurrent()) {
+          assertActive();
+          const value = await pipelineStartupMembershipsAsync(registry, { signal: dependencies.signal, deadline: membershipDeadline }, recoveryBoundarySnapshot);
+          assertActive();
+          membershipSelection = { snapshot: value.snapshot, value };
+        }
+        return await admitState(async available => available ? readEvidence()
+          : pipelineStartupEvidence(registry, false, undefined, membershipSelection?.value), phase);
+      } catch (error) {
+        /* A recovery or launch reserved while startup runs changes the
+           selection. Read it again under the pass deadline; failing the pass
+           repeated every phase before it. */
+        if (!(error instanceof StartupMembershipChangedError)) throw error;
+        await yieldToRuntime();
+        assertActive();
+      }
+    }
+  };
+  if (controllerBoundEarly && !rowRetry) {
+    const recoveryEvidence = await readBulkEvidence();
+    assertActive();
+    for (const id of recoveryEvidence.deferred) updateStructuredStartupDeferral(registry, id, true);
+    allowStructuredStartupRecovery(registry);
+  }
+  if (!resumeDeferred) markStructuredHostStartupProgress({
+    phase: "refreshing transcripts",
+    completedHosts: 0,
+    totalHosts: null,
+  });
+  const lastEventByHost = new Map<string, number | null>();
+  const unreadableTranscripts = await (dependencies.refreshTranscriptState && !resumeDeferred
+    ? dependencies.refreshTranscriptState(registry)
+    : refreshStructuredTranscriptState(registry, assertActive, lastEventByHost, resumeDeferred, recoveryBoundarySnapshot))
+    ?? new Set<string>();
+  await startupTurn();
+  // Read under the existing lease, then release before any host or transcript I/O.
+  // Each writer claim below re-resolves pipeline evidence in its own short hold.
+  assertActive();
+  let pipelineEvidence = await readBulkEvidence();
+  if (controllerBoundEarly && !rowRetry) {
+    assertActive();
+    for (const id of pipelineEvidence.deferred) updateStructuredStartupDeferral(registry, id, true);
+    allowStructuredStartupRecovery(registry);
+  }
+  {
+    assertActive();
+    const deferredHostKeys = new Set<string>();
+    if (pipelineEvidence.deferred.size) {
+      const deferralSnapshot = await preparedStartupSnapshot(registry);
+      for await (const conversation of startupConversationRows(deferralSnapshot)) {
+        if (!pipelineEvidence.deferred.has(resolveConversationAlias(deferralSnapshot, conversation.id))) continue;
+        for (const generation of conversation.generations) deferredHostKeys.add(sessionKeyId({ engine: conversation.engine, sessionId: generation.id }));
+      }
+    }
+    let orchestratorHostKeys = currentOrchestratorRestartRecoveryHostKeys(
+      registry,
+      orchestratorRecoveries,
+      orchestratorSeats(),
+    );
+    /* Every unresolved obligation keeps its row out of the generic Codex nudge
+       and out of dead-wrapper cleanup, including one this pass discharges: a
+       turn somebody else already resumed is owed nothing more by anyone. */
+    const unresolvedInterruptions = settleSubmittedInterruptionObligations(
+      registry,
+      interruptions,
+      interruptions.list().filter(interruptionObligationUnresolved),
+    );
+    const interruptionHostKeys = new Set(unresolvedInterruptions.map((obligation) => obligation.hostKey));
+    let interruptedHostKeys: ReadonlySet<string> = interruptionHostKeys;
+    const retainedRecoveryHostKeys = () => new Set([...orchestratorHostKeys, ...interruptedHostKeys]);
+    const retained = retainAdoptedHosts(startupPasses.get(registry)?.ready ?? [], startupPasses.get(registry)?.retained ?? []);
+    let nextAdoptedHosts = retained.length ? await revalidateRetainedStartupHosts(
+      registry, retained, undefined, retainedRecoveryHostKeys(),
+    ) : [];
+    rememberStructuredStartupRetry(registry, nextAdoptedHosts, orchestratorRecoveries);
+    /* Off the loop (rule c); refused, it is skipped this pass and the next
+       startup pass runs it. */
+    const superseded = rowRetry ? [] : registry.deadSupersededHeldDeliveryCandidates();
+    if (superseded.length > 0) {
+      await registry.deliveryWrite({ label: "delivery.superseded", operationId: null },
+        () => registry.drainDeadSupersededHeldDeliveryCandidates(superseded));
+    }
+    /* Pending work makes a terminal conversation adoption-eligible. Clear any
+       provably dead wrapper before that decision so its stale writer fence
+       cannot block the startup recovery path. */
+    await reconcileDeadStructuredRegistryHostsOffLoop(registry, (entry) => hasStructuredDeliveryHost(entry.key)
+      || orchestratorHostKeys.has(sessionKeyId(entry.key))
+      || interruptionHostKeys.has(sessionKeyId(entry.key))
+      || (resumeDeferred !== null && !resumeDeferred.has(sessionKeyId(entry.key)))
+      || deferredHostKeys.has(sessionKeyId(entry.key))
+      || delayedRows.has(sessionKeyId(entry.key))
+      || evidenceMoved(entry), assertActive, recoveryBoundarySnapshot);
+    const signals = await structuredStartupSignals(
+      registry,
+      client,
+      new Set(unresolvedInterruptions.map((obligation) => canonicalConversationId(registry, obligation.conversationId))),
+      resumeDeferred,
+      recoveryBoundarySnapshot,
+    );
+    pipelineEvidence = await readBulkEvidence("reading startup signals");
+    /* Only a continuation not yet admitted forces its row's adoption. One the
+       queue holds is pending work of its own, which makes the row eligible for
+       as long as it stays unsettled. */
+    interruptedHostKeys = new Set(dischargeInterruptionObligations(
+      registry,
+      interruptions,
+      unresolvedInterruptions,
+      orchestratorSeats(),
+      signals.admittedMessages,
+      pipelineEvidence.settled,
+    ).filter((obligation) => obligation.state === "owed").map((obligation) => obligation.hostKey));
+    // Select eligibility and candidates from one view. Per-host claims still
+    // re-read current state before adopting.
+    const adoptionSnapshot = await preparedStartupSnapshot(registry);
+    const eligible = await structuredStartupAdoptionFilter(
+      registry,
+      signals,
+      adoptionSnapshot,
+      orchestratorRecoveriesByHostKey,
+      orchestratorSeats,
+      unreadableTranscripts,
+      pipelineEvidence.settled,
+      pipelineEvidence.deferred,
+      lastEventByHost,
+      interruptedHostKeys,
+      resumeDeferred,
+    );
+    const retainedHostKeys = new Set(nextAdoptedHosts.map((item) => sessionKeyId(item.key)));
+    const skippedHostKeys = new Set<string>();
+    const shouldAdopt: StructuredHostAdoptionFilter = (entry) => {
+      // Let an adopter return the handles it already created. Throwing from
+      // its per-row progress callback would discard that partial result.
+      try { assertActive(); } catch { return false; }
+      return (!resumeDeferred || resumeDeferred.has(sessionKeyId(entry.key)))
+        && !hasStructuredDeliveryHost(entry.key)
+        && !delayedRows.has(sessionKeyId(entry.key))
+        && !retainedHostKeys.has(sessionKeyId(entry.key))
+        && !skippedHostKeys.has(sessionKeyId(entry.key))
+        /* The stamp is compared before the claim and again on the claimed
+           row, where nothing can write the evidence any more. Once the
+           re-probe has reached its cap, pending work takes a held row. */
+        && (!evidenceMoved(entry) || (admitHeldPendingWork && eligible.pendingWork(entry)))
+        && eligible(entry);
+    };
+    const adoptionCandidates = (await startupStructuredHostEntries(adoptionSnapshot, assertActive)).filter((entry) =>
+      entry.structuredHost && shouldAdopt(entry));
+    /* Nothing is launched that this pass cannot hand to a delivery controller.
+       `controllerBoundEarly` is exactly "this pass has a runtime client", and it
+       is also the condition on the claim assertion below — so without one, the
+       loops that follow would start CLI processes, no publication would claim
+       them, and the pass would still answer "adopted" because the only check that
+       would have caught it is behind the same condition (#1282). So this pass
+       defers its adoption: nothing is launched, the boot's own recovery evidence
+       and retained hosts are kept for the next attempt, and the startup retry
+       loop runs the pass again once a client exists. */
+    if (!controllerBoundEarly && adoptionCandidates.length > 0) {
+      retryAdoptedHosts = nextAdoptedHosts;
+      retryOrchestratorRecoveries = [...orchestratorRecoveries];
+      const keys = adoptionCandidates.map((entry) => sessionKeyId(entry.key));
+      if (!deferredAdoptionLogged) {
+        deferredAdoptionLogged = true;
+        console.error("[structured hosts] deferring adoption until a delivery controller can claim it", { keys });
+      }
+      throw Object.assign(new RuntimeHostUnavailableError(
+        `structured delivery controller is unavailable; deferred adoption of ${keys.length} host(s): ${keys.join(", ")}`,
+      ), { hostKey: keys[0] });
+    }
+    const claimHost = (entry: AgentRegistryEntry, owner: ProcessIdentity) =>
+      admitState(async (available) => {
+        assertActive();
+        const evidence = await (available ? readEvidence(entry) : pipelineStartupEvidence(registry, false, entry));
+        if (evidence.changed) {
+          skippedHostKeys.add(sessionKeyId(entry.key));
+          deferredHostKeys.add(sessionKeyId(entry.key));
+          return null;
+        }
+        const conversation = registry.conversationForPath(entry.artifactPath);
+        const id = conversation && registry.canonicalConversationId(conversation.id);
+        // Selection deliberately admits owed work on already-settled stages.
+        // Only a new settlement invalidates that selection. A new survivor or
+        // unreadable authority always defers it, including owed work.
+        if (id && (evidence.deferred.has(id)
+          || (evidence.settled.has(id) && !pipelineEvidence.settled.has(id)))) {
+          const key = sessionKeyId(entry.key);
+          skippedHostKeys.add(key);
+          if (evidence.deferred.has(id)) deferredHostKeys.add(key);
+          return null;
+        }
+        const current = startupHostSnapshot(registry, entry.key).entries[sessionKeyId(entry.key)];
+        if (!current || !shouldAdopt(current)) return null;
+        const socketOwner = current.structuredHost?.process && verifiedCodexSocketOwner({ endpoint: current.structuredHost.endpoint, process: current.structuredHost.process })
+          ? { endpoint: current.structuredHost.endpoint, process: current.structuredHost.process, signalDomain: current.structuredHost.signalDomain, signalBoundary: current.structuredHost.signalBoundary } : undefined;
+        return registry.deliveryWriteOrBusy({ label: "registry.claimStructuredHost" }, () => {
+          assertActive();
+          if (evidence.membershipIdentity !== undefined && evidence.membershipIdentity !== startupMembershipIdentity(pipelineStartupMemberships(registry, entry))) {
+            skippedHostKeys.add(sessionKeyId(entry.key));
+            deferredHostKeys.add(sessionKeyId(entry.key));
+            return null;
+          }
+          const latest = startupHostSnapshot(registry, entry.key).entries[sessionKeyId(entry.key)];
+          if (!latest || !shouldAdopt(latest)) return null;
+          return registry.claimStructuredHost(entry.key, owner, { allowUnhosted: true, reconnectCodex: socketOwner });
+        });
+      }, "claiming startup host");
+    const codexCandidateCount = adoptionCandidates.filter((entry) => entry.key.engine === "codex").length;
+    const claudeCandidateCount = adoptionCandidates.length - codexCandidateCount;
+    let totalHosts = adoptionCandidates.length;
+    let completedHosts = 0;
+    /* Each phase starts on a turn of its own. Phases that settle without real
+       I/O ran back to back as one chain of microtasks, which held the Viewer's
+       event loop for seconds over a retained registry (#2761). */
+    const reportProgress = async (phase: StructuredHostStartupPhase) => {
+      assertActive();
+      if (!resumeDeferred) markStructuredHostStartupProgress({ phase, completedHosts, totalHosts });
+      await startupTurn();
+      assertActive();
+    };
+    // A later row may throw after earlier hosts have launched and acquired
+    // writer claims. Keep each handle before the batch can reject, so the
+    // retry can publish it instead of waiting on its own engine forever.
+    const publicationTails = new Map<string, Promise<void>>();
+    const onAdopted = (item: AdoptedStructuredHost) => {
+      nextAdoptedHosts = retainAdoptedHosts(nextAdoptedHosts, [item]);
+      rememberStructuredStartupRetry(registry, nextAdoptedHosts, orchestratorRecoveries);
+      if (!controllerBoundEarly || rowRetry) return;
+      const key = sessionKeyId(item.key);
+      const captured = startupHostSnapshot(registry, item.key).entries[key];
+      if (!captured?.structuredHost || !captured.claimOwner) return;
+      const claimOwner = captured.claimOwner;
+      const claimEpoch = captured.claimEpoch;
+      const writerEpoch = captured.structuredHost.writerClaimEpoch;
+      const owns = async (): Promise<boolean> => {
+        try { assertActive(); } catch { return false; }
+        if (heldHostKeys.has(key) || deferredHostKeys.has(key) || skippedHostKeys.has(key)) return false;
+        const current = startupHostSnapshot(registry, item.key).entries[key];
+        if (!current?.structuredHost || current.status === "dead" || current.status === "unhosted"
+          || current.claimOwner !== claimOwner || current.claimEpoch !== claimEpoch
+          || current.structuredHost.writerClaimEpoch !== writerEpoch) return false;
+        const conversation = registry.conversationForPath(current.artifactPath);
+        return !!conversation && !conversation.supersededBy
+          && conversation.generations.at(-1)?.id === item.key.sessionId;
+      };
+      // Keep a host's publications ordered without making another host wait
+      // for its health or journal reads. A failed publish retains the adopted
+      // handle for the normal completion retry.
+      const publication = (publicationTails.get(key) ?? Promise.resolve()).then(async () => {
+        if (await owns()) await publishStructuredDeliveryHost(item, owns);
+      }).catch(error => {
+        console.warn("[structured hosts] early host publication deferred", {
+          key, error: error instanceof Error ? error.message : String(error),
+        });
+      });
+      publicationTails.set(key, publication);
+    };
+    await reportProgress("adopting Codex hosts");
+    const resolveCodexOwner = dependencies.resolveCodexOwner ?? ((entry: AgentRegistryEntry) =>
+      accountManager.resolveTranscriptOwner("codex", entry.artifactPath));
+    const resolveClaudeOwner = dependencies.resolveClaudeOwner ?? ((entry: AgentRegistryEntry) =>
+      accountManager.resolveTranscriptOwner("claude", entry.artifactPath));
+    const startupEnvironment = withoutUnsupportedApiCredentials(process.env);
+    /* An adopted host gets the memory and CPU cell a fresh launch of its
+       conversation gets. Work that cannot be contained throws here, and the
+       adopter leaves the row dead with the reason. Adoption never waits on CPU
+       pressure. */
+    const adoptionCell = (entry: AgentRegistryEntry) =>
+      structuredHostCell(registry, entry.key.engine, sessionKeyId(entry.key), registry.conversationForPath(entry.artifactPath)?.id);
+    const codex = resumeDeferred && codexCandidateCount === 0 ? [] : await (dependencies.adopt ?? adoptCodexRegistryHosts)(
+      registry,
+      async (entry) => {
+        const memoryCell = adoptionCell(entry);
+        const conversation = registry.conversationForPath(entry.artifactPath) ?? await withViewerOperation("memory.engine-start", () =>
+          waitForStateLock("memory.start-identity", () => registry.deliveryWriteOrBusy({ label: "registry.ensureConversation" }, () => {
+            assertActive();
+            return registry.ensureConversation(entry.key.engine, entry.artifactPath, entry.accountId);
+          })));
+        const memoryRole = conversation?.agentRole === "orchestrator" || conversation?.agentRole === "maintainer"
+          ? conversation.agentRole
+          : null;
+        const memberships = conversation ? startupHostSnapshot(registry, entry.key, true).memberships[conversation.id] : undefined;
+        const seatMembership = memberships?.find(row => row.kind === "orchestrator" && row.role === memoryRole) ?? null;
+        const seatProject = seatMembership?.containerId ?? null;
+        const memoryProject = seatProject ?? conversation?.projectOwnership?.project ?? entry.launchProfile?.project;
+        const launchProfile = roleMemoryProfileForIdentity(
+          entry.launchProfile,
+          memoryRole,
+          memoryProject,
+          Boolean(seatMembership && seatMembership.containerId === memoryProject),
+          storedOperatorRoot(conversation, memberships),
+        ) ?? undefined;
+        const owner = resolveCodexOwner(entry);
+        const stageEnvironment = { ...startupEnvironment, ...await stageGitEnvironment(registry, conversation.id, entry.structuredHostOperationId, entry.cwd) };
+        // The surviving process retains its original MCP capability and launch
+        // policy. Rotating its token would strand every tool call after adoption.
+        if (entry.structuredHost?.process && verifiedCodexSocketOwner({ endpoint: entry.structuredHost.endpoint, process: entry.structuredHost.process })) {
+          return { cwd: entry.cwd, codexHome: owner?.home, memoryCell, env: stageEnvironment };
+        }
+        const capability = (await registry.deliveryWriteOrBusy({ label: "registry.rotateSpawnCapabilityForPath" }, registry.rotateSpawnCapabilityForPath.bind(registry, entry.artifactPath)));
+        const access = await materializeOwnedStructuredHostAccess(
+          structuredHostAccessPolicy(launchProfile),
+          stageEnvironment,
+          capability,
+          () => tempOwnerForConversation(registry, conversation.id, sessionKeyId(entry.key)),
+        );
+        const nativeMemoryEnabled = await codexNativeMemoryEnabled(owner?.home, launchProfile?.allowSubagents ?? false, launchProfile?.cleanMemory === true);
+        return {
+          cwd: entry.cwd,
+          codexHome: owner?.home,
+          fileAuthCredentials: owner?.kind === "managed",
+          model: launchProfile?.model ?? undefined,
+          serviceTier: launchProfile ? launchServiceTier(launchProfile) : undefined,
+          effort: launchProfile?.effort ?? undefined,
+          approvalPolicy: launchProfile?.permissionMode ?? undefined,
+          allowSubagents: launchProfile?.allowSubagents ?? false,
+          operatorDecisionForms: operatorDecisionFormsRequired(conversation?.agentRole, entry.artifactPath),
+          cleanMemory: launchProfile?.cleanMemory === true,
+          nativeMemoryEnabled,
+          developerInstructions: await learnedRulesForLaunchProfile(launchProfile, { engine: "codex", ...memoryStartIdentity(registry, conversation.id), cwd: entry.cwd, home: owner?.home, env: access.env, nativeMemoryEnabled }),
+          mcpServers: launchProfile?.mcpServers ?? ["viewer"],
+          validateTelegramGrant: startupTelegramGrantCheck(registry, entry),
+          /* Re-adoption replays the durable grant (issue #687) — a session never
+             gains or loses Computer Use by being picked up again at startup. */
+          plugins: launchProfile?.plugins ?? [],
+          ...access.codex,
+          ...access.host,
+          env: access.env,
+          ...(memoryCell ? { memoryCell } : {}),
+        };
+      },
+      startupEnvironment,
+      shouldAdopt,
+      () => {
+        completedHosts += 1;
+        totalHosts = Math.max(totalHosts, completedHosts);
+        if (!resumeDeferred) markStructuredHostStartupProgress({ phase: "adopting Codex hosts", completedHosts, totalHosts });
+      },
+      { onAdopted, onFailure, claimHost, assertActive, preparedSnapshot: adoptionSnapshot, ...(dependencies.adoptCodexHost ? { adoptHost: dependencies.adoptCodexHost } : {}) },
+    );
+    completedHosts = Math.max(completedHosts, codexCandidateCount);
+    nextAdoptedHosts = retainAdoptedHosts(nextAdoptedHosts, codex);
+    rememberStructuredStartupRetry(registry, nextAdoptedHosts, orchestratorRecoveries);
+    await reportProgress("adopting Claude hosts");
+    const claude = resumeDeferred && claudeCandidateCount === 0 ? [] : await (dependencies.adoptClaude ?? adoptClaudeRegistryHosts)(
+      registry,
+      async (entry) => {
+        const memoryCell = adoptionCell(entry);
+        const conversation = registry.conversationForPath(entry.artifactPath) ?? await withViewerOperation("memory.engine-start", () =>
+          waitForStateLock("memory.start-identity", () => registry.deliveryWriteOrBusy({ label: "registry.ensureConversation" }, () => {
+            assertActive();
+            return registry.ensureConversation(entry.key.engine, entry.artifactPath, entry.accountId);
+          })));
+        const memoryRole = conversation?.agentRole === "orchestrator" || conversation?.agentRole === "maintainer"
+          ? conversation.agentRole
+          : null;
+        const memberships = conversation ? startupHostSnapshot(registry, entry.key, true).memberships[conversation.id] : undefined;
+        const seatMembership = memberships?.find(row => row.kind === "orchestrator" && row.role === memoryRole) ?? null;
+        const seatProject = seatMembership?.containerId ?? null;
+        const memoryProject = seatProject ?? conversation?.projectOwnership?.project ?? entry.launchProfile?.project;
+        const launchProfile = roleMemoryProfileForIdentity(
+          entry.launchProfile,
+          memoryRole,
+          memoryProject,
+          Boolean(seatMembership && seatMembership.containerId === memoryProject),
+          storedOperatorRoot(conversation, memberships),
+        ) ?? undefined;
+        const claudeOwner = resolveClaudeOwner(entry);
+        const guard = await stageGitEnvironment(registry, conversation.id, entry.structuredHostOperationId, entry.cwd);
+        const options = {
+          ...await claudeStartupHostOptions(
+            { ...entry, launchProfile },
+            claudeOwner ? { ...claudeOwner, env: { ...claudeOwner.env, ...guard } } : null,
+            (await registry.deliveryWriteOrBusy({ label: "registry.rotateSpawnCapabilityForPath" }, registry.rotateSpawnCapabilityForPath.bind(registry, entry.artifactPath))),
+            { ...startupEnvironment, ...guard },
+            registry.conversationForPath(entry.artifactPath)?.agentRole,
+            memoryStartIdentity(registry, conversation.id),
+            () => tempOwnerForConversation(registry, conversation.id, sessionKeyId(entry.key)),
+          ),
+          validateTelegramGrant: startupTelegramGrantCheck(registry, entry),
+        };
+        /* A transcript no live account answers for — a retired account's rows,
+           say — gets no config dir, so no `--mcp-config` is written and the
+           grant it carries is dropped. Inventing a home would be worse than
+           dropping it, but the session only finds out a turn later, when its
+           tools are already gone. Say it here instead (#1732). */
+        if (!options.claudeConfigDir && options.mcpServers.length > 0) {
+          console.error("[structured hosts] resuming a Claude row without the MCP grant it carries", {
+            host: sessionKeyId(entry.key),
+            mcpServers: options.mcpServers,
+            reason: "no Claude account owns this transcript",
+          });
+        }
+        return { ...options, ...(memoryCell ? { memoryCell } : {}) };
+      },
+      startupEnvironment,
+      shouldAdopt,
+      () => {
+        completedHosts += 1;
+        totalHosts = Math.max(totalHosts, completedHosts);
+        if (!resumeDeferred) markStructuredHostStartupProgress({ phase: "adopting Claude hosts", completedHosts, totalHosts });
+      },
+      { onAdopted, onFailure, claimHost, assertActive, preparedSnapshot: adoptionSnapshot },
+    );
+    completedHosts = Math.max(completedHosts, codexCandidateCount + claudeCandidateCount);
+    nextAdoptedHosts = retainAdoptedHosts(nextAdoptedHosts, claude);
+    rememberStructuredStartupRetry(registry, nextAdoptedHosts, orchestratorRecoveries);
+    const contestedHostKeys = await unresolvedEligibleHosts(
+      registry,
+      shouldAdopt,
+      nextAdoptedHosts,
+      /* Boot adopts Codex and Claude hosts. A Copilot host is never adopted at
+         boot (slice 1): its next message resumes it on demand, so it can never
+         hold startup waiting for a hand-over. */
+      (key) => key.engine === "codex" ? dependencies.adopt === undefined
+        : key.engine === "claude" ? dependencies.adoptClaude === undefined
+          : false,
+      dependencies.hostClaimed,
+      adoptionSnapshot,
+    );
+    await reportProgress("reconciling structured hosts");
+    orchestratorHostKeys = currentOrchestratorRestartRecoveryHostKeys(
+      registry,
+      orchestratorRecoveries,
+      orchestratorSeats(),
+    );
+    nextAdoptedHosts = await revalidateRetainedStartupHosts(
+      registry,
+      nextAdoptedHosts,
+      undefined,
+      retainedRecoveryHostKeys(),
+    );
+    rememberStructuredStartupRetry(registry, nextAdoptedHosts, orchestratorRecoveries);
+    const candidateHostKeys = new Set(nextAdoptedHosts.map((item) => sessionKeyId(item.key)));
+    const shouldRetainCandidateOrAdopt: StructuredHostAdoptionFilter = (entry) =>
+      hasStructuredDeliveryHost(entry.key) || candidateHostKeys.has(sessionKeyId(entry.key))
+      || codexBootAdoptionRetired(entry)
+      /* A row this boot could not read a transcript for is left exactly as it
+         was. The demotion below retires a skipped row — it releases the endpoint,
+         clears the active turn and can signal an unclaimable Claude orphan — and
+         an unreadable tail is no more grounds for that than it is for a launch
+         (#1281). Whatever can read the artifact next decides. */
+      || (resumeDeferred !== null && !resumeDeferred.has(sessionKeyId(entry.key)))
+      || deferredHostKeys.has(sessionKeyId(entry.key))
+      || delayedRows.has(sessionKeyId(entry.key))
+      || skippedHostKeys.has(sessionKeyId(entry.key))
+      || unreadableTranscripts.has(sessionKeyId(entry.key))
+      || evidenceMoved(entry)
+      || shouldAdopt(entry);
+    const neverNudged = await rowsTheNudgeNeverAnswers(registry, heldHostKeys, cutHostKeys, recognition.settled, adoptionSnapshot);
+    const candidateCodexHosts = nextAdoptedHosts.filter(
+      (item): item is AdoptedCodexHost => item.key.engine === "codex"
+        && startupHostInScope(registry, sessionKeyId(item.key))
+        && !orchestratorHostKeys.has(sessionKeyId(item.key))
+        && !interruptionHostKeys.has(sessionKeyId(item.key))
+        && !neverNudged.has(sessionKeyId(item.key)),
+    );
+    const existingCodexContinuations = client
+      ? await interruptedCodexContinuations(registry, client, candidateCodexHosts)
+      : new Map<string, RuntimeOperationResult>();
+    const demoteAdmitted = async <T>(available: boolean, entry: AgentRegistryEntry, mutation: () => T): Promise<T | undefined> => {
+      assertActive();
+      const evidence = await (available ? readEvidence(entry) : pipelineStartupEvidence(registry, false, entry));
+      if (evidence.changed) {
+        skippedHostKeys.add(sessionKeyId(entry.key));
+        deferredHostKeys.add(sessionKeyId(entry.key));
+        return;
+      }
+      const conversation = registry.conversationForPath(entry.artifactPath);
+      if (conversation && evidence.deferred.has(registry.canonicalConversationId(conversation.id))) {
+        deferredHostKeys.add(sessionKeyId(entry.key));
+        skippedHostKeys.add(sessionKeyId(entry.key));
+        return;
+      }
+      /* Before the claim and before the write that retires the row. */
+      const current = startupHostSnapshot(registry, entry.key).entries[sessionKeyId(entry.key)];
+      if (current && evidenceMoved(current)) {
+        skippedHostKeys.add(sessionKeyId(entry.key));
+        return;
+      }
+      return registry.deliveryWriteOrBusy({ label: "registry.startup-demote" }, () => {
+        assertActive();
+        if (evidence.membershipIdentity !== undefined && evidence.membershipIdentity !== startupMembershipIdentity(pipelineStartupMemberships(registry, entry))) {
+          deferredHostKeys.add(sessionKeyId(entry.key));
+          return;
+        }
+        assertActive();
+        const latest = startupHostSnapshot(registry, entry.key).entries[sessionKeyId(entry.key)];
+        if (!latest || evidenceMoved(latest)) return undefined;
+        return mutation();
+      });
+    };
+    await demoteSkippedStructuredRegistryHosts(registry, shouldRetainCandidateOrAdopt, (entry, mutation) =>
+      admitState(available => demoteAdmitted(available, entry, mutation), "reconciling structured hosts"),
+    undefined, assertActive, rows => admitState(async (available) => {
+      /* One lease answers consecutive rows until its hold nears the lease
+         budget; each row still reads its own evidence and writes alone. */
+      const began = performance.now();
+      const answered: Array<boolean | undefined> = [];
+      for (const row of rows) {
+        if (answered.length > 0 && performance.now() - began >= STARTUP_DEMOTION_HOLD_MS) break;
+        answered.push(await demoteAdmitted(available, row.entry, row.mutation));
+      }
+      return answered;
+    }, "reconciling structured hosts"), adoptionSnapshot);
+    const publicationSnapshot = await preparedStartupSnapshot(registry);
+    orchestratorHostKeys = currentOrchestratorRestartRecoveryHostKeys(
+      registry,
+      orchestratorRecoveries,
+      orchestratorSeats(),
+      publicationSnapshot,
+    );
+    nextAdoptedHosts = await revalidateRetainedStartupHosts(
+      registry,
+      nextAdoptedHosts,
+      publicationSnapshot,
+      retainedRecoveryHostKeys(),
+    );
+    rememberStructuredStartupRetry(registry, nextAdoptedHosts, orchestratorRecoveries);
+    const finalShouldAdopt = await structuredStartupAdoptionFilter(
+      registry,
+      signals,
+      publicationSnapshot,
+      orchestratorRecoveriesByHostKey,
+      orchestratorSeats,
+      unreadableTranscripts,
+      pipelineEvidence.settled,
+      pipelineEvidence.deferred,
+      lastEventByHost,
+      interruptedHostKeys,
+      resumeDeferred,
+    );
+    assertActive();
+    const finalHostKeys = new Set(nextAdoptedHosts.map((item) => sessionKeyId(item.key)));
+    const shouldPublish: StructuredHostAdoptionFilter = (entry) =>
+      finalHostKeys.has(sessionKeyId(entry.key))
+      || (!skippedHostKeys.has(sessionKeyId(entry.key)) && finalShouldAdopt(entry));
+    const interruptedCodex = await interruptedCodexConversations(
+      registry,
+      shouldPublish,
+      signals.hostedRunningConversationIds,
+      unreadableTranscripts,
+      publicationSnapshot,
+    );
+    const finalCodexHosts = nextAdoptedHosts.filter(
+      (item): item is AdoptedCodexHost => item.key.engine === "codex"
+        && startupHostInScope(registry, sessionKeyId(item.key))
+        && !orchestratorHostKeys.has(sessionKeyId(item.key))
+        && !interruptionHostKeys.has(sessionKeyId(item.key))
+        && !neverNudged.has(sessionKeyId(item.key))
+        && !heldHostKeys.has(sessionKeyId(item.key)),
+    );
+    await reportProgress("finalizing structured delivery");
+    await Promise.all(publicationTails.values());
+    assertActive();
+    /* `controllerBoundEarly` is exactly "this pass has a runtime client", so the
+       only way past it is a viewer that cannot host at all. Rebinding there would
+       retire a publication this pass has no client to replace — and every spawn
+       in the process would fail until some later pass rebound it (#1191). */
+    if (controllerBoundEarly) {
+      const contestedSnapshot = contestedHostKeys.length || delayedRows.size
+        ? await preparedStartupSnapshot(registry) : undefined;
+      const contestedConversations = new Set([...contestedHostKeys, ...delayedRows].flatMap(key => {
+        const entry = contestedSnapshot!.entries[key];
+        const conversation = entry && registry.conversationForPath(entry.artifactPath);
+        return conversation ? [registry.canonicalConversationId(conversation.id)] : [];
+      }));
+      if (rowRetry) {
+        for (const entry of retryEntries) {
+          const conversation = registry.conversationForPath(entry.artifactPath);
+          if (!conversation) continue;
+          const id = registry.canonicalConversationId(conversation.id);
+          updateStructuredStartupDeferral(registry, id, contestedConversations.has(id));
+        }
+        for (const item of nextAdoptedHosts) {
+          if (!startupHostInScope(registry, sessionKeyId(item.key))) continue;
+          assertActive();
+          await publishStructuredDeliveryHost(item);
+        }
+      } else {
+        await completeStructuredDeliveryQueueStartup(nextAdoptedHosts, reportProgress, assertActive, contestedConversations,
+          { registry, snapshot: publicationSnapshot });
+      }
+      assertAdoptedHostsAreClaimed(nextAdoptedHosts, dependencies.hostClaimed);
+    }
+    const waitingContinuationHostKeys = new Set<string>();
+    if (client) {
+      await reportProgress("recovering orchestrator deliveries");
+      /* Re-read: identity, a seat rotation or a message admitted while this
+         pass adopted can each discharge an obligation it adopted for. The
+         runtime's receipts are read again too — adoption can take tens of
+         seconds, and a send it admitted in that time is not in `signals`. A
+         pass with nothing owed skips that snapshot. */
+      const unresolvedAfterAdoption = interruptions.list().filter((obligation) =>
+        interruptionObligationUnresolved(obligation)
+          && interruptedHostKeys.has(obligation.hostKey)
+          && !deferredHostKeys.has(obligation.hostKey)
+          /* A held row's proposal waits for its evidence, even where pending
+             work took the row after the re-probe's cap. */
+          && !heldHostKeys.has(obligation.hostKey));
+      const latestRuntime = unresolvedAfterAdoption.length === 0 ? null
+        : await readStartupRuntime(registry, client, [...new Set(unresolvedAfterAdoption.map(item => item.conversationId))]);
+      const latestMessages = latestRuntime ? await admittedRuntimeMessages(registry, latestRuntime) : new Map();
+      const owedInterruptions = unresolvedAfterAdoption.length === 0 ? [] : dischargeInterruptionObligations(
+        registry,
+        interruptions,
+        unresolvedAfterAdoption,
+        orchestratorSeats(),
+        latestMessages,
+        pipelineEvidence.settled,
+      );
+      const continuationSnapshot = owedInterruptions.some(obligation => obligation.state === "owed")
+        ? await preparedStartupSnapshot(registry) : undefined;
+      const readyInterruptions = owedInterruptions.filter(obligation => {
+        if (obligation.state !== "owed" || !newerInterruptionMessages(registry, obligation, continuationSnapshot!, latestMessages).some(message => message.pending)) return true;
+        waitingContinuationHostKeys.add(obligation.hostKey);
+        return false;
+      });
+      const continuationFailures = await deliverInterruptionContinuations(
+        registry, client, interruptions, readyInterruptions, finalHostKeys,
+      );
+      await reportProgress("recovering interrupted deliveries");
+      const codexContinuationFailures = await enqueueInterruptedCodexContinuations(
+        registry,
+        client,
+        finalCodexHosts,
+        interruptedCodex,
+        existingCodexContinuations,
+        signals.pendingCodexContinuationConversationIds,
+      );
+      await reportProgress("kicking recovered deliveries");
+      await kickStructuredDeliveryQueue();
+      /* The pass retries until every owed continuation is admitted; each retry
+         replays the same key, so a slow admission never becomes a second one. */
+      if (continuationFailures.length > 0) {
+        throw new RuntimeHostUnavailableError(
+          `interrupted turn continuation admission failed: ${continuationFailures.join("; ")}`,
+        );
+      }
+      if (codexContinuationFailures.length > 0) {
+        throw new RuntimeHostUnavailableError(
+          `interrupted Codex continuation admission failed: ${codexContinuationFailures.join("; ")}`,
+        );
+      }
+    }
+    /* A pending launch receipt reserved for a fenced pipeline conversation is
+       provisioning for that pipeline: replaying it would seat a writer beside
+       the survivor, and settling it would move the attempt's evidence. Recovery
+       is the one place that does either, so while such a receipt exists the
+       whole of it waits for the re-probe; without one it runs now, so an
+       unrelated lane's queued or superseded launch is reconciled by this boot
+       whatever another pipeline's survivor is doing. */
+    const pendingReceipts = typeof registry.openSpawnReceipts === "function" ? registry.openSpawnReceipts()
+      : registryOpenSpawnReceipts(await preparedStartupSnapshot(registry));
+    pipelineEvidence = await readBulkEvidence("recovering pending spawns");
+    const fencedReceipts = fencedPendingSpawnReceipts(registry, pipelineEvidence.deferred,
+      pendingReceipts);
+    if (client && fencedReceipts.length === 0 && !rowRetry) {
+      await reportProgress("recovering pending spawns");
+      await withViewerOperation("runtime.spawn-recovery", () => recoverPendingStructuredSpawns(registry, client, {
+        assertActive, signal: dependencies.signal,
+        reportProgress: async recovery => {
+          if (!resumeDeferred) markStructuredHostStartupProgress({ phase: "recovering pending spawns", completedHosts, totalHosts, recovery });
+          await startupTurn();
+          assertActive();
+        },
+      }));
+    }
+    assertActive();
+    adoptedHosts = nextAdoptedHosts;
+    const retryEntryKeys = new Map(retryEntries.map(entry => [sessionKeyId(entry.key), entry.key] as const));
+    for (const key of new Set([...heldHostKeys, ...failures.keys()])) {
+      const entry = publicationSnapshot.entries[key] ?? initialSnapshot.entries[key];
+      if (entry) retryEntryKeys.set(key, entry.key);
+    }
+    const heldEntries: RegistryFile["entries"] = {};
+    await forEachStartupBatch(retryEntryKeys, async ([key, identity]) => {
+      const entry = startupHostSnapshot(registry, identity).entries[key];
+      if (entry) heldEntries[key] = entry;
+    }, assertActive);
+    const held = new Map([...heldHostKeys].flatMap((key) => {
+      const stamp = stamps.get(key);
+      const entry = heldEntries[key];
+      return stamp && entry && !finalHostKeys.has(key)
+        ? [[key, { ...stamp, value: currentRestartCutStamp(stamp, entry) }] as const]
+        : [];
+    }));
+    const retryHostKeys = new Set(waitingContinuationHostKeys);
+    const failedRows = [...failures.keys()].filter(key => {
+      const entry = heldEntries[key];
+      return entry?.key.engine === "codex" && !codexBootAdoptionRetired(entry);
+    });
+    const blockedRows = new Set([...contestedHostKeys, ...failedRows, ...(rowRetry ? [...deferredHostKeys, ...held.keys(), ...waitingContinuationHostKeys] : [])]);
+    const schedule = scheduleOutsidePass(dependencies);
+    for (const entry of retryEntries) {
+      const key = sessionKeyId(entry.key);
+      const retired = codexBootAdoptionRetired(heldEntries[key] ?? entry);
+      if (blockedRows.has(key) && !retired) {
+        await rowRetries.failed(key, failures.get(key) ?? "incumbent-owned", Date.now(), assertActive);
+      } else if ((!delayedRows.has(key) && rowRetries.get(key))
+        || retired) {
+        try {
+          await startupRowNotice(entry, null, assertActive);
+          await rowRetries.clear(key, assertActive);
+        } catch {
+          await rowRetries.failed(key, rowRetries.get(key)?.reason ?? "missing-rollout", Date.now(), assertActive, true);
+          console.error("[structured hosts] quarantine card resolution deferred", { key });
+        }
+      }
+      const row = rowRetries.get(key);
+      if (!row) continue;
+      if (row.quarantined && !row.resolved && row.noticePending !== false) {
+        try {
+          await startupRowNotice(entry, row, assertActive);
+          await rowRetries.notified(row, assertActive);
+        } catch { console.error("[structured hosts] quarantine card publication deferred", { key }); }
+      }
+      const retry = new StartupRowRetryJob(registry, entry,
+        { signal: dependencies.signal, assertActive: dependencies.assertActive }, retryDependencies, schedule);
+      rowRetries.schedule(key, schedule, retry.run);
+    }
+    if (rowRetry) {
+      if (deferredHostKeys.size > 0 || fencedReceipts.length > 0 || held.size > 0 || retryHostKeys.size > 0) {
+        rememberDeferredStructuredStartup(
+          dependencies, registry, [...deferredHostKeys], pipelineEvidence.deferred, fencedReceipts.length, held, admitHeldPendingWork, retryHostKeys, true,
+        );
+      }
+      return adoptedHosts;
+    }
+    if (deferredHostKeys.size > 0 || fencedReceipts.length > 0 || held.size > 0 || retryHostKeys.size > 0) {
+      /* The rows are retained exactly as a retry would retain them: the next
+         pass continues through the hosts this one published. The pass itself
+         completes — throwing here made the boot's retry loop rerun the whole
+         adoption every second for as long as one stray process lived, kept the
+         startup axis failed and never reached pending-spawn recovery. */
+      retryAdoptedHosts = nextAdoptedHosts;
+      retryOrchestratorRecoveries = [...orchestratorRecoveries];
+      rememberDeferredStructuredStartup(
+        dependencies, registry, [...deferredHostKeys], pipelineEvidence.deferred, fencedReceipts.length, held, admitHeldPendingWork, retryHostKeys,
+      );
+      return adoptedHosts;
+    }
+    setRestartCutHeldRows([]);
+    retryAdoptedHosts = [];
+    retryOrchestratorRecoveries = [];
+    if (deferredStartup) {
+      console.error("[structured hosts] deferred rows admitted", { hosts: deferredStartup.hostKeys });
+      deferredStartup = null;
+    }
+    return adoptedHosts;
+  }
+}
+
+/** Launch receipts still on their way to a host whose reserved conversation
+    the pipeline evidence fences. Settled, failed and conflicted receipts are
+    history; everything else is provisioning the fence covers. */
+function fencedPendingSpawnReceipts(registry: AgentRegistry, deferred: ReadonlySet<string>, prepared?: readonly SpawnReceipt[]): SpawnReceipt[] {
+  if (deferred.size === 0) return [];
+  return (prepared ?? registryOpenSpawnReceipts(startupSnapshot(registry))).filter((receipt) =>
+    receipt.state !== "completed"
+    && receipt.state !== "failed"
+    && receipt.state !== "conflicted"
+    && deferred.has(registry.canonicalConversationId(receipt.conversationId)));
+}
+
+function rememberDeferredStructuredStartup(
+  dependencies: StructuredStartupDependencies,
+  registry: AgentRegistry,
+  pipelineHostKeys: readonly string[],
+  conversationIds: ReadonlySet<string>,
+  fencedReceipts: number,
+  held: Map<string, RestartCutStamp>,
+  capAdmitted: boolean,
+  retryHostKeys: ReadonlySet<string>,
+  preserveExisting = false,
+): void {
+  const previous = deferredStartup;
+  const mergePrevious = preserveExisting && previous !== null;
+  const mergedHeld = mergePrevious ? new Map([...previous.held, ...held]) : held;
+  const mergedConversationIds = mergePrevious
+    ? new Set([...previous.conversationIds, ...conversationIds]) : new Set(conversationIds);
+  const mergedRetryHostKeys = mergePrevious
+    ? new Set([...previous.retryHostKeys, ...retryHostKeys]) : new Set(retryHostKeys);
+  const mergedPipelineHostKeys = mergePrevious
+    ? [...new Set([...previous.pipelineHostKeys, ...pipelineHostKeys])]
+    : [...pipelineHostKeys];
+  const mergedFencedReceipts = mergePrevious ? Math.max(previous.fencedReceipts, fencedReceipts) : fencedReceipts;
+  const hostKeys = [...new Set([...mergedPipelineHostKeys, ...mergedHeld.keys(), ...mergedRetryHostKeys])];
+  const pipelineMessage = mergedPipelineHostKeys.length > 0 || mergedFencedReceipts > 0
+    ? `pipeline startup evidence is unresolved; deferred ${mergedPipelineHostKeys.length} host(s)`
+      + (mergedFencedReceipts > 0 ? ` and ${mergedFencedReceipts} pending launch receipt(s)` : "")
+    : null;
+  const heldMessage = mergedHeld.size > 0
+    ? `restart cut evidence is unresolved; holding ${mergedHeld.size} host(s): ${[...mergedHeld.keys()].join(", ")}`
+    : null;
+  const retryMessage = mergedRetryHostKeys.size > 0 ? `waiting for ${mergedRetryHostKeys.size} host attachment(s) or interrupted delivery outcome(s)` : null;
+  const message = [pipelineMessage, heldMessage, retryMessage].filter((part) => part !== null).join("; ");
+  /* Unchanged evidence keeps growing the backoff; evidence that moved (a row
+     admitted, another fenced, a held stamp that changed) starts the cadence
+     over for what is left. */
+  const sameEvidence = previous !== null
+    && previous.conversationIds.size === conversationIds.size
+    && [...conversationIds].every((id) => previous.conversationIds.has(id))
+    && previous.retryHostKeys.size === retryHostKeys.size
+    && [...retryHostKeys].every(key => previous.retryHostKeys.has(key))
+    && previous.fencedReceipts === fencedReceipts
+    && previous.held.size === held.size
+    && [...held].every(([key, stamp]) => previous.held.get(key)?.value === stamp.value);
+  const delayMs = sameEvidence
+    ? Math.min(previous.delayMs * 2, DEFERRED_STARTUP_REPROBE_MAX_MS)
+    : DEFERRED_STARTUP_REPROBE_INITIAL_MS;
+  const state: DeferredStructuredStartup = mergePrevious ? previous : {
+    hostKeys, pipelineHostKeys: mergedPipelineHostKeys, conversationIds: mergedConversationIds, fencedReceipts: mergedFencedReceipts,
+    held: mergedHeld, retryHostKeys: mergedRetryHostKeys,
+    capAdmitted: capAdmitted || (sameEvidence && previous?.capAdmitted === true), message, delayMs,
+  };
+  if (mergePrevious) {
+    state.hostKeys = hostKeys;
+    state.pipelineHostKeys = mergedPipelineHostKeys;
+    state.conversationIds = mergedConversationIds;
+    state.fencedReceipts = mergedFencedReceipts;
+    state.held = mergedHeld;
+    state.retryHostKeys = mergedRetryHostKeys;
+    state.capAdmitted = capAdmitted || previous.capAdmitted;
+    state.message = message;
+  }
+  deferredStartup = state;
+  /* Past the cap, pending work takes a row that still cannot be decided, on
+     demand as well as in a pass. Automatic stage recovery still waits for
+     the evidence to be resolved. */
+  if (!mergePrevious) setRestartCutHeldRows(mergedHeld.keys(), { admitPendingWork: state.capAdmitted });
+  if (!sameEvidence) console.error(`[structured hosts] ${message}; re-probing the evidence`, { hosts: hostKeys, nextProbeMs: state.delayMs });
+  if (!mergePrevious || !state.probeScheduled) scheduleDeferredStartupReprobe(dependencies, registry, state);
+}
+
+/** Timers armed inside a pass outlive it. A real timer inherits the pass's
+    read budget through async context, so each callback starts outside it and
+    the work it starts carries its own deadline. */
+function scheduleOutsidePass(dependencies: StructuredStartupDependencies): NonNullable<StructuredStartupDependencies["schedule"]> {
+  const schedule = dependencies.schedule ?? ((callback, delayMs) => setTimeout(callback, delayMs));
+  return (callback, delayMs) => schedule(() => startupReadBudget.exit(callback), delayMs);
+}
+
+function scheduleDeferredStartupReprobe(
+  dependencies: StructuredStartupDependencies,
+  registry: AgentRegistry,
+  state: DeferredStructuredStartup,
+): void {
+  if (state.probeScheduled) return;
+  state.probeScheduled = true;
+  const schedule = scheduleOutsidePass(dependencies);
+  schedule(() => {
+    /* A later pass replaced this deferral; its own timer carries it. */
+    if (deferredStartup !== state) return;
+    state.probeScheduled = false;
+    try { dependencies.assertActive?.(); } catch { return; }
+    void reprobeDeferredStructuredStartup(dependencies, registry, state);
+  }, state.delayMs).unref?.();
+}
+
+/** What the rows held for their restart cut evidence look like now: whether
+    any of them can be decided, and whether any stamp moved since the last
+    probe. Local reads only. */
+async function probeHeldRestartCutRows(
+  dependencies: StructuredStartupDependencies,
+  registry: AgentRegistry,
+  state: DeferredStructuredStartup,
+): Promise<{ decidable: boolean; moved: boolean; queuedDelivery: boolean }> {
+  // This probe decides whether to schedule a new pass. Read only its held
+  // rows; every effect in that pass still revalidates current ownership.
+  const snapshot = normalizeRegistry({ version: 2, entries: {}, receipts: {} });
+  await forEachStartupBatch([...state.held], async ([key, stamp]) => {
+    const engine = key.slice(0, key.indexOf(":"));
+    if (engine !== "claude" && engine !== "codex") throw new Error("invalid held startup host");
+    const selected = startupHostSnapshot(registry, { engine, sessionId: stamp.sessionId }, true);
+    for (const collection of ["entries", "conversations", "conversationAliases", "memberships"] as const) {
+      Object.assign(snapshot[collection], selected[collection]);
+    }
+  });
+  for (const id of Object.keys(snapshot.conversations)) {
+    for (const delivery of registry.pendingDeliveries(id as ViewerConversationId)) snapshot.heldDeliveries[delivery.id] = delivery;
+  }
+  const interruptions = dependencies.interruptions
+    ?? interruptionObligationStore(interruptionObligationDirectory(registry.filename));
+  const recognition = await restartCutTargets(
+    registry,
+    (dependencies.orchestratorSeats ?? activeOrchestratorSeats)(),
+    interruptions.list(),
+    new Set(state.held.keys()),
+    dependencies.readHostTurnRecord ?? readHostTurnRecord,
+    snapshot,
+  );
+  let moved = false;
+  const unsettledLiveRows = new Set<string>();
+  for (const [key, stamp] of state.held) {
+    const entry = snapshot.entries[key];
+    const owner = entry?.structuredHost?.process;
+    if (owner && processIdentityMayOwn(owner) && !recognition.settled.has(key)) unsettledLiveRows.add(key);
+    const value = entry ? currentRestartCutStamp(stamp, entry) : "gone";
+    if (value === stamp.value) continue;
+    moved = true;
+    state.held.set(key, { ...stamp, value });
+  }
+  const heldPaths = new Set([...state.held.values()].map((stamp) => stamp.path));
+  const heldConversationIds = new Set<string>();
+  for await (const conversation of startupConversationRows(snapshot)) {
+    if (heldPaths.has(conversation.generations.at(-1)?.path ?? "")) heldConversationIds.add(registry.canonicalConversationId(conversation.id));
+  }
+  return {
+    // A surviving engine can keep working after its Viewer exits. Let its
+    // terminal evidence, death, or the existing stable-evidence retry cap
+    // trigger adoption instead of replaying startup between its tool calls.
+    decidable: [...state.held.keys()].some((key) => !recognition.undecided.has(key) && !unsettledLiveRows.has(key)),
+    moved,
+    queuedDelivery: hotRegistryRows(snapshot, "heldDeliveries").some(([, delivery]) =>
+      (delivery.state === "held" || delivery.state === "assigned" || delivery.state === "delivery-uncertain")
+        && heldConversationIds.has(registry.canonicalConversationId(delivery.conversationId))),
+  };
+}
+
+/** The re-probe reads the deferred evidence alone: the pipeline's survivor
+    identities and record, and the ledger and transcript of each row held for
+    its restart cut. It reruns the adoption pass only when the pipeline
+    evidence no longer fences everything it fenced before, or a held row can
+    now be decided; that pass decides the row before its adoption step. A held
+    stamp that moved brings the next probe after one second, and the delay
+    doubles only while nothing moves. Once it has reached its cap with nothing
+    moving, pending work adopts a row that still cannot be decided, and nothing
+    is recorded for it. Nothing else about the boot is repeated while a stray
+    process merely stays alive. */
+async function reprobeDeferredStructuredStartup(
+  dependencies: StructuredStartupDependencies,
+  registry: AgentRegistry,
+  state: DeferredStructuredStartup,
+): Promise<void> {
+  let unchanged = true;
+  try {
+    if (state.conversationIds.size > 0 || state.fencedReceipts > 0) {
+      const evidence = dependencies.pipelineEvidence ? dependencies.pipelineEvidence(registry) : await pipelineStartupEvidence(registry);
+      unchanged = [...state.conversationIds].every((id) => evidence.deferred.has(id))
+        && fencedPendingSpawnReceipts(registry, evidence.deferred).length >= state.fencedReceipts;
+    }
+  } catch (error) {
+    console.error("[structured hosts] deferred pipeline evidence probe failed", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+  let held = { decidable: false, moved: false, queuedDelivery: false };
+  /* With no row held this stays one synchronous step, as it was. */
+  if (state.held.size > 0) {
+    try {
+      held = await probeHeldRestartCutRows(dependencies, registry, state);
+    } catch (error) {
+      console.error("[structured hosts] held restart cut evidence probe failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    if (deferredStartup !== state) return;
+  }
+  const atCap = state.held.size > 0 && !held.moved && state.delayMs >= DEFERRED_STARTUP_REPROBE_MAX_MS;
+  const admitPendingWork = atCap && (!state.capAdmitted || held.queuedDelivery);
+  if (unchanged && !held.decidable && !admitPendingWork && state.retryHostKeys.size === 0) {
+    state.delayMs = held.moved
+      ? DEFERRED_STARTUP_REPROBE_INITIAL_MS
+      : Math.min(state.delayMs * 2, DEFERRED_STARTUP_REPROBE_MAX_MS);
+    scheduleDeferredStartupReprobe(dependencies, registry, state);
+    return;
+  }
+  try {
+    await startStructuredHostPass(dependencies, new Set(state.hostKeys), atCap);
+  } catch (error) {
+    console.error("[structured hosts] deferred adoption pass failed; re-probing", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    if (deferredStartup === state) {
+      state.delayMs = Math.min(state.delayMs * 2, DEFERRED_STARTUP_REPROBE_MAX_MS);
+      scheduleDeferredStartupReprobe(dependencies, registry, state);
+    }
+  }
+}
+
+export function structuredStartupHosts(): readonly AdoptedStructuredHost[] {
+  return adoptedHosts;
+}
+
+/** Quiesced startup may have created hosts before reaching controller
+ * registration. They belong to this boot and must also cross the release
+ * boundary before its mirror acknowledgement. External workers never enter
+ * these retained handle sets.
+ *
+ * Such a host can be running a turn — its engine outlived the previous Viewer
+ * — or waiting on background work, so the release records the continuation
+ * it owes first, exactly as the published path does (#1835). A host whose
+ * record fails is left running and the failure is reported. */
+export async function releaseUnpublishedStartupHostsForDemotion(
+  options: DemotionInterruptionOptions = {},
+): Promise<void> {
+  const registry = agentRegistry();
+  const unpublished = retainAdoptedHosts(adoptedHosts, retryAdoptedHosts)
+    .filter((item) => !hasStructuredDeliveryHost(item.key));
+  const released = new Set<string>();
+  const outcomes = await Promise.allSettled(unpublished.map(async ({ key, host }) => {
+    if (await detachCodexHostForViewerRestart(registry, key, host)) { released.add(sessionKeyId(key)); return; }
+    const state = await host.health();
+    try {
+      if (!await handOverHostForDemotion(registry, key, state, options, () => host.health())) return;
+    } catch (error) {
+      console.error("[viewer release] interrupted turn could not be recorded; leaving its unpublished host running", {
+        hostKey: sessionKeyId(key), error,
+      });
+      throw error;
+    }
+    await withHostStopOrigin({ path: "deploy-cut", operationId: options.boundary ?? sessionKeyId(key) }, () => host.release());
+    await flushStructuredHostPersistence(host);
+    released.add(sessionKeyId(key));
+  }));
+  /* A released handle is gone for good: no later pass in this process may
+     retain or publish it. */
+  const kept = (item: AdoptedStructuredHost) => !released.has(sessionKeyId(item.key));
+  adoptedHosts = adoptedHosts.filter(kept);
+  retryAdoptedHosts = retryAdoptedHosts.filter(kept);
+  const failures = outcomes.flatMap((outcome) => outcome.status === "rejected" ? [outcome.reason] : []);
+  if (failures.length) throw new AggregateError(failures, "unpublished startup hosts did not quiesce");
+}
+
+/** Every structured host this Viewer holds crosses the release boundary:
+ * the ones startup adopted but had not published, then the published ones.
+ * Both steps always run. A host the first step could not hand over must not
+ * keep the published hosts from recording what they are owed and being
+ * released — left running, the successor's adoption would end their engines
+ * as orphans with no obligation on record (#1835). */
+export async function releaseStructuredHostsForViewerDemotion(
+  options: DemotionInterruptionOptions = {},
+): Promise<void> {
+  const failures: unknown[] = [];
+  for (const step of [releaseUnpublishedStartupHostsForDemotion, releaseStructuredDeliveryHostsForDemotion]) {
+    try {
+      await step(options);
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length) throw new AggregateError(failures, "structured hosts did not all cross the release boundary");
+  startupPasses.delete(agentRegistry());
+}

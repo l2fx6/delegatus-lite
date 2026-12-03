@@ -1,0 +1,208 @@
+import { selfUpdateService } from "@/lib/selfUpdate/instance";
+import { checkoutDeployments } from "@/lib/selfUpdate/deployments";
+import { statePath } from "@/lib/configDir";
+import { recordSeatDeploymentAdmission } from "@/lib/orchestrator/seatDeployments";
+import { NextRequest, NextResponse } from "next/server";
+import { z } from "zod";
+
+import { matchesOperatorSpawnCapability } from "@/lib/agent/operatorCapability";
+import { VIEWER_SPAWN_CAPABILITY_HEADER } from "@/lib/agent/capabilityHeader";
+import { readRetirementStatus } from "@/lib/runtime/structuredHostRetirementStatus";
+
+import { isCanonicalBranchRef } from "@/lib/runtime/canonicalRevision";
+import { parseViewerDeploymentListCursor, viewerDeploymentPage } from "@/lib/runtime/contracts";
+import { RuntimeHostUnavailableError, runtimeHostClient, runtimeHostRequestHealth } from "@/lib/runtime/client";
+import { DeploymentRuntimeUnavailableError, requestViewerDeployment } from "@/lib/runtime/deploymentRuntime";
+import { runtimeEventsRolledBack, RUNTIME_PLANE_ABSENT } from "@/lib/runtime/flags";
+import { rejectCrossOrigin } from "@/lib/sameOrigin";
+import { authenticatedAgentSpawnCaller } from "@/app/api/spawn/admission";
+import { agentRegistry } from "@/lib/agent/registry";
+import { assertProactiveTaskExecution, proactiveConversationTaskIds, proactiveConversationContext, ProactiveExecutionFenced } from "@/lib/tasks/proactiveExecution";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+const DEFAULT_LIST_LIMIT = 25;
+const MAX_LIST_LIMIT = 100;
+
+function deploymentListLimit(request: NextRequest): number {
+  const rawLimit = request.nextUrl.searchParams.get("limit");
+  // Legacy journal-projection readers omit the limit. Keep the largest bounded
+  // page for them; MCP readers explicitly request their smaller default.
+  if (rawLimit === null) return MAX_LIST_LIMIT;
+  const parsedLimit = rawLimit && /^\d+$/.test(rawLimit)
+    ? Number(rawLimit)
+    : DEFAULT_LIST_LIMIT;
+  return Math.max(1, Math.min(MAX_LIST_LIMIT, parsedLimit));
+}
+
+export async function GET(request: NextRequest): Promise<NextResponse> {
+  if (runtimeEventsRolledBack()) {
+    return NextResponse.json(
+      { error: "runtime events are disabled", code: RUNTIME_PLANE_ABSENT },
+      { status: 503 },
+    );
+  }
+  const decision = await selfUpdateService().decide();
+  if (decision.mode === "checkout" || decision.mode === "package") {
+    await selfUpdateService().snapshot();
+    // The same page the host answers: newest first, a keyset cursor, and
+    // hasMore beside nextCursor, which deployment_status requires of both.
+    let cursor: ReturnType<typeof parseViewerDeploymentListCursor>;
+    try { cursor = parseViewerDeploymentListCursor(request.nextUrl.searchParams.get("cursor") ?? undefined); }
+    catch (error) { return NextResponse.json({ error: (error as Error).message }, { status: 400 }); }
+    try {
+      const page = viewerDeploymentPage(checkoutDeployments(statePath("self-update")), deploymentListLimit(request), cursor,
+        request.nextUrl.searchParams.get("compact") === "true");
+      return NextResponse.json({ count: page.deployments.length, ...page });
+    } catch (error) { return NextResponse.json({ error: error instanceof Error ? error.message : "Deployment ledger unavailable" }, { status: 503 }); }
+  }
+  const client = runtimeHostClient();
+  if (!client) {
+    return NextResponse.json(
+      { error: "runtime host socket is unavailable", code: RUNTIME_PLANE_ABSENT },
+      { status: 503 },
+    );
+  }
+  const limit = deploymentListLimit(request);
+  try {
+    const page = await client.listViewerDeployments!({ limit,
+      ...(request.nextUrl.searchParams.has("cursor") ? { cursor: request.nextUrl.searchParams.get("cursor")! } : {}),
+      compact: request.nextUrl.searchParams.get("compact") === "true",
+    });
+    return NextResponse.json({
+      count: page.deployments.length,
+      ...page,
+      runtimeHostRequests: runtimeHostRequestHealth(),
+    });
+  } catch (error) {
+    return NextResponse.json(
+      {
+        error: error instanceof Error ? error.message : "runtime host is unavailable",
+        runtimeHostRequests: runtimeHostRequestHealth(),
+      },
+      { status: error instanceof Error && error.message === "deployment list cursor is invalid" ? 400 : 503 },
+    );
+  }
+}
+
+/**
+ * #795 — the deploy door for HTTP callers, at parity with the MCP binding and
+ * the raw runtime-host socket: the same request shape (a deploy target and an
+ * idempotency key), the same admission, the same serialized coordinator.
+ *
+ * The deploy DECISION belongs to the designated agent and is enforced where
+ * that agent acts — the deploy binding derives authority from the
+ * server-attributed designated-seat identity. No confirmation proof exists
+ * anywhere anymore, so nothing here forwards or verifies one.
+ *
+ * A request names its target one of two ways. `revision` is a full commit SHA:
+ * an exact-SHA deployment ships one immutable commit, and "deploy whatever the
+ * host picks" is not a request. `ref` names a branch of the canonical
+ * repository (#1033) and the host resolves it to a commit machine-to-machine,
+ * so no caller has to carry a SHA through its own notes — the mangled tail in
+ * #1032 deployed a revision that never existed for six hours. Either way the
+ * ledger records the exact resolved SHA.
+ */
+export async function POST(request: NextRequest): Promise<NextResponse> {
+  const rejection = rejectCrossOrigin(request);
+  if (rejection) return rejection;
+  if (request.nextUrl.searchParams.get("kind") === "host-retirement") {
+    // The MCP process attributes its own session before using this existing
+    // trusted control credential. A browser or a worker capability cannot
+    // assert the identity in this internal read envelope.
+    if (!matchesOperatorSpawnCapability(request.headers.get(VIEWER_SPAWN_CAPABILITY_HEADER) ?? "")) {
+      return NextResponse.json({ error: "retirement observation requires authenticated MCP attribution" }, { status: 403 });
+    }
+    const parsed = retirementReadSchema.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) return NextResponse.json({ error: "invalid retirement observation request" }, { status: 400 });
+    const { authentication, ...query } = parsed.data;
+    try { return NextResponse.json(readRetirementStatus(query, authentication)); }
+    catch (error) {
+      return NextResponse.json({ error: error instanceof Error ? error.message : "retirement observation unavailable" }, { status: 403 });
+    }
+  }
+  if (runtimeEventsRolledBack()) {
+    return NextResponse.json(
+      { error: "runtime events are disabled", code: RUNTIME_PLANE_ABSENT },
+      { status: 503 },
+    );
+  }
+  let body: { revision?: unknown; ref?: unknown; idempotencyKey?: unknown };
+  try { body = await request.json() as typeof body; }
+  catch { return NextResponse.json({ error: "invalid JSON" }, { status: 400 }); }
+  if (typeof body.idempotencyKey !== "string") return NextResponse.json({ error: "idempotencyKey is required" }, { status: 400 });
+  if (body.ref !== undefined && body.revision !== undefined) {
+    return NextResponse.json(
+      { error: "a deployment names either revision or ref, not both", reason: "target_ambiguous" },
+      { status: 400 },
+    );
+  }
+  let target: { revision: string } | { ref: string };
+  if (body.ref !== undefined) {
+    if (typeof body.ref !== "string" || !isCanonicalBranchRef(body.ref)) {
+      return NextResponse.json(
+        { error: "ref must name a canonical repository branch as refs/heads/<branch>", reason: "ref_invalid" },
+        { status: 400 },
+      );
+    }
+    target = { ref: body.ref };
+  } else {
+    if (typeof body.revision !== "string" || !/^[0-9a-f]{7,40}$/i.test(body.revision)) {
+      return NextResponse.json(
+        { error: "revision must be a commit SHA or prefix of at least 7 characters", reason: "revision_invalid" },
+        { status: 400 },
+      );
+    }
+    target = { revision: body.revision.toLowerCase() };
+  }
+
+  try {
+    const authorize = () => {
+      if (!request.headers.has(VIEWER_SPAWN_CAPABILITY_HEADER)) return;
+      const registry = agentRegistry();
+      const caller = authenticatedAgentSpawnCaller(request, undefined, registry);
+      if ("error" in caller) throw new ProactiveExecutionFenced(caller.error);
+      if (caller.kind !== "agent") return;
+      const context = proactiveConversationContext(caller.conversationId, registry);
+      assertProactiveTaskExecution(proactiveConversationTaskIds([caller.conversationId], registry), undefined,
+        context ? { ...context, phase: "effect" } : undefined);
+    };
+    authorize();
+    const service = selfUpdateService();
+    const decision = await service.decide();
+    authorize();
+    if (decision.mode !== "managed") {
+      const receipt = await service.deployRevision({ ...target, idempotencyKey: body.idempotencyKey }, authorize);
+      await recordSeatDeploymentAdmission(body.idempotencyKey, receipt).catch(error => {
+        console.error("[deploy admission] could not record the seat wake", error);
+      });
+      return NextResponse.json(receipt, { status: receipt.state === "accepted" ? 202 : 409 });
+    }
+    const receipt = await requestViewerDeployment({ ...target, idempotencyKey: body.idempotencyKey }, authorize);
+    await recordSeatDeploymentAdmission(body.idempotencyKey, receipt).catch(error => {
+      console.error("[deploy admission] could not record the seat wake", error);
+    });
+    return NextResponse.json(receipt, { status: receipt.state === "busy" ? 409 : 202 });
+  } catch (error) {
+    if (error instanceof ProactiveExecutionFenced) return NextResponse.json({ error: error.message }, { status: 403 });
+    if (error instanceof DeploymentRuntimeUnavailableError) {
+      return NextResponse.json(
+        { error: error.message, code: RUNTIME_PLANE_ABSENT },
+        { status: 503 },
+      );
+    }
+    const status = error instanceof Error && error.message === "idempotency-conflict" || error instanceof RuntimeHostUnavailableError && error.code === "idempotency-conflict" ? 409 : 503;
+    return NextResponse.json({ error: error instanceof Error ? error.message : "viewer deployment request failed" }, { status });
+  }
+}
+
+const retirementReadSchema = z.object({
+  project: z.string().min(1).max(256),
+  limit: z.number().int().min(1).max(100),
+  cursor: z.string().min(1).max(512).optional(),
+  authentication: z.union([
+    z.object({ conversationId: z.string().min(1).max(256), seatProject: z.string().min(1).max(256) }).strict(),
+    z.object({ conversationId: z.string().min(1).max(256), launchId: z.string().min(1).max(256) }).strict(),
+  ]),
+}).strict();

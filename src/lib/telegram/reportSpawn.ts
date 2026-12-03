@@ -1,0 +1,109 @@
+import { activeDrain } from "@/lib/selfUpdate/drain";
+import { startDeferredSpawnWork } from "@/lib/agent/spawnDeferral";
+export { startDeferredSpawnWork } from "@/lib/agent/spawnDeferral";
+import type { TelegramReportTrigger } from "./reportContracts";
+import type { NextRequest } from "next/server";
+
+import {
+  mcpServersForScheduledReport,
+  SCHEDULED_REPORT_SESSION_CLASS,
+} from "@/lib/agent/mcpAllowlist";
+
+/**
+ * The launch path for a Daily Report run (issue #1086).
+ *
+ * It is the operator's own spawn lane — the same `executeSpawnRequest` the
+ * Viewer's own UI goes through, so the run is a board-visible conversation
+ * with a durable receipt and never a detached `codex exec` — with two
+ * deliberate differences, both of which exist because NOBODY IS AT THE
+ * KEYBOARD when this fires:
+ *
+ *  - `defer` does not go through Next's `after()`. `after()` is only legal
+ *    inside a request scope; a timer tick has none. Timer callers explicitly
+ *    use the shared background spawn hook. The deferred work is started, and its
+ *    failures are terminalized by the same code that terminalizes them behind
+ *    a request.
+ *  - `internalGrant` names {@link SCHEDULED_REPORT_SESSION_CLASS}, so the
+ *    grant comes from the report class rather than from the launch's session
+ *    origin. It is resolved by admission, at the moment the receipt is
+ *    written, which is what makes a logout during the (minute-long) source
+ *    pass revoke the connector for the run it was planning.
+ */
+
+export interface ReportSpawnResult {
+  status: number;
+  body: Record<string, unknown>;
+}
+
+export interface ReportSpawnInput {
+  trigger: TelegramReportTrigger;
+  body: Record<string, unknown>;
+  /** Re-read of "reports enabled AND Telegram connected", called by admission. */
+  grantActive(): boolean;
+}
+
+/**
+ * Dependency overrides for a Viewer-timer launch, as one value so
+ * a test can exercise them without standing up the whole spawn lane.
+ */
+export function reportSpawnOverrides(grantActive: () => boolean, trigger: TelegramReportTrigger = "manual"): {
+  autonomousAdmissionHeld: () => boolean;
+  defer: (work: () => Promise<void>) => void;
+  internalGrant: () => { sessionClass: typeof SCHEDULED_REPORT_SESSION_CLASS; mcpServers: string[] };
+} {
+  return {
+    autonomousAdmissionHeld: () => trigger === "scheduled" && !!activeDrain(),
+    defer: startDeferredSpawnWork,
+    internalGrant: () => ({
+      sessionClass: SCHEDULED_REPORT_SESSION_CLASS,
+      mcpServers: mcpServersForScheduledReport({ grantActive: grantActive() }),
+    }),
+  };
+}
+
+/** The loopback origin a Viewer-internal launch presents. */
+const VIEWER_INTERNAL_HOST = "127.0.0.1";
+
+/**
+ * The request headers a Viewer-internal launch carries.
+ *
+ * They say what this launch IS: the Viewer's own UI lane, same-origin, acting
+ * for the operator. `sec-fetch-site` and `origin` are not decoration —
+ * `isAgentInitiatedSpawn` reads the ABSENCE of a same-origin marker as "an
+ * agent is asking", and an agent-lane request without a role preset is refused
+ * at admission, so a launch missing them settles every report run
+ * `launch_failed` before a conversation exists. The operator capability header
+ * rides along for the same reason the UI lane sends it.
+ */
+export function reportSpawnHeaders(capability: string, capabilityHeader: string): Headers {
+  return new Headers({
+    host: VIEWER_INTERNAL_HOST,
+    origin: `http://${VIEWER_INTERNAL_HOST}`,
+    ["sec-fetch-site"]: "same-origin",
+    [capabilityHeader]: capability,
+  });
+}
+
+/**
+ * Runs one spawn request in process, outside any HTTP request scope.
+ *
+ * The request object is the minimum `executeSpawnRequest` reads: the
+ * same-origin headers above and the body. Everything else — admission,
+ * lineage, grants, the durable receipt — is the ordinary path.
+ */
+export async function launchReportConversation(input: ReportSpawnInput): Promise<ReportSpawnResult> {
+  const [{ executeSpawnRequest, productionSpawnCommandDependencies }, { ensureOperatorSpawnCapability }, { VIEWER_SPAWN_CAPABILITY_HEADER }] = await Promise.all([
+    import("@/lib/agent/spawnCommand"),
+    import("@/lib/agent/operatorCapability"),
+    import("@/lib/agent/spawnPolicy"),
+  ]);
+  const request = {
+    headers: reportSpawnHeaders(ensureOperatorSpawnCapability(), VIEWER_SPAWN_CAPABILITY_HEADER),
+    json: async () => input.body,
+  } as unknown as NextRequest;
+  const response = await executeSpawnRequest(request, {
+    ...productionSpawnCommandDependencies,
+    ...reportSpawnOverrides(input.grantActive, input.trigger),
+  });
+  return { status: response.status, body: await response.json() as Record<string, unknown> };
+}

@@ -1,0 +1,4129 @@
+{
+  "revision": "99ce1f97735b8f24c319f2250471c508e3971495",
+  "recordedAt": "2026-11-09T10:10:08.972Z",
+  "command": "LLV_KANBAN_BROWSER_TEST=1 bun test src/components/kanban/kanbanBoard.browser.test.tsx -t 'task keys on cards'",
+  "sources": {
+    "src/components/kanban/KanbanCard.tsx": "127104540dfa8736e3c8a738e177cf81bbb1c586f5a45a6ff382dbf39448af27",
+    "src/components/kanban/kanbanBoard.css": "5645bffad0ef640529d9ab3cdb1e91d425ffec61677d252e341e95af357f2892",
+    "src/components/kanban/issue1695Evidence.fixture.tsx": "f90b98f2aa6cb9f20ba07280fecc026c823b3842e493035525156aa312f5c1ba",
+    "src/components/kanban/kanbanBoard.browser.test.tsx": "104aed41beadff1bb28eec7c5f7a8aed87e1d0800da042ac87d0e616730158b1"
+  },
+  "frames": [
+    {
+      "state": "1440-en-light-board",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1440-en-light-folded",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1440-en-light",
+      "frames": [
+        {
+          "file": "1440-en-light-board.png",
+          "sha256": "f76d6d90f89e26c079d40485e7a3a8fdeda2e702851efd07a1b4ff9fe6c0276d"
+        },
+        {
+          "file": "1440-en-light-folded.png",
+          "sha256": "ab1ecc4583d2bf5c291f470d930b934f4ae9009d51e34c1c2440c7f2b30f7aae"
+        }
+      ]
+    },
+    {
+      "state": "1440-en-dark-board",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1440-en-dark-folded",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1440-en-dark",
+      "frames": [
+        {
+          "file": "1440-en-dark-board.png",
+          "sha256": "cbebbae9fa5593f3f6f1105a4147bf8117f7b6e6f377f235ada3299322288dea"
+        },
+        {
+          "file": "1440-en-dark-folded.png",
+          "sha256": "3abe091a99ad0270315070324d89b1f6fbd92f26dbcb603178168b16545e6847"
+        }
+      ]
+    },
+    {
+      "state": "1440-uk-light-board",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1440-uk-light-folded",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1440-uk-light",
+      "frames": [
+        {
+          "file": "1440-uk-light-board.png",
+          "sha256": "c7ddaf9b2815baa2f9c3b0d868a17d76c2dbd9d8f92a733cc223a3a6edb5965e"
+        },
+        {
+          "file": "1440-uk-light-folded.png",
+          "sha256": "f88aefbee1d4720ec2e1dc8d5aa63caa838c9123cf1cd00a916220857d51eb24"
+        }
+      ]
+    },
+    {
+      "state": "1440-uk-dark-board",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1440-uk-dark-folded",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1440-uk-dark",
+      "frames": [
+        {
+          "file": "1440-uk-dark-board.png",
+          "sha256": "a6601f417f9fed91c50a8eeda1f2a5ac0b8c78ee60bc4e9c8220b8179279bcf0"
+        },
+        {
+          "file": "1440-uk-dark-folded.png",
+          "sha256": "04c150fff66a3c61568d15927635e9064ea4f7f7cc6b8009f7125179d1cfefd9"
+        }
+      ]
+    },
+    {
+      "state": "1232-en-light-board",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1232-en-light-folded",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1232-en-light",
+      "frames": [
+        {
+          "file": "1232-en-light-board.png",
+          "sha256": "6abf01b9a03ee2aa6b8263982784a0469f593f769339e234ee58a73d5e15c105"
+        },
+        {
+          "file": "1232-en-light-folded.png",
+          "sha256": "9aa21877851439c7aacb3ba78b4841e5906ffc7286db8fd59967df9cb4996d0f"
+        }
+      ]
+    },
+    {
+      "state": "1232-en-dark-board",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1232-en-dark-folded",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1232-en-dark",
+      "frames": [
+        {
+          "file": "1232-en-dark-board.png",
+          "sha256": "04564e822a2eeb9bbf8430d465b37fe5e990a58a9d49d7cbe282422bc696931c"
+        },
+        {
+          "file": "1232-en-dark-folded.png",
+          "sha256": "e87bc5132910cb0ca405bc34ee80c80c3b44241aad14b5739aa2c1ba41216c4e"
+        }
+      ]
+    },
+    {
+      "state": "1232-uk-light-board",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1232-uk-light-folded",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1232-uk-light",
+      "frames": [
+        {
+          "file": "1232-uk-light-board.png",
+          "sha256": "f91090949d7ed35ac50d927d4c878bf6e0c4a5c06763085f0ac9836dfb120068"
+        },
+        {
+          "file": "1232-uk-light-folded.png",
+          "sha256": "c3fe772b3fa379f50413008caeea4be73ee10b44b280112f83a81370325b5cd5"
+        }
+      ]
+    },
+    {
+      "state": "1232-uk-dark-board",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1232-uk-dark-folded",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1232-uk-dark",
+      "frames": [
+        {
+          "file": "1232-uk-dark-board.png",
+          "sha256": "ce14992ba66dbafb9ba6095fac1d48359af5d641328484d4e66045cc899f7cca"
+        },
+        {
+          "file": "1232-uk-dark-folded.png",
+          "sha256": "a1a2d96e830330fd7167a68d12b87e2b0ee22b4eb15e571019dbc7d53a7eb62f"
+        }
+      ]
+    },
+    {
+      "state": "1024-en-light-board",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1024-en-light-folded",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1024-en-light",
+      "frames": [
+        {
+          "file": "1024-en-light-board.png",
+          "sha256": "698472006a97b888700383d0d6a062c8682a6efd09600522d240728f0f0102c8"
+        },
+        {
+          "file": "1024-en-light-folded.png",
+          "sha256": "3215a75ff5492c68b834039cdf5f369a11cbf94374c35a9876dfce5c8587510d"
+        }
+      ]
+    },
+    {
+      "state": "1024-en-dark-board",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1024-en-dark-folded",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1024-en-dark",
+      "frames": [
+        {
+          "file": "1024-en-dark-board.png",
+          "sha256": "188f7168b737861c3d5ab9e9b618e1fe27b1f79692969caadcce4d0475696cba"
+        },
+        {
+          "file": "1024-en-dark-folded.png",
+          "sha256": "32bf2227a5c22f3699c7e7e276c7f01bf3dec5b0dafa22c30e9df3ade8e8eb15"
+        }
+      ]
+    },
+    {
+      "state": "1024-uk-light-board",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1024-uk-light-folded",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.75,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.25,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.94,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1024-uk-light",
+      "frames": [
+        {
+          "file": "1024-uk-light-board.png",
+          "sha256": "e50d2cb1a22646f2c1cf2058190d0bc64b1e1b3d1da68a3ac641ed8132c6a265"
+        },
+        {
+          "file": "1024-uk-light-folded.png",
+          "sha256": "b577d0be7d51183ea5d1a1c18a65baf87600f261565853c39de7dc249d1f3a01"
+        }
+      ]
+    },
+    {
+      "state": "1024-uk-dark-board",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1024-uk-dark-folded",
+      "cards": [
+        {
+          "id": "task:t-pending",
+          "key": "ATL-67",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-longtitle",
+          "key": "ATL-1042",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-onboarding",
+          "key": "ATL-76",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-export",
+          "key": "ATL-22",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-search",
+          "key": "ATL-4",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-upload",
+          "key": "ATL-13",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-links",
+          "key": "ATL-31",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-limits",
+          "key": "ATL-94",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-auth",
+          "key": "ATL-85",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.15,
+          "label": true
+        },
+        {
+          "id": "task:t-merge-a",
+          "key": "ATL-40",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-verify-a",
+          "key": "ATL-49",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-disk",
+          "key": "ATL-58",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 6.8,
+          "label": true
+        },
+        {
+          "id": "task:t-attach",
+          "key": "ATL-112",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-compact",
+          "key": "ATL-121",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-interrupt",
+          "key": "ATL-103",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        },
+        {
+          "id": "task:t-voice",
+          "key": "ATL-130",
+          "lines": 1,
+          "whole": true,
+          "inside": true,
+          "clear": true,
+          "contrast": 7.03,
+          "label": true
+        }
+      ]
+    },
+    {
+      "state": "1024-uk-dark",
+      "frames": [
+        {
+          "file": "1024-uk-dark-board.png",
+          "sha256": "b2a43ae59ad77536b653ee86187df50058b4b609d69e8ef08e8440ead0685654"
+        },
+        {
+          "file": "1024-uk-dark-folded.png",
+          "sha256": "6df179246486ace2592fc768a424ba1ee1bec653ce5cf6f23d5db0d460bf9512"
+        }
+      ]
+    }
+  ]
+}

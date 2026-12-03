@@ -1,0 +1,81 @@
+# See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
+
+# dependencies
+/node_modules
+/.pnp
+.pnp.*
+.yarn/*
+!.yarn/patches
+!.yarn/plugins
+!.yarn/releases
+!.yarn/versions
+
+# testing
+/coverage
+
+# next.js
+/.next/
+/out/
+
+# production
+/build
+/dist
+
+# misc
+.DS_Store
+*.pem
+
+# debug
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+.pnpm-debug.log*
+.server.log
+
+# env files (can opt-in for committing if needed)
+.env*
+.privacy-known-values
+/.privacy-tools/
+
+# vercel
+.vercel
+
+# typescript
+*.tsbuildinfo
+next-env.d.ts
+prod.log
+
+# local agent-session artifacts (but ship project skills with the repo)
+/.claude/*
+!/.claude/skills/
+/.tmux-multi-agent/
+/fixtures/demo-home/.capture/
+
+# ad-hoc readable-tool review stills (issue #475), written by a capture script
+# that has since been removed. Committed screenshots must instead go through
+# the provenance-signed demo-capture pipeline, so keep these local.
+/docs/media/readable-tools/
+
+# issue-499 evidence: raw chrome captures stay local (digests live in capture-manifest.json)
+docs/screenshots/issue-499/*.png
+docs/screenshots/issue-499/captures.list
+docs/screenshots/issue-499/geometry.list
+# Board maintenance timer renders (#2162): written by the issue1681 driver's
+# #2162 case. The publication gate admits a raster only when a trusted in-repo
+# generator reproduces it byte for byte, which a browser capture cannot do.
+docs/design/board-maintainer-ui/*.png
+
+# The conversation-window visual evidence: the objective geometry manifest
+# (geometry.json — overflow/proportions/control-placement measurements) is
+# COMMITTED so the review can inspect it directly (round-1 P2#7); the
+# browser-rendered PNGs and intermediate HTML were regenerated on demand by a
+# driver deleted in #1761 and are NOT committed (a raw
+# browser render is not byte-deterministic, so it cannot carry the deterministic
+# privacy-manifest hash the publication gate requires).
+evidence/**/*.html
+evidence/**/*.png
+
+# issue-1086 UI captures: browser renders are not byte-deterministic, so they
+# carry no privacy-manifest provenance and stay out of the commit. Its one-shot
+# driver was deleted in #1761.
+/.artifacts/

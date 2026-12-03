@@ -1,0 +1,206 @@
+import { expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { alignFeedsToWholeLines, assertFrameLayout, assertTextWhole, buildCaptureEnvironment, SHOTS, cropSvg, judgeRenderBack, RENDER_BACK_TILE, RENDER_BACK_TILE_LIMIT, ringClipPath, type RingBox, snapCrop, withPointSize } from "./capture-readme-media";
+
+const box = (overrides: Partial<RingBox> = {}): RingBox => ({
+  width: 200,
+  height: 60,
+  inset: { top: 2, right: 2, bottom: 2, left: 2 },
+  radii: [[12, 12], [12, 12], [12, 12], [12, 12]],
+  ...overrides,
+});
+
+test("a ring's clip is the border box less the content box, cut even-odd", () => {
+  expect(ringClipPath(box())).toBe(
+    'path(evenodd, "'
+      + "M 12 0 H 188 A 12 12 0 0 1 200 12 V 48 A 12 12 0 0 1 188 60 H 12 A 12 12 0 0 1 0 48 V 12 A 12 12 0 0 1 12 0 Z "
+      + "M 12 2 H 188 A 10 10 0 0 1 198 12 V 48 A 10 10 0 0 1 188 58 H 12 A 10 10 0 0 1 2 48 V 12 A 10 10 0 0 1 12 2 Z"
+      + '")',
+  );
+});
+
+test("the hole's corners lose the inset on each side and never go below zero", () => {
+  const clip = ringClipPath(box({ inset: { top: 2, right: 2, bottom: 2, left: 14 }, radii: [[12, 12], [0, 0], [12, 12], [12, 12]] }));
+  const hole = clip.slice(clip.indexOf("Z M") + 2);
+  /* Left corners: 12 − 14 clamps the horizontal radius to 0, a square
+     corner; the vertical one and the right corners lose 2. */
+  expect(hole).toStartWith("M 14 2 H 198 A 0 0 0 0 1 198 2 V 48 A 10 10 0 0 1 188 58 H 14 A 0 10 0 0 1 14 48");
+});
+
+test("radii that overflow a side shrink by one factor, as CSS draws them", () => {
+  const clip = ringClipPath(box({ width: 40, height: 20, inset: { top: 0, right: 0, bottom: 0, left: 0 }, radii: [[999, 999], [999, 999], [999, 999], [999, 999]] }));
+  /* The short side (20) holds two radii, so each becomes 10. */
+  expect(clip).toContain("M 10 0 H 30 A 10 10 0 0 1 40 10");
+});
+
+const frame = (width: number, height: number, paint?: (x: number, y: number) => number) => {
+  const map = new Uint8Array(width * height);
+  if (paint) for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) map[y * width + x] = paint(x, y);
+  return map;
+};
+
+test("identical frames pass", () => {
+  const verdict = judgeRenderBack(frame(320, 256), 320, 256);
+  expect(verdict).toEqual({ ok: true, worstTile: { x: 0, y: 0, mean: 0 }, changedTileShare: 0, meanDifference: 0 });
+});
+
+test("a filled box where a ring belongs fails on the tile it fills", () => {
+  /* A 2 px ring around a 256×96 card, filled solid instead: the card's inside differs by 180. */
+  const verdict = judgeRenderBack(frame(640, 320, (x, y) => (x >= 64 && x < 320 && y >= 96 && y < 192 ? 180 : 0)), 640, 320);
+  expect(verdict.ok).toBe(false);
+  expect(verdict.worstTile).toEqual({ x: 64, y: 96, mean: 180 });
+});
+
+test("one mis-painted chip the size of a tile fails in an otherwise identical frame", () => {
+  const verdict = judgeRenderBack(frame(2560, 1600, (x, y) => (x >= 640 && x < 640 + RENDER_BACK_TILE && y >= 320 && y < 320 + RENDER_BACK_TILE ? 120 : 0)), 2560, 1600);
+  expect(verdict.ok).toBe(false);
+  expect(verdict.changedTileShare).toBeLessThan(0.001);
+  expect(verdict.worstTile.mean).toBeGreaterThan(RENDER_BACK_TILE_LIMIT);
+});
+
+test("antialiasing-sized differences on glyph edges pass", () => {
+  /* One pixel in sixteen off by 60, as glyph edges drawn as paths and as
+     text are: the six committed frames' worst tiles measured 3 to 7. */
+  const verdict = judgeRenderBack(frame(640, 320, (x, y) => ((x + 3 * y) % 16 === 0 ? 60 : 0)), 640, 320);
+  expect(verdict.ok).toBe(true);
+  expect(verdict.worstTile.mean).toBeLessThan(RENDER_BACK_TILE_LIMIT);
+});
+
+test("a shift across the whole frame fails even when every tile stays under the limit", () => {
+  const verdict = judgeRenderBack(frame(640, 320, () => 12), 640, 320);
+  expect(verdict.ok).toBe(false);
+  expect(verdict.worstTile.mean).toBe(12);
+  expect(verdict.changedTileShare).toBe(1);
+});
+
+test("a map of the wrong size is refused", () => {
+  expect(() => judgeRenderBack(new Uint8Array(10), 4, 4)).toThrow("expected 16");
+});
+
+test("a unitless page size from a newer cairo is written back in points", () => {
+  const head = '<svg xmlns="http://www.w3.org/2000/svg" width="960" height="600" viewBox="0 0 960 600">';
+  expect(withPointSize(`${head}<filter width="100%" height="100%"/></svg>`))
+    .toBe('<svg xmlns="http://www.w3.org/2000/svg" width="960pt" height="600pt" viewBox="0 0 960 600"><filter width="100%" height="100%"/></svg>');
+});
+
+test("a page size already in points is left alone", () => {
+  const svg = '<svg width="294pt" height="636pt" viewBox="0 0 294 636"></svg>';
+  expect(withPointSize(svg)).toBe(svg);
+});
+
+test("a crop shrinks inward to whole pixels and stays on the screen", () => {
+  expect(snapCrop({ x: 255, y: 355.75, width: 400, height: 478.25 }, { width: 1440, height: 896 })).toEqual({ x: 255, y: 356, width: 400, height: 478 });
+  expect(snapCrop({ x: 12.4, y: 11.6, width: 400.2, height: 300 }, { width: 1440, height: 896 })).toEqual({ x: 13, y: 12, width: 399, height: 299 });
+  expect(snapCrop({ x: -3, y: 880, width: 100, height: 40 }, { width: 1440, height: 896 })).toEqual({ x: 0, y: 880, width: 97, height: 16 });
+  expect(() => snapCrop({ x: 1500, y: 0, width: 10, height: 10 }, { width: 1440, height: 896 })).toThrow();
+});
+
+test("a cropped frame's root names the crop in points and keeps everything else", () => {
+  const svg = '<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg" width="1080pt" height="672pt" viewBox="0 0 1080 672">\n<rect width="10" height="10"/></svg>';
+  const cropped = cropSvg(svg, { x: 12, y: 12, width: 1416, height: 872 });
+  expect(cropped).toContain('width="1062pt" height="654pt" viewBox="9 9 1062 654"');
+  expect(cropped).toContain('<rect width="10" height="10"/>');
+  expect(() => cropSvg("<svg></svg>", { x: 0, y: 0, width: 1, height: 1 })).toThrow();
+});
+
+test("the complete README capture seed finishes in a fresh process and private state", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "readme-seed-test-"));
+  const env = buildCaptureEnvironment(root);
+  for (const dir of [env.HOME!, env.TMPDIR!, env.XDG_CONFIG_HOME!, env.LLV_STATE_DIR!]) fs.mkdirSync(dir, { recursive: true });
+  try {
+    const result = spawnSync(process.execPath, [path.join(import.meta.dir, "capture-readme-media.ts"), "--seed-only"], {
+      env: { ...env, LLV_STATE_OWNER: undefined }, encoding: "utf8", timeout: 30_000,
+    });
+    expect({ error: result.error?.message, status: result.status, stderr: result.status === 0 ? "" : result.stderr }).toEqual({ error: undefined, status: 0, stderr: "" });
+    expect(result.stdout).toContain("README seed completed");
+    // Reaching the last orchestrator write proves more than just importing the seed.
+    const capture = fs.readdirSync(env.TMPDIR!).find(name => name.startsWith("llv-readme-") && name !== "llv-readme-latest")!;
+    const state = path.join(env.TMPDIR!, capture, "home/.config/agent-log-viewer/state");
+    expect(fs.existsSync(path.join(state, "state.sqlite"))).toBe(true);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+}, 40_000);
+
+// CI supplies Chrome; the local publication hook still exercises the real seed.
+test.skipIf(!process.env.CHROME_BIN)("frame geometry accepts a whole subject and refuses clipped or missing subjects", async () => {
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, ignoreDefaultArgs: ["--hide-scrollbars"], env: { ...process.env, TMPDIR: process.env.LLV_CHROME_TMPDIR ?? process.env.TMPDIR } });
+  try {
+    const page = await browser.newPage({ viewport: { width: 320, height: 240 } });
+    page.setDefaultTimeout(5_000);
+    const shot = { ...SHOTS[0]!, id: "control", viewport: { width: 320, height: 240 }, subjects: ["#subject"] };
+    await page.setContent('<div id="subject" style="position:absolute;left:10px;top:10px;width:100px;height:100px"></div>');
+    expect(await assertFrameLayout(page, shot)).toHaveLength(1);
+    await expect(assertFrameLayout(page, { ...shot, subjects: [] })).rejects.toThrow("no defining subjects");
+    for (const [left, top] of [[-10, 10], [250, 10], [10, -10], [10, 200]]) {
+      await page.locator("#subject").evaluate((element, pos) => {
+        Object.assign((element as HTMLElement).style, { left: `${pos[0]}px`, top: `${pos[1]}px` });
+      }, [left, top]);
+      await expect(assertFrameLayout(page, shot)).rejects.toThrow("clipped");
+    }
+    await page.setContent('<div style="position:relative;width:50px;height:50px;overflow:hidden"><div id="subject" style="width:100px;height:100px"></div></div>');
+    await expect(assertFrameLayout(page, shot)).rejects.toThrow("clipped");
+    await page.setContent('<div id="subject" style="width:100px;height:100px"></div>');
+    await expect(assertFrameLayout(page, shot, { x: 0, y: 0, width: 50, height: 50 })).rejects.toThrow("clipped");
+    await expect(assertFrameLayout(page, { ...shot, subjects: ["#missing"] })).rejects.toThrow();
+  } finally {
+    await browser.close();
+  }
+}, 60_000);
+
+/* A feed of 20 px lines, scrolled to its tail, whose top edge falls 8 px into a line. */
+const CUT_FEED = `<div class="reader" style="font:14px/20px monospace">
+  <div data-log-feed-scroller style="box-sizing:border-box;height:110px;overflow-y:auto;padding:0 0 2px">
+    ${Array.from({ length: 12 }, (_, index) => `<div>line ${index + 1}</div>`).join("")}
+  </div>
+</div>`;
+
+test.skipIf(!process.env.CHROME_BIN)("text check refuses a line cut by a feed edge, a clipping box or the frame, and the feed rests on a whole line", async () => {
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ executablePath: process.env.CHROME_BIN, ignoreDefaultArgs: ["--hide-scrollbars"], env: { ...process.env, TMPDIR: process.env.LLV_CHROME_TMPDIR ?? process.env.TMPDIR } });
+  try {
+    const page = await browser.newPage({ viewport: { width: 320, height: 240 } });
+    const shot = { id: "control", viewport: { width: 320, height: 240 } };
+    await page.setContent(`<body style="margin:0">${CUT_FEED}</body>`);
+    await page.locator("[data-log-feed-scroller]").evaluate((feed) => { feed.scrollTop = feed.scrollHeight; });
+    await expect(assertTextWhole(page, shot)).rejects.toThrow("text cut");
+    await alignFeedsToWholeLines(page, ".reader");
+    await assertTextWhole(page, shot);
+    const top = await page.locator("[data-log-feed-scroller]").evaluate((feed) => {
+      const edge = feed.getBoundingClientRect().top;
+      return Math.min(...[...feed.children].map((line) => {
+        const range = document.createRange();
+        range.selectNodeContents(line);
+        return range.getBoundingClientRect().top - edge;
+      }).filter((offset) => offset >= 0));
+    });
+    /* The first whole line starts at the edge, not a gap below it. */
+    expect(top).toBeLessThan(1);
+
+    /* A meta line that runs out of room and clips its last word. */
+    await page.setContent('<body style="margin:0;font:14px sans-serif"><div style="width:120px;display:flex;overflow:hidden;white-space:nowrap"><span style="flex-shrink:0">done · 30m ago · Opus 5.5 · high</span></div></body>');
+    await expect(assertTextWhole(page, shot)).rejects.toThrow("left/right");
+    /* The same line shortened with an ellipsis is the product's own truncation. */
+    await page.setContent('<body style="margin:0;font:14px sans-serif"><div style="width:120px;overflow:hidden"><span style="display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">done · 30m ago · Opus 5.5 · high</span></div></body>');
+    await assertTextWhole(page, shot);
+    /* A code line in a sideways scrolling block, and a line scrolled wholly out of view. */
+    await page.setContent('<body style="margin:0;font:14px/20px monospace"><pre style="width:120px;overflow-x:auto;margin:0">const charge = await payments.refund(body.chargeId);</pre><div style="height:40px;overflow-y:auto"><div>first</div><div>second</div><div>third</div></div></body>');
+    await page.locator("div").first().evaluate((feed) => { feed.scrollTop = 20; });
+    await assertTextWhole(page, shot);
+
+    /* The frame's own edge through a line, unless a window drawn over it hides the line. */
+    await page.setContent('<body style="margin:0;font:14px/20px sans-serif"><div style="position:absolute;left:0;top:50px">harbor-api</div></body>');
+    await expect(assertTextWhole(page, shot, { x: 20, y: 0, width: 200, height: 200 })).rejects.toThrow("the frame's edge");
+    await expect(assertTextWhole(page, shot, { x: 0, y: 55, width: 200, height: 100 })).rejects.toThrow("the frame's edge");
+    await assertTextWhole(page, shot, { x: 0, y: 0, width: 200, height: 200 });
+    await page.setContent('<body style="margin:0;font:14px/20px sans-serif"><div style="position:absolute;left:0;top:50px">harbor-api</div><div style="position:absolute;left:20px;top:0;width:200px;height:200px;background:#111"></div></body>');
+    await assertTextWhole(page, shot, { x: 20, y: 0, width: 200, height: 200 });
+  } finally {
+    await browser.close();
+  }
+}, 60_000);

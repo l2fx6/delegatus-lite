@@ -1,0 +1,16 @@
+/* The fork's default height of the expanded orchestrator seat: 45% of the window, never under 340 px, which is what the head, the feed's empty line and the composer need. A dragged height still wins through --seat-h. */
+.kb {
+  --seat-default-h: max(45dvh, 340px);
+}
+/* Fork: prevent the seat from growing beyond its set height (--seat-grow).
+   Upstream lets the seat expand when the composer needs room, which pushes the
+   board down and causes the page to jump vertically. The fork caps the seat at
+   its configured height; the composer scrolls inside it. */
+.kb .seat:not(.side):not(.folded) {
+  min-height: var(--seat-h, var(--seat-default-h));
+  max-height: var(--seat-h, var(--seat-default-h));
+}
+/* While a desktop toast is up over the folded seat, the page starts below it (src/fork/layout/toastClearance.ts). */
+.kb .kb-page {
+  padding-top: var(--fork-toast-room, 0px);
+}

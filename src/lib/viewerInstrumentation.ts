@@ -1,0 +1,1196 @@
+import { waitForStateLock } from "@/lib/state/lockWait";
+import { runtimeDataCorruptionCode } from "@/lib/runtime/dataCorruption";
+import { schemaCompileFailure } from "@/lib/state/schemaCompatibility";
+import { checkpointHotStateRollbackMirrorsForDemotion } from "./state/checkpointRollbackMirrors";
+export { checkpointHotStateRollbackMirrorsForDemotion } from "./state/checkpointRollbackMirrors";
+import { viewerLoopMonitor } from "@/lib/viewerLoopMonitor";
+import { installServingNextRenderMonitor } from "@/lib/nextRenderMonitor";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
+
+import { statePath } from "@/lib/configDir";
+import { viewerReleaseOwnsTraffic } from "@/lib/viewerReleaseTraffic";
+import { discardUnsupportedApiCredentials } from "@/lib/environmentIsolation";
+import { redactBounded } from "@/lib/monitor/redact";
+import { RuntimeHostUnavailableError } from "@/lib/runtime/client";
+import { structuredHostsEnabled } from "@/lib/runtime/flags";
+import {
+  acknowledgeHotStateFence,
+  completeHotStatePreparation,
+  hotStateWriterRevision,
+  markHotStateActivationReady,
+  markViewerReleaseReady,
+  publishHotStateAuthority,
+  readHotStateAuthority,
+  type HotStateAuthority,
+} from "@/lib/state/hotStateAuthority";
+import { initializeStateCollectionsAsync as initializeStateCollections, markStateSqliteCutoverReady } from "@/lib/state/sqliteStateStore";
+import { openStateMutationActivation } from "@/lib/state/stateMutationBarrier";
+import { markStructuredHostStartupFailed, markStructuredHostStartupReady } from "@/lib/runtime/startupStatus";
+import { StructuredRuntimeRequirementError } from "@/lib/proc/darwinIdentity";
+import { startupDiagnosticsQuiet } from "@/lib/startupDiagnostics";
+import { readAuto } from "@/lib/selfUpdate/auto";
+import { activeDrain } from "@/lib/selfUpdate/drain";
+
+/*
+ * The Viewer's node-side startup runtime. This module (and everything it pulls
+ * in — node: builtins included) must stay OUT of `src/instrumentation.ts`:
+ * Next's dev fallback compiler builds that entry without node:-scheme support,
+ * so any node: import reachable from it fails the compile and 500s every
+ * request (the local QA `/api/files` regression). `register()` reaches this
+ * module only through a dynamic import inside a statically-pruned
+ * `NEXT_RUNTIME === "nodejs"` branch.
+ */
+
+const RELEASE_ACTIVATION_POLL_MS = 250;
+const HOT_STATE_CUTOVER_STABLE_POLLS = 3;
+const HOT_STATE_CUTOVER_MAX_POLLS = 12;
+interface ActivationTimer {
+  unref?(): unknown;
+}
+
+interface StructuredHostStartupOptions {
+  signal?: AbortSignal;
+  schedule?: (callback: () => void, delayMs: number) => ActivationTimer;
+  initialRetryMs?: number;
+  maxRetryMs?: number;
+  jitterRatio?: number;
+  random?: () => number;
+  waitUntilReady?: boolean;
+}
+
+interface ViewerReleaseActivationOptions {
+  pollMs?: number;
+  schedule?: (callback: () => void, delayMs: number) => ActivationTimer;
+  log?: (...args: unknown[]) => void;
+  fenceRequest?: () => HotStateAuthority | null;
+  onFenceRequested?: (request: HotStateAuthority) => void | Promise<void>;
+  /** A fence this release acknowledged was withdrawn while it stayed current. */
+  onFenceWithdrawn?: () => void | Promise<void>;
+  onDemoted?: (context: { fenced: boolean }) => void | Promise<void>;
+}
+
+interface HotStateCutoverOptions {
+  pollMs?: number;
+  stablePolls?: number;
+  maxPolls?: number;
+  schedule?: (callback: () => void, delayMs: number) => ActivationTimer;
+  legacySignature?: () => string;
+}
+
+export interface HotStateCutoverBoundary {
+  authority: HotStateAuthority | null;
+  reimportLegacy: boolean;
+}
+
+interface CurrentReleaseControllerLoaders {
+  loadFlowPipelineController: () => Promise<{ startFlowPipelineController: () => void }>;
+  /** Optional for the same reason as the loaders below. The stale role
+      mapping pass (docs/design/model-sizing-tiers.md §5). */
+  loadRoleMappingRetirements?: () => Promise<{ applyRoleMappingRetirements: () => unknown }>;
+  loadAccountMigrationController: () => Promise<{ startAccountMigrationController: () => Promise<void> }>;
+  /** Optional so a test can supply the two controllers it exercises and get
+      nothing else. Production always passes it. */
+  loadTelegramReportScheduler?: () => Promise<{ ensureTelegramReportScheduler: () => void }>;
+  /** Optional for the same reason. */
+  loadTelegramBotPoller?: () => Promise<{ ensureTelegramBotPoller: () => void }>;
+  loadExternalRelayPollers?: () => Promise<{ ensureExternalRelayPollers: () => void }>;
+  /** Optional for the same reason. */
+  loadTelegramConnectorBoot?: () => Promise<{ provisionTelegramConnectorAtStartup: () => Promise<unknown> }>;
+  /** Optional for the same reason. */
+  loadStructuredHostRetirement?: () => Promise<{ startStructuredHostRetirement: () => void }>;
+  /** Optional for the same reason. */
+  loadSeatTick?: () => Promise<{ startSeatTick: () => boolean }>;
+  /** Optional for the same reason. */
+  loadDeputySweep?: () => Promise<{ startDeputySweep: () => void }>;
+  /** Optional for the same reason. */
+  loadTempSweep?: () => Promise<{ startTempSweep: () => void }>;
+  loadDiskPressureWatch?: () => Promise<{ startDiskPressureWatch: () => void }>;
+  /** Optional for the same reason. */
+  loadTurboSweep?: () => Promise<{ startTurboSweep: () => void }>;
+  /** Optional for the same reason. */
+  loadWorktreeSweep?: () => Promise<{ startWorktreeSweep: () => void }>;
+  /** Optional for the same reason. */
+  loadAsksClassifier?: () => Promise<{ startAsksClassifier: () => void }>;
+  /** Optional for the same reason. */
+  loadAttentionReconcile?: () => Promise<{ startAttentionReconcile: () => void }>;
+  loadLinkedBoardSync?: () => Promise<{ startLinkedBoardSync: () => void }>;
+  /** Optional for the same reason. */
+  loadDoneSweep?: () => Promise<{ startDoneSweep: () => void }>;
+  loadSeatChannel?: () => Promise<{ startSeatChannel: () => void }>;
+  loadPrototypeDelivery?: () => Promise<{ startPrototypeDeliveryWorker: () => void }>;
+  loadAppConnect?: () => Promise<{ startAppConnectPoller: () => void }>;
+  loadVoiceTimers?: () => Promise<{ startVoiceTimers: () => void }>;
+  loadSelfUpdateAuto?: () => Promise<{ startSelfUpdateAuto: () => Promise<void> | void }>;
+  loadCloudEnvironmentController?: () => Promise<{ startCloudEnvironmentController: () => void }>;
+}
+
+interface ViewerRuntimeActivationSteps {
+  initializeOperatorCapability: () => Promise<void>;
+  runIdentityMigration?: () => Promise<void> | void;
+  runWorktreeRecovery?: () => Promise<void>;
+  runClaudeLoginRecovery?: () => Promise<void>;
+  startStructuredHosts: (() => void) | null;
+  startControllers: () => Promise<void>;
+  publishHotStateActivation: () => void;
+  publishViewerReleaseReady: () => void;
+  prepareBoard?: () => Promise<void>;
+  refineBoard?: () => Promise<unknown>;
+}
+
+export { viewerReleaseOwnsTraffic };
+
+/** Names the release that demoted this Viewer: the durable target that now
+ * appoints its successor. A turn cut by this release records it as the
+ * boundary of the continuation it is owed (#1835). */
+export function viewerReleaseBoundary(
+  readTarget: () => string = () => fs.readFileSync(statePath("viewer-release.json"), "utf8"),
+): string {
+  let target: string;
+  try {
+    target = readTarget();
+  } catch {
+    return `viewer-release:pid-${process.pid}`;
+  }
+  const digest = crypto.createHash("sha256").update(target).digest("hex").slice(0, 16);
+  return `viewer-release:${digest}`;
+}
+
+function legacyHotStateSignature(): string {
+  return ["flows.json", "pipelines.json", "pipelines-archive.json", "workflows.json"].map((name) => {
+    const filename = statePath(name);
+    try {
+      const stat = fs.statSync(filename, { bigint: true });
+      return `${name}:${stat.mtimeNs}:${stat.size}`;
+    } catch {
+      return `${name}:missing`;
+    }
+  }).join("|");
+}
+
+/** A promoted first-SQLite release waits through the predecessor's demotion
+ * poll and imports only after every legacy hot-state file is stable. */
+export async function establishHotStateCutoverBoundary(
+  isCurrent: () => boolean,
+  options: HotStateCutoverOptions = {},
+): Promise<HotStateCutoverBoundary> {
+  const directory = path.dirname(statePath("state.sqlite"));
+  const releaseRevision = hotStateWriterRevision(directory);
+  const targetExists = releaseRevision !== null || fs.existsSync(statePath("viewer-release.json"));
+  if (targetExists && releaseRevision === null) throw new Error("viewer release cannot publish hot-state authority");
+  if (releaseRevision === null) {
+    markStateSqliteCutoverReady(statePath("state.sqlite"));
+    return { authority: null, reimportLegacy: false };
+  }
+  let authority = readHotStateAuthority(directory);
+  if (authority?.mode === "sqlite" && authority.releaseRevision !== releaseRevision) {
+    authority = publishHotStateAuthority(directory, "sqlite", releaseRevision);
+    markStateSqliteCutoverReady(statePath("state.sqlite"));
+    return { authority, reimportLegacy: false };
+  }
+  if (authority?.mode === "sqlite" && authority.releaseRevision === releaseRevision) {
+    markStateSqliteCutoverReady(statePath("state.sqlite"));
+    return { authority, reimportLegacy: false };
+  }
+  if (authority?.mode === "fencing") throw new Error("hot-state cutover cannot replace an active rollback fence");
+  if (authority?.mode !== "preparing" || authority.releaseRevision !== releaseRevision) {
+    authority = publishHotStateAuthority(directory, "preparing", releaseRevision);
+  }
+  const { hotStateMigrationApplied, hotStateMigrationDryRun } = await import("@/lib/state/hotStateMigration");
+  if (hotStateMigrationApplied()) {
+    markStateSqliteCutoverReady(statePath("state.sqlite"));
+    return { authority, reimportLegacy: false };
+  }
+  const pollMs = options.pollMs ?? RELEASE_ACTIVATION_POLL_MS;
+  const stablePolls = options.stablePolls ?? HOT_STATE_CUTOVER_STABLE_POLLS;
+  const maxPolls = options.maxPolls ?? HOT_STATE_CUTOVER_MAX_POLLS;
+  const schedule = options.schedule ?? ((callback, delayMs) => setTimeout(callback, delayMs));
+  const signature = options.legacySignature ?? legacyHotStateSignature;
+  let previous = signature();
+  let stable = 0;
+  for (let poll = 0; poll < maxPolls; poll += 1) {
+    await new Promise<void>((resolve) => schedule(resolve, pollMs).unref?.());
+    if (!isCurrent()) throw new Error("viewer release lost traffic during hot-state cutover");
+    const current = signature();
+    stable = current === previous ? stable + 1 : 0;
+    previous = current;
+    if (stable >= stablePolls) {
+      hotStateMigrationDryRun();
+      markStateSqliteCutoverReady(statePath("state.sqlite"));
+      return { authority, reimportLegacy: true };
+    }
+  }
+  throw new Error("legacy hot-state files did not quiesce during release cutover");
+}
+
+/** Run stateful startup immediately for the current release. A deployment
+ * candidate polls the durable target and activates once promotion appoints it. */
+export async function activateViewerRuntimeWhenCurrent(
+  activate: () => Promise<void>,
+  isCurrent: () => boolean,
+  options: ViewerReleaseActivationOptions = {},
+): Promise<void> {
+  const pollMs = options.pollMs ?? RELEASE_ACTIVATION_POLL_MS;
+  const schedule = options.schedule ?? ((callback, delayMs) => setTimeout(callback, delayMs));
+  const log = options.log ?? console.error;
+  let started = false;
+  let demoted = false;
+  let fenceInProgress = false;
+  let fencedEpoch: number | null = null;
+  const monitor = () => {
+    if (demoted) return;
+    if (started && !isCurrent()) {
+      demoted = true;
+      void Promise.resolve(options.onDemoted?.({ fenced: fencedEpoch !== null })).catch((error) => {
+        log("[viewer release] demotion checkpoint failed", error);
+      });
+      return;
+    }
+    const fence = started ? options.fenceRequest?.() ?? null : null;
+    if (!fence || fence.mode !== "fencing") {
+      if (!fenceInProgress && fencedEpoch !== null) {
+        fencedEpoch = null;
+        void Promise.resolve(options.onFenceWithdrawn?.()).catch((error) => {
+          log("[viewer release] withdrawn fence recovery failed", error);
+        });
+      }
+    } else if (fencedEpoch !== fence.epoch && !fenceInProgress) {
+      fenceInProgress = true;
+      void Promise.resolve(options.onFenceRequested?.(fence)).then(() => {
+        fencedEpoch = fence.epoch;
+      }).catch((error) => {
+        log("[viewer release] hot-state fence checkpoint failed", error);
+      }).finally(() => {
+        fenceInProgress = false;
+      });
+    }
+    schedule(monitor, pollMs).unref?.();
+  };
+  const start = async () => {
+    if (started) return;
+    started = true;
+    schedule(monitor, pollMs).unref?.();
+    await activate();
+  };
+  if (isCurrent()) {
+    await start();
+    return;
+  }
+  const poll = () => {
+    if (started) return;
+    if (!isCurrent()) {
+      schedule(poll, pollMs).unref?.();
+      return;
+    }
+    void start().catch((error) => log("[viewer release] deferred runtime activation failed", error));
+  };
+  schedule(poll, pollMs).unref?.();
+}
+
+/** An install transfer the previous Viewer left between its first write and
+    its cleanup is settled before any later startup step: finished when it
+    committed, undone when not (docs/design/install-memory-transfer.md §4.7).
+    A failure refuses activation, because the install would otherwise admit
+    launches against a half-applied import; the journal stays, and the next
+    start settles the same one. */
+export async function settleInterruptedTransfers(
+  recover: () => Promise<unknown> = async () => (await import("@/lib/transfer/importer")).recoverTransferImportsAtStartup(),
+): Promise<void> {
+  try { await recover(); }
+  catch (error) {
+    throw new Error(`activation refused: an interrupted install transfer could not be settled (${error instanceof Error ? error.message : String(error)})`, { cause: error });
+  }
+}
+
+export function accountControllerDelayMs(env: Readonly<Record<string, string | undefined>> = process.env): number {
+  const configured = Number(env.LLV_ACCOUNT_CONTROLLER_DELAY_MS ?? 0);
+  return Number.isFinite(configured) ? Math.max(0, configured) : 0;
+}
+
+export function scheduleAccountMigrationController(start: () => Promise<void>, delayMs: number): void {
+  const run = () => {
+    start().catch((error) => { console.error("[account migration controller] initial durable reconciliation failed", error); });
+  };
+  const timer = setTimeout(() => {
+    if (delayMs > 0) run();
+    // A second zero-delay timer gives already queued readiness probes a turn.
+    else setTimeout(run, 0).unref?.();
+  }, delayMs);
+  timer.unref?.();
+}
+
+export async function completeViewerReleaseDemotion(
+  checkpoint: () => void | Promise<void>,
+  exit: (code: number) => unknown = (code) => process.exit(code),
+  log: (...args: unknown[]) => void = console.error,
+  releaseStructuredHosts: () => Promise<unknown> = async () => {
+    const { releaseStructuredDeliveryHostsForDemotion } = await import("@/lib/runtime/structuredDeliveryController");
+    await releaseStructuredDeliveryHostsForDemotion();
+  },
+): Promise<void> {
+  let failure: unknown = null;
+  try {
+    await releaseStructuredHosts();
+  } catch (error) {
+    failure = error;
+  }
+  try {
+    await checkpoint();
+  } catch (error) {
+    failure ??= error;
+  }
+  if (failure) {
+    log("[viewer release] demotion cleanup failed", failure);
+    exit(1);
+    return;
+  }
+  exit(0);
+}
+
+export async function initializeHotStateStoresAtStartup(
+  boundary: HotStateCutoverBoundary = { authority: null, reimportLegacy: false },
+  options: { afterCollectionImport?: (collection: string) => void; signal?: AbortSignal } = {},
+): Promise<HotStateAuthority | null> {
+  const [flows, pipelines, workflows] = await Promise.all([
+    import("@/lib/flows/store"),
+    import("@/lib/pipelines/store"),
+    import("@/lib/workflows/store"),
+  ]);
+  await initializeStateCollections(statePath("state.sqlite"), [
+    flows.flowStateCollectionSeed(),
+    ...pipelines.pipelineStateCollectionSeeds(),
+    workflows.workflowStateCollectionSeed(),
+  ], {
+    reimportExisting: boundary.reimportLegacy,
+    ...(options.afterCollectionImport ? { afterCollectionImport: options.afterCollectionImport } : {}),
+  });
+  flows.loadFlows();
+  pipelines.loadPipelines();
+  pipelines.loadArchivedPipelinesForList();
+  workflows.loadWorkflows();
+  // Requests consume the persisted narrow projections from their first call.
+  const { readHistoryProjection } = await import("@/lib/state/historyProjection");
+  await readHistoryProjection(() => undefined, { startup: true, signal: options.signal });
+  // MCP readers cannot install missing receipt indexes in operator state.
+  // Prepare the existing schema and legacy import under the serving owner's
+  // startup fence, before a thread's first task call reaches its worker.
+  const { openAsyncMcpReceiptStore } = await import("@/lib/mcp/server");
+  await waitForStateLock("mcp.receipts.startup", async () => {
+    const receipts = await openAsyncMcpReceiptStore(statePath("mcp-receipts.sqlite"), {
+      legacyFilePath: statePath("mcp-receipts.json"),
+    });
+    receipts.close();
+  }, { signal: options.signal });
+  if (boundary.authority?.mode === "preparing") {
+    return completeHotStatePreparation(path.dirname(statePath("state.sqlite")), boundary.authority);
+  }
+  return boundary.authority;
+}
+
+export async function startCurrentReleaseControllers(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  loaders: CurrentReleaseControllerLoaders = {
+    loadFlowPipelineController: () => import("@/lib/pipelines/controller"),
+    loadAccountMigrationController: () => import("@/lib/accounts/migration/controller"),
+    loadTelegramReportScheduler: () => import("@/lib/telegram/reportRunner"),
+    loadTelegramBotPoller: () => import("@/lib/telegram/bot/service"),
+    loadExternalRelayPollers: () => import("@/lib/externalRelay/poller"),
+    loadTelegramConnectorBoot: () => import("@/lib/telegram/connectorBoot"),
+    loadStructuredHostRetirement: () => import("@/lib/runtime/structuredHostRetirement"),
+    loadSeatTick: () => import("@/lib/monitor/seatTickController"),
+    loadTempSweep: () => import("@/lib/tempSweep"),
+    loadDiskPressureWatch: () => import("@/lib/state/diskPressureWatch"),
+    loadTurboSweep: () => import("@/lib/monitor/turboRuntime"),
+    loadWorktreeSweep: () => import("@/lib/pipelines/worktreeSweep"),
+    loadDeputySweep: () => import("@/lib/orchestrator/deputySweep"),
+    loadRoleMappingRetirements: () => import("@/lib/roles/retirements"),
+    loadAsksClassifier: () => import("@/lib/asks/controller"),
+    loadAttentionReconcile: () => import("@/lib/attention/reconcileController"),
+    loadLinkedBoardSync: () => import("@/lib/links/schedule"),
+    loadDoneSweep: () => import("@/lib/done/sweep"),
+    loadSeatChannel: () => import("@/lib/orchestrator/seatChannel"),
+    loadPrototypeDelivery: () => import("@/lib/prototypeReview/deliveryWorker"),
+    loadAppConnect: () => import("@/lib/forge/appConnect"),
+    loadVoiceTimers: () => import("@/lib/voiceCompanion/voiceTimersServer"),
+    loadSelfUpdateAuto: () => import("@/lib/selfUpdate/auto"),
+    loadCloudEnvironmentController: () => import("@/lib/projects/cloudEnvironmentController"),
+  },
+): Promise<void> {
+  /* Stale role mapping rows (docs/design/model-sizing-tiers.md §5) are reset
+     once, by the release that owns traffic, before its controller launches
+     anything from them. A failure leaves the file as it was. */
+  try {
+    const retirements = await loaders.loadRoleMappingRetirements?.();
+    const outcome = await waitForStateLock("roles.retirements", () => retirements?.applyRoleMappingRetirements() as { state?: string; reset?: string[] } | undefined);
+    if (outcome?.state === "written" && outcome.reset?.length) console.error(`[roles] reset stale mapping rows to their defaults: ${outcome.reset.join(", ")}`);
+  } catch (error) {
+    console.error("[roles] mapping retirement failed", error instanceof Error ? error.name : "unknown");
+  }
+  // Restore a durable update hold before any autonomous launch admission.
+  try {
+    const selfUpdate = await loaders.loadSelfUpdateAuto?.();
+    await selfUpdate?.startSelfUpdateAuto();
+  } catch (error) {
+    console.error("[self-update] auto start failed", error instanceof Error ? error.name : "unknown");
+    const auto = readAuto(statePath("self-update", "auto.json"));
+    // An expired raw lease still has durable custody during recovery. Refuse
+    // autonomous startup until its owner can renew or release that custody.
+    if (activeDrain() || (auto.drain && !auto.drain.overranAt && (auto.enabled || auto.drain.admitted || auto.managedPending))) throw error;
+  }
+  const { startFlowPipelineController } = await loaders.loadFlowPipelineController();
+  startFlowPipelineController();
+  try { (await loaders.loadCloudEnvironmentController?.())?.startCloudEnvironmentController(); }
+  catch { console.error("[cloud environments] preparation controller unavailable"); }
+  /* The shared Telegram connector dies with the viewer container it is a child
+     of (#1133), and the supervisor only ever started one when a consumer asked
+     — so the Daily Report run after a restart was the thing that discovered it
+     was gone, and failed. The release that owns traffic brings it back for an
+     account that already has one. NOT awaited: verifying a connector takes
+     tens of seconds and the release-ready marker must not sit behind it. */
+  try {
+    const connector = await loaders.loadTelegramConnectorBoot?.();
+    if (connector) {
+      void connector.provisionTelegramConnectorAtStartup()
+        .catch((error) => console.error("[telegram connector] boot provisioning failed", error instanceof Error ? error.name : "unknown"));
+    }
+  } catch (error) {
+    console.error("[telegram connector] boot provisioning unavailable", error instanceof Error ? error.name : "unknown");
+  }
+  /* The Daily Report timer (#1086) belongs to the release that owns traffic,
+     like every other controller here. Starting it from the Telegram route
+     alone would mean a standalone Viewer nobody has opened in a browser runs
+     no report and catches up no missed slot. It is idempotent per process, and
+     a failure to start it must not take the other controllers down with it. */
+  try {
+    const telegram = await loaders.loadTelegramReportScheduler?.();
+    telegram?.ensureTelegramReportScheduler();
+  } catch (error) {
+    console.error("[telegram report] scheduler start failed", error instanceof Error ? error.name : "unknown");
+  }
+  /* The Telegram bot's update poller (docs/design/telegram-bot-account.md)
+     reads for a connected bot in the release that owns traffic. It does
+     nothing without a stored token, and its failure stays its own. */
+  try {
+    const bot = await loaders.loadTelegramBotPoller?.();
+    bot?.ensureTelegramBotPoller();
+  } catch (error) {
+    console.error("[telegram bot] poller start failed", error instanceof Error ? error.name : "unknown");
+  }
+  try {
+    const relays = await loaders.loadExternalRelayPollers?.();
+    relays?.ensureExternalRelayPollers();
+  } catch (error) {
+    console.error("[external relay] poller start failed", error instanceof Error ? error.name : "unknown");
+  }
+  /* Automatic structured host retirement (#747). It belongs to the release
+     that owns traffic for a stronger reason than the others: ownership of a
+     host and its live transports are process-scoped state of the process that
+     bound the delivery queue, so this is the only process that can answer the
+     predicate's questions or ask a host to shut down through its own
+     lifecycle. Started before the account-controller switch below, because
+     turning account migration off must not silently stop reclaiming hosts —
+     retirement has its own off switch (`LLV_HOST_RETIREMENT_IDLE_HOURS=0`). */
+  try {
+    const retirement = await loaders.loadStructuredHostRetirement?.();
+    retirement?.startStructuredHostRetirement();
+  } catch (error) {
+    console.error("[host retirement] sweep start failed", error instanceof Error ? error.name : "unknown");
+  }
+  /* The seat tick (#1245). It belongs here for the reason every controller
+     above does — one clock, in the release that owns traffic. Starting here
+     makes this the only process that starts a ticker, but not the only one that
+     is running one: this activation is reached once, and a promoted successor
+     leaves the predecessor alive with its timer armed. So the tick re-asks
+     `viewerReleaseOwnsTraffic` at the top of every sweep and stops its own clock
+     when the answer has turned, which is what makes a cross-process lock
+     unnecessary rather than merely omitted. A rotation hands the tick over with
+     nobody configuring anything, and a Viewer restart resumes it from the
+     durable stamps rather than from a timer that happened to survive. */
+  try {
+    const seatTick = await loaders.loadSeatTick?.();
+    seatTick?.startSeatTick();
+  } catch (error) {
+    console.error("[seat tick] start failed", error instanceof Error ? error.name : "unknown");
+  }
+  /* Turbo (docs/design/turbo-mode.md §2.7): an episode stored on, or ended and
+     not yet returned, resumes from its stored rows after a restart or deploy. */
+  try {
+    const turbo = await loaders.loadTurboSweep?.();
+    turbo?.startTurboSweep();
+  } catch (error) {
+    console.error("[turbo] start failed", error instanceof Error ? error.name : "unknown");
+  }
+  /* The stale temp directory sweep (#1957): a killed test run, capture or
+     stage host leaves its directory behind, and those filled the disk once.
+     One clock is enough, so it runs here with the others; a second release
+     sweeping the same roots would only find nothing left to remove.
+     `LLV_TEMP_SWEEP_MAX_AGE_HOURS=0` turns it off. */
+  try {
+    const pressure = await loaders.loadDiskPressureWatch?.();
+    pressure?.startDiskPressureWatch();
+  } catch (error) {
+    console.error("[disk pressure] watch start failed", error instanceof Error ? error.name : "unknown");
+  }
+  try {
+    const tempSweep = await loaders.loadTempSweep?.();
+    tempSweep?.startTempSweep();
+  } catch (error) {
+    console.error("[temp sweep] start failed", error instanceof Error ? error.name : "unknown");
+  }
+  /* Merged lanes' worktrees (#2202), on the same clock for the same reason.
+     `LLV_WORKTREE_SWEEP=0` turns it off, `dry-run` only reports. */
+  try {
+    const worktreeSweep = await loaders.loadWorktreeSweep?.();
+    worktreeSweep?.startWorktreeSweep();
+  } catch (error) {
+    console.error("[worktree sweep] start failed", error instanceof Error ? error.name : "unknown");
+  }
+  /* "Asks you" (docs/research/attention-classifier.md §7), on the same clock
+     for the same reason. Each sweep reads the switch first; off, it reads one
+     small file and stops. */
+  try {
+    const asks = await loaders.loadAsksClassifier?.();
+    asks?.startAsksClassifier();
+  } catch (error) {
+    console.error("[asks you] start failed", error instanceof Error ? error.name : "unknown");
+  }
+  /* Waits that no longer ask anyone leave «Waiting for you» on their own
+     (docs/design/attention-auto-resolve.md), on the same clock. */
+  try {
+    const reconcile = await loaders.loadAttentionReconcile?.();
+    reconcile?.startAttentionReconcile();
+  } catch (error) {
+    console.error("[attention reconcile] start failed", error instanceof Error ? error.name : "unknown");
+  }
+  /* A seat's deputy that was running when the Viewer stopped still has to end
+     and tell its seat (docs/design/ghost-seat.md §5). The sweep stops itself
+     when nothing is live, so this is one small read on an install that never
+     asks in parallel. */
+  try {
+    const deputySweep = await loaders.loadDeputySweep?.();
+    deputySweep?.startDeputySweep();
+  } catch (error) {
+    console.error("[deputy] sweep start failed", error instanceof Error ? error.name : "unknown");
+  }
+  /* Linked boards (docs/design/linked-installs.md M.5): the machine that
+     typed a pairing code calls each linked install on its own schedule. With
+     no link a tick reads two small files and stops. */
+  try {
+    const linkedBoards = await loaders.loadLinkedBoardSync?.();
+    linkedBoards?.startLinkedBoardSync();
+  } catch (error) {
+    console.error("[linked boards] sync start failed", error instanceof Error ? error.name : "unknown");
+  }
+  /* «Готово» (docs/design/done-section.md §3): finished work is taken into
+     its store on this clock, so an outcome no tab was open for is still there
+     when the operator looks, after its own source has rolled over. */
+  try {
+    const done = await loaders.loadDoneSweep?.();
+    done?.startDoneSweep();
+  } catch (error) {
+    console.error("[done] sweep start failed", error instanceof Error ? error.name : "unknown");
+  }
+  /* The operator's prototype decisions answer as soon as they are saved, and
+     their messages go to the seat from here (docs/design/prototype-review-server.md).
+     The first sweep attempts every decision still owed, so a decision saved
+     while the Viewer restarted or a deploy ran goes out now. */
+  try {
+    const seatChannel = await loaders.loadSeatChannel?.();
+    seatChannel?.startSeatChannel();
+  } catch (error) {
+    console.error("[seat channel] start failed", error instanceof Error ? error.name : "unknown");
+  }
+  try {
+    const prototypeDelivery = await loaders.loadPrototypeDelivery?.();
+    prototypeDelivery?.startPrototypeDeliveryWorker();
+  } catch (error) {
+    console.error("[prototype delivery] start failed", error instanceof Error ? error.name : "unknown");
+  }
+  try { (await loaders.loadAppConnect?.())?.startAppConnectPoller(); }
+  catch (error) { console.error("[forge app connect] start failed", error instanceof Error ? error.name : "unknown"); }
+  /* Voice timers fire whether or not a page is open, and one that came due during a restart fires now. */
+  try {
+    const voiceTimers = await loaders.loadVoiceTimers?.();
+    voiceTimers?.startVoiceTimers();
+  } catch (error) {
+    console.error("[voice timers] start failed", error instanceof Error ? error.name : "unknown");
+  }
+  if (env.LLV_ACCOUNT_CONTROLLER_DISABLED === "1") return;
+  const { startAccountMigrationController } = await loaders.loadAccountMigrationController();
+  scheduleAccountMigrationController(startAccountMigrationController, accountControllerDelayMs(env));
+}
+
+export async function initializeOperatorSpawnCapabilityAtStartup(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+  log: (line: string) => void = (line) => console.error(line),
+): Promise<void> {
+  const { ensureOperatorSpawnCapability, rotateOperatorSpawnCapability } = await import("@/lib/agent/operatorCapability");
+  if (env.LLV_ROTATE_OPERATOR_SPAWN_CAPABILITY === "1") rotateOperatorSpawnCapability();
+  else ensureOperatorSpawnCapability();
+
+  /* NO KEY IS EMITTED, because none exists to emit. Rounds 9–10 printed an operator
+     session secret here — to `/dev/tty` or an inherited descriptor, never to captured
+     output — and the operator pasted it into the tab to unlock designation and voice.
+     That ceremony was rejected after use: it broke one-click manager and one-click
+     voice, and a reload put the tab back behind it. Same-origin is now the operator
+     (see `operatorAuthority`), so startup has nothing secret to hand anyone.
+
+     What remains is the AGENT capability on disk, ensured above: it identifies
+     workers, and identifying a worker is the one distinction still made. */
+  /* Under the CLI launcher its own banner names the URL, with the key when
+     one gates this start. */
+  if (startupDiagnosticsQuiet(env)) return;
+  const port = env.PORT?.trim() || "8898";
+  log(`[viewer] Open http://127.0.0.1:${port}.`);
+}
+
+export function runIdentityWaveMigrationWithoutBlockingStartup(
+  run: () => unknown,
+  log: (...args: unknown[]) => void = console.error,
+  options: {
+    maxAttempts?: number;
+    initialRetryMs?: number;
+    schedule?: (callback: () => void, delayMs: number) => ActivationTimer;
+  } = {},
+): void {
+  const maxAttempts = Math.max(1, Math.floor(options.maxAttempts ?? 3));
+  const initialRetryMs = Math.max(0, options.initialRetryMs ?? 5_000);
+  const schedule = options.schedule ?? ((callback, delayMs) => setTimeout(callback, delayMs));
+  let attempts = 0;
+  const failed = (error: unknown) => {
+    if (attempts >= maxAttempts) {
+      log("[identity-wave] registry migration failed; retry limit reached", { attempt: attempts, error });
+      return;
+    }
+    const retryInMs = initialRetryMs * (2 ** (attempts - 1));
+    log("[identity-wave] registry migration failed; retry scheduled", { attempt: attempts, retryInMs, error });
+    schedule(attempt, retryInMs).unref?.();
+  };
+  const attempt = () => {
+    attempts += 1;
+    try {
+      const result = run();
+      if (result && typeof (result as PromiseLike<unknown>).then === "function") void Promise.resolve(result).catch(failed);
+    } catch (error) { failed(error); }
+  };
+  attempt();
+}
+
+export type StructuredHostStartupErrorCategory =
+  | "runtime-host-unavailable"
+  | "timeout"
+  | "registry-contention"
+  | "transient-io"
+  | "instrumentation-order"
+  | "configuration"
+  | "data-corruption"
+  | "unknown-recoverable";
+
+export interface StructuredHostStartupErrorClassification {
+  disposition: "recoverable" | "terminal";
+  category: StructuredHostStartupErrorCategory;
+  action: string;
+}
+
+const TRANSIENT_IO_CODES = new Set([
+  "EAGAIN",
+  "EBUSY",
+  "ECONNREFUSED",
+  "ECONNRESET",
+  "EINTR",
+  "EIO",
+  "EMFILE",
+  "ENFILE",
+  "ENOENT",
+]);
+
+function startupErrorField(error: unknown, field: "code" | "name" | "message" | "hostKey"): string {
+  if (typeof error !== "object" || error === null || !(field in error)) return "";
+  const value = error[field as keyof typeof error];
+  return typeof value === "string" ? value : "";
+}
+
+/** Known configuration and durable-data failures stop with repair guidance.
+    The fallback class stays recoverable so an unexpected dependency blip
+    cannot permanently remove delivery from a live Viewer process. */
+export function classifyStructuredHostStartupError(
+  error: unknown,
+): StructuredHostStartupErrorClassification {
+  const name = startupErrorField(error, "name");
+  const code = startupErrorField(error, "code");
+  const message = startupErrorField(error, "message");
+  if (error instanceof StructuredRuntimeRequirementError || name === "StructuredRuntimeRequirementError") {
+    return {
+      disposition: "terminal",
+      category: "configuration",
+      action: "Correct the structured-host configuration and restart the Viewer.",
+    };
+  }
+  if (name === "IncompatibleSchemaError" || schemaCompileFailure(error)) {
+    return {
+      disposition: "terminal",
+      category: "configuration",
+      action: "The state database holds a statement this SQLite cannot compile; it is not damaged. Run a Delegatus release that supports this SQLite, then restart the Viewer.",
+    };
+  }
+  if (name === "RegistryParityError"
+    || name === "RegistryBackendIdentityError"
+    || runtimeDataCorruptionCode(error)
+    || /corrupt .* SQLite row|SQLite row is malformed|schema is unsupported/i.test(message)) {
+    return {
+      disposition: "terminal",
+      category: "data-corruption",
+      action: "Repair or restore the reported state data, then restart the Viewer.",
+    };
+  }
+  if (code === "structured-delivery-controller-unavailable") {
+    return {
+      disposition: "recoverable",
+      category: "instrumentation-order",
+      action: "Retry after the process controller publication becomes visible.",
+    };
+  }
+  if (code === "ETIMEDOUT" || /\btimed out\b/i.test(message)) {
+    return {
+      disposition: "recoverable",
+      category: "timeout",
+      action: "Retry after the dependency response window.",
+    };
+  }
+  if (name === "FileTransactionBusyError") {
+    return {
+      disposition: "recoverable",
+      category: "registry-contention",
+      action: "Retry after the active registry transaction releases its lock.",
+    };
+  }
+  if (TRANSIENT_IO_CODES.has(code)) {
+    return {
+      disposition: "recoverable",
+      category: "transient-io",
+      action: "Retry after the local I/O dependency recovers.",
+    };
+  }
+  if (error instanceof RuntimeHostUnavailableError
+    || /^runtime host (?:is unavailable|request cancelled|response exceeds limit|returned invalid JSON|response id mismatch)$/i.test(message)) {
+    return {
+      disposition: "recoverable",
+      category: "runtime-host-unavailable",
+      action: "Retry after the runtime host becomes available.",
+    };
+  }
+  return {
+    disposition: "recoverable",
+    category: "unknown-recoverable",
+    action: "Retry with bounded backoff while the Viewer remains unavailable for structured delivery.",
+  };
+}
+
+export async function runStructuredHostStartup(
+  adopt: () => Promise<unknown>,
+  log: (...args: unknown[]) => void = console.error,
+  options: StructuredHostStartupOptions = {},
+): Promise<void> {
+  const schedule = options.schedule ?? ((callback, delayMs) => setTimeout(callback, delayMs));
+  const maxRetryMs = options.maxRetryMs ?? 300_000;
+  const jitterRatio = Math.min(Math.max(options.jitterRatio ?? 0.2, 0), 1);
+  const random = options.random ?? Math.random;
+  let retryMs = options.initialRetryMs ?? 5_000;
+  let retryPending = false;
+  let running = false;
+  let finished = false;
+  let attempts = 0;
+  let resolveReady: (() => void) | null = null;
+  let rejectReady: ((error: unknown) => void) | null = null;
+  const ready = options.waitUntilReady
+    ? new Promise<void>((resolve, reject) => { resolveReady = resolve; rejectReady = reject; })
+    : null;
+
+  const attempt = async (): Promise<void> => {
+    if (running || finished) return;
+    running = true;
+    attempts += 1;
+    try {
+      options.signal?.throwIfAborted();
+      await adopt();
+      options.signal?.throwIfAborted();
+      markStructuredHostStartupReady();
+      finished = true;
+      options.signal?.removeEventListener("abort", aborted);
+      resolveReady?.();
+      if (attempts > 1) log("[structured hosts] startup adoption recovered", { attempts });
+    } catch (error) {
+      if (options.signal?.aborted) {
+        markStructuredHostStartupFailed();
+        finished = true;
+        rejectReady?.(error);
+        throw error;
+      }
+      const classification = classifyStructuredHostStartupError(error);
+      markStructuredHostStartupFailed(classification.category);
+      const diagnostic = {
+        message: redactBounded(startupErrorField(error, "message") || String(error), 1_000),
+        hostKey: startupErrorField(error, "hostKey") || null,
+      };
+      if (classification.disposition === "terminal") {
+        finished = true;
+        options.signal?.removeEventListener("abort", aborted);
+        log("[structured hosts] startup adoption failed", {
+          ...diagnostic,
+          category: classification.category,
+          attempt: attempts,
+          action: classification.action,
+        });
+        rejectReady?.(error);
+        throw error;
+      }
+      if (retryPending) return;
+      const jitter = 1 + ((Math.min(Math.max(random(), 0), 1) * 2) - 1) * jitterRatio;
+      const delayMs = Math.min(maxRetryMs, Math.max(0, Math.round(retryMs * jitter)));
+      retryMs = Math.min(retryMs * 2, maxRetryMs);
+      retryPending = true;
+      log("[structured hosts] startup adoption failed; retry scheduled", {
+        ...diagnostic,
+        category: classification.category, attempt: attempts, retryInMs: delayMs,
+      });
+      schedule(() => {
+        if (!retryPending || running || finished) return;
+        retryPending = false;
+        // The attempt logs its classified failure; avoid duplicating it or
+        // exposing an exception payload in a second log line.
+        void attempt().catch(() => {});
+      }, delayMs).unref?.();
+    } finally {
+      running = false;
+    }
+  };
+
+  const aborted = () => {
+    if (finished) return;
+    markStructuredHostStartupFailed();
+    // An executing attempt must settle before retirement can checkpoint.
+    if (retryPending) rejectReady?.(options.signal?.reason);
+  };
+  options.signal?.addEventListener("abort", aborted, { once: true });
+
+  if (ready) {
+    try { await Promise.all([attempt(), ready]); }
+    finally { options.signal?.removeEventListener("abort", aborted); }
+    return;
+  }
+  await attempt();
+}
+
+export async function completeViewerRuntimeActivation(
+  steps: ViewerRuntimeActivationSteps,
+): Promise<void> {
+  await steps.initializeOperatorCapability();
+  await steps.runIdentityMigration?.();
+  steps.publishHotStateActivation();
+  await steps.runClaudeLoginRecovery?.();
+  await steps.runWorktreeRecovery?.();
+  const { retireLegacyCodexMemoryHooksAtStartup } = await import("@/lib/memory/hookMigration");
+  await retireLegacyCodexMemoryHooksAtStartup();
+  steps.startStructuredHosts?.();
+  await steps.prepareBoard?.();
+  await steps.startControllers();
+  steps.publishViewerReleaseReady();
+  // A saved summary already makes the board readable. Fresh attention facts
+  // refine it afterwards; their scan must not delay the first document.
+  void steps.refineBoard?.().catch(error => {
+    console.error("[attention reconcile] startup refinement failed", error instanceof Error ? error.name : "unknown");
+  });
+}
+
+/** Check every state database before a store opens one (#1870 slice 10):
+    a damaged one is replaced by its newest good backup, or starts empty. The
+    returned `start` raises the board cards and arms the backup timer once the
+    release is ready. A failed schema recovery blocks store initialization. */
+export async function checkStateDatabasesBeforeStores(
+  stateDirectory: string,
+): Promise<{ start(ownsTraffic: () => boolean): void }> {
+  const { checkStateDatabasesInWorker, startStateDurability, SchemaRecoveryError } = await import("@/lib/state/durability");
+  try {
+    const incidents = await checkStateDatabasesInWorker(stateDirectory);
+    return { start: (ownsTraffic) => { startStateDurability({ stateDirectory, incidents, ownsTraffic }); } };
+  } catch (error) {
+    if (error instanceof SchemaRecoveryError) throw error;
+    console.error("[state durability] activation check failed", error instanceof Error ? error.message : String(error));
+    return { start: () => {} };
+  }
+}
+
+/** Retirement waits for startup mutations already admitted, and a late result
+    cannot advance activation after its controller has aborted. */
+export function createViewerStartupBarrier(controller: AbortController) {
+  const pending = new Set<Promise<unknown>>();
+  return {
+    run<T>(work: () => Promise<T>): Promise<T> {
+      const operation = (async () => {
+        controller.signal.throwIfAborted();
+        const result = await work();
+        controller.signal.throwIfAborted();
+        return result;
+      })();
+      pending.add(operation);
+      void operation.then(() => pending.delete(operation), () => pending.delete(operation));
+      return operation;
+    },
+    async quiesce(reason: Error): Promise<void> {
+      controller.abort(reason);
+      await Promise.allSettled([...pending]);
+    },
+  };
+}
+
+/** The full node-runtime startup sequence `src/instrumentation.ts` defers to. */
+/**
+ * The remembered phone-access choice gates this process before it serves a
+ * single request (#2024): a Docker release container is started by
+ * `next start` with no launcher in front of it, while the tailnet mapping
+ * stays live in tailscaled across every deploy and restart. A gate that
+ * cannot be put in place stops the process instead of serving ungated.
+ */
+export async function gatePhoneAccessBeforeServing(
+  exit: (code: number) => never = process.exit,
+  log: (line: string) => void = console.error,
+): Promise<void> {
+  const { PhoneGateRefusal, restorePhoneAccessGate, restoreLinksGate } = await import("@/lib/access/phoneAccess");
+  try {
+    await restoreLinksGate();
+    await restorePhoneAccessGate();
+  } catch (error) {
+    if (!(error instanceof PhoneGateRefusal)) throw error;
+    log(`[phone access] phone access is on and the access key cannot be put in place (${error.message}); refusing to serve the tailnet ungated. Fix the key file, or remove the phone-access file beside it to turn phone access off.`);
+    exit(78);
+  }
+}
+
+/** The identity gate in the proxy verifies an agent's capability against the
+    registry (sign-in-and-team §4.2), through a lookup installed here because
+    the proxy's own bundle must not import the registry. Installed before the
+    Viewer serves anything; the registry itself opens on the first lookup. */
+export async function installSpawnCapabilityResolverAtStartup(): Promise<void> {
+  const [{ installSpawnCapabilityResolver }, { agentRegistry }] = await Promise.all([
+    import("@/lib/agent/callerClaims"),
+    import("@/lib/agent/registry"),
+  ]);
+  installSpawnCapabilityResolver((digest) => agentRegistry().conversationIdForSpawnCapabilityDigest(digest));
+}
+
+export async function registerViewerRuntime(): Promise<void> {
+  viewerLoopMonitor.start();
+  // The validated persisted catalog is prepared without contacting any server.
+  void import("./voiceTools/hub").then(({ voiceToolHub }) => voiceToolHub().store.load())
+    .catch(() => console.error("[voice-tools] REGISTRY_UNAVAILABLE"));
+  // Background diagnostics never hold readiness or reach the runtime host.
+  void import("./loopProfilerServing").then(({ startServingLoopProfiler }) => startServingLoopProfiler(viewerLoopMonitor)).catch(() => {});
+  await installServingNextRenderMonitor();
+  discardUnsupportedApiCredentials();
+
+  await installSpawnCapabilityResolverAtStartup();
+  await gatePhoneAccessBeforeServing();
+  // Next loads the generated App Route separately from its userland module.
+  // Prepare that wrapper too: on a large build requirePage otherwise spends
+  // another second loading chunks on the first board request. The production
+  // launcher's cwd is the build root, as it is for the projection workers.
+  if (process.env.NODE_ENV === "production") {
+    const compiledRoute = path.join(process.cwd(), ".next/server/app/api/files/route.js");
+    // Keep this native require outside webpack's source dependency graph:
+    // the generated route only exists after that graph has been built.
+    const { createRequire } = await import(/* webpackIgnore: true */ "node:module");
+    const compiled = createRequire(path.join(process.cwd(), "package.json"))(compiledRoute) as {
+      routeModule: { ensureUserland(): Promise<void> };
+    };
+    // Next 16 loads App Route userland lazily, even after requirePage returns.
+    await compiled.routeModule.ensureUserland();
+  }
+  // Every candidate prepares the read-only board path before Next can serve
+  // it. Activation starts after the proxy appoints a release, which is too
+  // late to pay the route's module loading on its first board request.
+  const { prepareBoardSummary } = await import("@/app/api/files/operatorProjection");
+  await prepareBoardSummary();
+  const isCurrent = () => viewerReleaseOwnsTraffic();
+  const hotStateDirectory = path.dirname(statePath("state.sqlite"));
+  const releaseRevision = () => hotStateWriterRevision(hotStateDirectory);
+  let activatedReleaseRevision: string | null = null;
+  const startupAbort = new AbortController();
+  const startupBarrier = createViewerStartupBarrier(startupAbort);
+  const quiesceStartup = async () => {
+    await startupBarrier.quiesce(new Error("structured startup retired by release handover"));
+  };
+  const assertStartupActive = () => {
+    // Observe durable retirement at every phase/batch boundary, including
+    // before the monitor's next poll and after an awaited transcript refresh.
+    if (!isCurrent() || readHotStateAuthority(hotStateDirectory)?.mode === "fencing") {
+      startupAbort.abort(new Error("structured startup lost release authority"));
+    }
+    startupAbort.signal.throwIfAborted();
+  };
+  const releaseHosts = async () => {
+    const { stopRecordedCheckObserver } = await import("@/lib/recordedChecks/observer");
+    stopRecordedCheckObserver();
+    const { releaseStructuredHostsForViewerDemotion } = await import("@/lib/runtime/startup");
+    await releaseStructuredHostsForViewerDemotion({ boundary: viewerReleaseBoundary() });
+  };
+  await activateViewerRuntimeWhenCurrent(async () => {
+    /* This callback runs only in the process that owns the release and is
+       about to serve traffic. It is the one place a state-mutating startup
+       step — the #1870 imports, their rollback mirrors, the durability
+       checks — is allowed to run at all; everywhere else the barrier refuses
+       (#1905, a lane's `next build` importing the live account files). */
+    openStateMutationActivation();
+    const boundary = await establishHotStateCutoverBoundary(isCurrent);
+    activatedReleaseRevision = boundary.authority?.releaseRevision ?? null;
+    assertStartupActive();
+    const { startManagedRetirementGuard } = await import("@/lib/state/managedRetirementGuard");
+    await startManagedRetirementGuard(hotStateDirectory, activatedReleaseRevision);
+    const durability = await startupBarrier.run(() => checkStateDatabasesBeforeStores(hotStateDirectory));
+    assertStartupActive();
+    await startupBarrier.run(async () => {
+      const { prepareDeliveryLedgerIndexes } = await import("@/lib/memory/deliveryLedger");
+      await prepareDeliveryLedgerIndexes();
+    });
+    assertStartupActive();
+    const { sweepOldLearnedRulesFiles } = await import("@/lib/memory/roleLaunch");
+    try { sweepOldLearnedRulesFiles(); } catch { console.warn("[role-memory] old launch-file cleanup unavailable"); }
+    const { startRoleSelectionRetention } = await import("@/lib/memory/roleSelectionRetention");
+    startRoleSelectionRetention();
+    const authority = await initializeHotStateStoresAtStartup(boundary, { signal: startupAbort.signal });
+    const { ensureLegacyCollectionsImported } = await import("@/lib/state/legacyCollections");
+    await ensureLegacyCollectionsImported();
+    await startupBarrier.run(() => settleInterruptedTransfers());
+    const { prepareAgentRegistry } = await import("@/lib/agent/registry");
+    await startupBarrier.run(() => viewerLoopMonitor.run("registry.prepare", async () => {
+      const registry = await prepareAgentRegistry(startupAbort.signal);
+      await registry.prepareReadOnlySnapshot(startupAbort.signal);
+    }));
+    assertStartupActive();
+    const { cleanupFinishedWorkAtStartup } = await import("@/lib/attention/finishedWorkCleanup");
+    await startupBarrier.run(() => cleanupFinishedWorkAtStartup(undefined, assertStartupActive));
+    assertStartupActive();
+    let activatedAuthority: HotStateAuthority | null = null;
+    const { retireCuratorPlaceholdersAtStartup } = await import("@/lib/memory/curation/cleanup");
+    await startupBarrier.run(() => retireCuratorPlaceholdersAtStartup(undefined, assertStartupActive));
+    const { retireSeatRecoveryPlaceholdersAtStartup } = await import("@/lib/tasks/seatRecoveryCleanup");
+    await startupBarrier.run(() => retireSeatRecoveryPlaceholdersAtStartup(undefined, assertStartupActive));
+    assertStartupActive();
+    await completeViewerRuntimeActivation({
+      initializeOperatorCapability: initializeOperatorSpawnCapabilityAtStartup,
+      runWorktreeRecovery: async () => {
+        const { runWorktreeRecoveryAtStartup } = await import("@/lib/projects/worktreeBackfill");
+        await runWorktreeRecoveryAtStartup();
+      },
+      runClaudeLoginRecovery: async () => {
+        const { recoverClaudeLoginsAtStartup } = await import("@/lib/accounts/claudeLogin");
+        await recoverClaudeLoginsAtStartup();
+      },
+      runIdentityMigration: async () => {
+        const { runIdentityWaveMigrationAtStartupOffLoop } = await import("@/lib/agent/identityWaveStartup");
+        runIdentityWaveMigrationWithoutBlockingStartup(runIdentityWaveMigrationAtStartupOffLoop);
+      },
+      startStructuredHosts: structuredHostsEnabled()
+        ? () => {
+            const startup = startupBarrier.run(async () => {
+              const { adoptStructuredHostsAtStartup } = await import("@/lib/runtime/startup");
+              await runStructuredHostStartup(
+                () => adoptStructuredHostsAtStartup({ assertActive: assertStartupActive, signal: startupAbort.signal }),
+                console.error, { waitUntilReady: true, signal: startupAbort.signal },
+              );
+            });
+            void startup.catch((error) => console.error("[structured hosts] background startup aborted", error));
+          }
+        : null,
+      prepareBoard: async () => {
+        assertStartupActive();
+        await startupBarrier.run(() => prepareBoardSummary(true));
+        assertStartupActive();
+      },
+      refineBoard: () => startupBarrier.run(() => viewerLoopMonitor.run("attention.reconcile", async () => {
+        const { reconcileAttentionOnce } = await import("@/lib/attention/reconcileController");
+        assertStartupActive();
+        await reconcileAttentionOnce(undefined, assertStartupActive);
+        assertStartupActive();
+      })),
+      startControllers: async () => {
+        await startCurrentReleaseControllers();
+        const { startRecordedCheckObserver } = await import("@/lib/recordedChecks/observer");
+        await startRecordedCheckObserver();
+      },
+      publishHotStateActivation: () => {
+        if (authority) activatedAuthority = markHotStateActivationReady(hotStateDirectory, authority);
+        // A predecessor adapter launches by port. Once this process claims
+        // activation, pin its own revision for every separately loaded bundle.
+        if (activatedAuthority?.releaseRevision) {
+          process.env.LLV_HOT_STATE_RELEASE_REVISION = activatedAuthority.releaseRevision;
+          process.env.DELEGATUS_HOT_STATE_RELEASE_REVISION = activatedAuthority.releaseRevision;
+        }
+      },
+      publishViewerReleaseReady: () => {
+        if (activatedAuthority) markViewerReleaseReady(hotStateDirectory, activatedAuthority);
+      },
+    });
+    durability.start(isCurrent);
+    const { startInstallPing } = await import("@/lib/telemetry/sender");
+    const { productionModePorts } = await import("@/lib/selfUpdate/mode");
+    const { runtimeHostClient } = await import("@/lib/runtime/client");
+    startInstallPing(productionModePorts(runtimeHostClient()));
+  }, isCurrent, {
+    fenceRequest: () => {
+      const revision = releaseRevision();
+      const authority = readHotStateAuthority(hotStateDirectory);
+      return revision !== null
+        && authority?.mode === "fencing"
+        && authority.releaseRevision === revision
+        ? authority
+        : null;
+    },
+    onFenceRequested: async (request) => {
+      await quiesceStartup();
+      await releaseHosts();
+      const { checkpointHotStateRollbackMirrorsInWorker } = await import("@/lib/state/durability");
+      const revisions = await viewerLoopMonitor.run("state.rollback-checkpoint", () => checkpointHotStateRollbackMirrorsInWorker(hotStateDirectory));
+      acknowledgeHotStateFence(hotStateDirectory, request, revisions);
+    },
+    /* A cancelled deployment restores this release's authority but leaves the
+       rollback mirrors writable, so an older release's MCP process could write
+       one nothing reads. Re-running the import folds such writes in and puts
+       the tombstones back. */
+    onFenceWithdrawn: async () => {
+      const revision = releaseRevision();
+      const authority = readHotStateAuthority(hotStateDirectory);
+      if (!isCurrent() || revision === null || authority?.mode !== "sqlite" || authority.releaseRevision !== revision) return;
+      const { ensureLegacyCollectionsImported } = await import("@/lib/state/legacyCollections");
+      await ensureLegacyCollectionsImported();
+    },
+    onDemoted: async ({ fenced }) => {
+      (await import("@/lib/projects/cloudEnvironmentController")).stopCloudEnvironmentController();
+      try {
+        const relays = await import("@/lib/externalRelay/poller");
+        relays.stopExternalRelayPollers();
+        const { declineHeldRelayRequests } = await import("@/lib/externalRelay/hold");
+        await declineHeldRelayRequests(5000);
+      } catch (error) {
+        console.error("[external relay] poller stop failed", error instanceof Error ? error.name : "unknown");
+      }
+      /* The successor owns the Telegram connector from here: this Viewer
+         stops starting or replacing one and ends the runner it started. */
+      try {
+        const connector = await import("@/lib/telegram/connector");
+        await connector.retireTelegramConnectorSupervisor();
+      } catch (error) {
+        console.error("[telegram connector] retirement failed", error instanceof Error ? error.name : "unknown");
+      }
+      await quiesceStartup();
+      await completeViewerReleaseDemotion(async () => {
+        if (fenced) return;
+        const authority = readHotStateAuthority(hotStateDirectory);
+        if (!activatedReleaseRevision
+          || authority?.releaseRevision !== activatedReleaseRevision
+          || (authority.mode !== "sqlite" && authority.mode !== "fencing")) return;
+        await checkpointHotStateRollbackMirrorsForDemotion();
+      }, undefined, undefined, releaseHosts);
+    },
+  });
+}

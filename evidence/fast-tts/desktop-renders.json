@@ -1,0 +1,50 @@
+[
+  {
+    "viewport": 1440,
+    "scheme": "light",
+    "idle": {
+      "x": 1336,
+      "right": 1360,
+      "width": 24,
+      "height": 24,
+      "barHeight": 50,
+      "titleOverlap": false
+    },
+    "sharedStop": true,
+    "pageErrors": []
+  },
+  {
+    "viewport": 1440,
+    "scheme": "dark",
+    "idle": {
+      "x": 1336,
+      "right": 1360,
+      "width": 24,
+      "height": 24,
+      "barHeight": 50,
+      "titleOverlap": false
+    },
+    "sharedStop": true,
+    "pageErrors": []
+  },
+  {
+    "scheme": "light",
+    "narrowDockWidth": 360,
+    "control": {
+      "x": 370.078125,
+      "y": 74,
+      "width": 24,
+      "height": 24
+    }
+  },
+  {
+    "scheme": "dark",
+    "narrowDockWidth": 360,
+    "control": {
+      "x": 370.078125,
+      "y": 74,
+      "width": 24,
+      "height": 24
+    }
+  }
+]

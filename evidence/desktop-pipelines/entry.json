@@ -1,0 +1,672 @@
+{
+  "revision": "working-tree",
+  "recordedAt": "2026-11-07T22:35:40.114Z",
+  "command": "LLV_KANBAN_BROWSER_TEST=1 bun test src/components/kanban/kanbanBoard.browser.test.tsx -t 'desktop entry and picker'",
+  "sources": {
+    "src/components/pipelines/PipelineTemplatePicker.tsx": "37d10845b67ece26df780b4db4e543ddc7f8d4cfb061a6e1a8a4e7b9eadd89e8",
+    "src/fork/pipelines/TemplateLibraryControls.tsx": "a1f5b5c0f32463b8a0088793772c9dac8a11a5f5f01dbff5cdba1b4f5ed562a6",
+    "src/fork/pipelines/desktop.css": "970fd1938b93ffadbf5845444a3532a0e05e1845a270d34360b5d4ac738ee523",
+    "src/app/globals.css": "360edc2ac0b5e08497cd422048d6ff4d73d2acec47749d9d3d2b19653c764a53",
+    "src/fork/pipelines/EditNotice.tsx": "3bc5d7133507b347febd4796a6f5049b26787750f5e54e4dd7a2c612ee888177",
+    "src/fork/pipelines/editActivity.ts": "4a0d3b1763573f959decaf9bec7f05c878c7a7eb0d9e450981261326ca0ed71a",
+    "src/lib/i18n/fork.en.ts": "ec49004fe2474a4f586b3d75e4557e7fd4a88a5c0111df2c7cb7718e7561e6e1",
+    "src/lib/i18n/fork.uk.ts": "256d89c0fb8ac5f0302d8b4819ee1f50b4c55f840da749dd3076148d47ebee11",
+    "src/components/kanban/kanbanBoard.browser.test.tsx": "14ae6583a42324ba739587cb996b5829381797f13baa1fab349bbd7f2a357d73",
+    "src/components/kanban/issue1695Evidence.fixture.tsx": "9a6d6a299e0f0bb30cb61dc26a5df97396157452e9c9c80cd0c057949d709bfb",
+    "src/components/kanban/KanbanBoard.tsx": "909f1d299662bb5a854794344b395717e2f5f01e46462accae23476bf00c3743",
+    "src/components/ProjectDashboard.tsx": "7bdfc5a8416f1e19cfcc2e695d1286db7401b03b37f4ed2763c63d30e8e086bd",
+    "src/fork/palette/CommandPalette.tsx": "b5bd7513aa77552d546ce0bf0058d6bfc49291ba0cf6523413d72b25c16bb74d",
+    "src/fork/palette/items.ts": "7618cd097da54f63309801284cab5e0485e456e1dc33a6dc231bdd255eee7ade",
+    "src/fork/pipelines/NewPipelineButton.tsx": "314d133dec9db0e3d57f7680cd83204be1b48ca5a9c2cae1c63120cee92d11b8"
+  },
+  "frames": [
+    {
+      "width": 560,
+      "locale": "en",
+      "theme": "light",
+      "geometry": {
+        "box": {
+          "left": 425.09375,
+          "right": 548,
+          "top": 55.5,
+          "bottom": 87.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 210,
+        "laneWidth": 236
+      },
+      "screenshots": [
+        "560-en-light-entry.png",
+        "560-en-light-picker.png",
+        "560-en-light-picker-bottom.png",
+        "560-en-light-palette.png"
+      ]
+    },
+    {
+      "width": 560,
+      "locale": "en",
+      "theme": "dark",
+      "geometry": {
+        "box": {
+          "left": 425.09375,
+          "right": 548,
+          "top": 55.5,
+          "bottom": 87.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 210,
+        "laneWidth": 236
+      },
+      "screenshots": [
+        "560-en-dark-entry.png",
+        "560-en-dark-picker.png",
+        "560-en-dark-picker-bottom.png",
+        "560-en-dark-palette.png"
+      ]
+    },
+    {
+      "width": 560,
+      "locale": "uk",
+      "theme": "light",
+      "geometry": {
+        "box": {
+          "left": 399.796875,
+          "right": 548,
+          "top": 55.5,
+          "bottom": 87.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 210,
+        "laneWidth": 236
+      },
+      "screenshots": [
+        "560-uk-light-entry.png",
+        "560-uk-light-picker.png",
+        "560-uk-light-picker-bottom.png",
+        "560-uk-light-palette.png"
+      ]
+    },
+    {
+      "width": 560,
+      "locale": "uk",
+      "theme": "dark",
+      "geometry": {
+        "box": {
+          "left": 399.796875,
+          "right": 548,
+          "top": 55.5,
+          "bottom": 87.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 210,
+        "laneWidth": 236
+      },
+      "screenshots": [
+        "560-uk-dark-entry.png",
+        "560-uk-dark-picker.png",
+        "560-uk-dark-picker-bottom.png",
+        "560-uk-dark-palette.png"
+      ]
+    },
+    {
+      "width": 700,
+      "locale": "en",
+      "theme": "light",
+      "geometry": {
+        "box": {
+          "left": 565.09375,
+          "right": 688,
+          "top": 55.5,
+          "bottom": 87.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 350,
+        "laneWidth": 376
+      },
+      "screenshots": [
+        "700-en-light-entry.png",
+        "700-en-light-picker.png",
+        "700-en-light-picker-bottom.png",
+        "700-en-light-palette.png"
+      ]
+    },
+    {
+      "width": 700,
+      "locale": "en",
+      "theme": "dark",
+      "geometry": {
+        "box": {
+          "left": 565.09375,
+          "right": 688,
+          "top": 55.5,
+          "bottom": 87.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 350,
+        "laneWidth": 376
+      },
+      "screenshots": [
+        "700-en-dark-entry.png",
+        "700-en-dark-picker.png",
+        "700-en-dark-picker-bottom.png",
+        "700-en-dark-palette.png"
+      ]
+    },
+    {
+      "width": 700,
+      "locale": "uk",
+      "theme": "light",
+      "geometry": {
+        "box": {
+          "left": 539.796875,
+          "right": 688,
+          "top": 55.5,
+          "bottom": 87.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 350,
+        "laneWidth": 376
+      },
+      "screenshots": [
+        "700-uk-light-entry.png",
+        "700-uk-light-picker.png",
+        "700-uk-light-picker-bottom.png",
+        "700-uk-light-palette.png"
+      ]
+    },
+    {
+      "width": 700,
+      "locale": "uk",
+      "theme": "dark",
+      "geometry": {
+        "box": {
+          "left": 539.796875,
+          "right": 688,
+          "top": 55.5,
+          "bottom": 87.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 350,
+        "laneWidth": 376
+      },
+      "screenshots": [
+        "700-uk-dark-entry.png",
+        "700-uk-dark-picker.png",
+        "700-uk-dark-picker-bottom.png",
+        "700-uk-dark-palette.png"
+      ]
+    },
+    {
+      "width": 1000,
+      "locale": "en",
+      "theme": "light",
+      "geometry": {
+        "box": {
+          "left": 865.09375,
+          "right": 988,
+          "top": 55.5,
+          "bottom": 87.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 205.515625,
+        "laneWidth": 676
+      },
+      "screenshots": [
+        "1000-en-light-entry.png",
+        "1000-en-light-picker.png",
+        "1000-en-light-picker-bottom.png",
+        "1000-en-light-palette.png"
+      ]
+    },
+    {
+      "width": 1000,
+      "locale": "en",
+      "theme": "dark",
+      "geometry": {
+        "box": {
+          "left": 865.09375,
+          "right": 988,
+          "top": 55.5,
+          "bottom": 87.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 205.515625,
+        "laneWidth": 676
+      },
+      "screenshots": [
+        "1000-en-dark-entry.png",
+        "1000-en-dark-picker.png",
+        "1000-en-dark-picker-bottom.png",
+        "1000-en-dark-palette.png"
+      ]
+    },
+    {
+      "width": 1000,
+      "locale": "uk",
+      "theme": "light",
+      "geometry": {
+        "box": {
+          "left": 839.796875,
+          "right": 988,
+          "top": 55.5,
+          "bottom": 87.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 243.90625,
+        "laneWidth": 676
+      },
+      "screenshots": [
+        "1000-uk-light-entry.png",
+        "1000-uk-light-picker.png",
+        "1000-uk-light-picker-bottom.png",
+        "1000-uk-light-palette.png"
+      ]
+    },
+    {
+      "width": 1000,
+      "locale": "uk",
+      "theme": "dark",
+      "geometry": {
+        "box": {
+          "left": 839.796875,
+          "right": 988,
+          "top": 55.5,
+          "bottom": 87.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 243.90625,
+        "laneWidth": 676
+      },
+      "screenshots": [
+        "1000-uk-dark-entry.png",
+        "1000-uk-dark-picker.png",
+        "1000-uk-dark-picker-bottom.png",
+        "1000-uk-dark-palette.png"
+      ]
+    },
+    {
+      "width": 1220,
+      "locale": "en",
+      "theme": "light",
+      "geometry": {
+        "box": {
+          "left": 587.03125,
+          "right": 709.9375,
+          "top": 7.5,
+          "bottom": 39.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 205.515625,
+        "laneWidth": 428
+      },
+      "screenshots": [
+        "1220-en-light-entry.png",
+        "1220-en-light-picker.png",
+        "1220-en-light-picker-bottom.png",
+        "1220-en-light-palette.png"
+      ]
+    },
+    {
+      "width": 1220,
+      "locale": "en",
+      "theme": "dark",
+      "geometry": {
+        "box": {
+          "left": 587.03125,
+          "right": 709.9375,
+          "top": 7.5,
+          "bottom": 39.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 205.515625,
+        "laneWidth": 428
+      },
+      "screenshots": [
+        "1220-en-dark-entry.png",
+        "1220-en-dark-picker.png",
+        "1220-en-dark-picker-bottom.png",
+        "1220-en-dark-palette.png"
+      ]
+    },
+    {
+      "width": 1220,
+      "locale": "uk",
+      "theme": "light",
+      "geometry": {
+        "box": {
+          "left": 572.5625,
+          "right": 720.765625,
+          "top": 7.5,
+          "bottom": 39.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 138.125,
+        "laneWidth": 428
+      },
+      "screenshots": [
+        "1220-uk-light-entry.png",
+        "1220-uk-light-picker.png",
+        "1220-uk-light-picker-bottom.png",
+        "1220-uk-light-palette.png"
+      ]
+    },
+    {
+      "width": 1220,
+      "locale": "uk",
+      "theme": "dark",
+      "geometry": {
+        "box": {
+          "left": 572.5625,
+          "right": 720.765625,
+          "top": 7.5,
+          "bottom": 39.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 138.125,
+        "laneWidth": 428
+      },
+      "screenshots": [
+        "1220-uk-dark-entry.png",
+        "1220-uk-dark-picker.png",
+        "1220-uk-dark-picker-bottom.png",
+        "1220-uk-dark-palette.png"
+      ]
+    },
+    {
+      "width": 1440,
+      "locale": "en",
+      "theme": "light",
+      "geometry": {
+        "box": {
+          "left": 807.03125,
+          "right": 929.9375,
+          "top": 7.5,
+          "bottom": 39.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 205.515625,
+        "laneWidth": 428
+      },
+      "screenshots": [
+        "1440-en-light-entry.png",
+        "1440-en-light-picker.png",
+        "1440-en-light-picker-bottom.png",
+        "1440-en-light-palette.png"
+      ]
+    },
+    {
+      "width": 1440,
+      "locale": "en",
+      "theme": "dark",
+      "geometry": {
+        "box": {
+          "left": 807.03125,
+          "right": 929.9375,
+          "top": 7.5,
+          "bottom": 39.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 205.515625,
+        "laneWidth": 428
+      },
+      "screenshots": [
+        "1440-en-dark-entry.png",
+        "1440-en-dark-picker.png",
+        "1440-en-dark-picker-bottom.png",
+        "1440-en-dark-palette.png"
+      ]
+    },
+    {
+      "width": 1440,
+      "locale": "uk",
+      "theme": "light",
+      "geometry": {
+        "box": {
+          "left": 778.40625,
+          "right": 926.609375,
+          "top": 7.5,
+          "bottom": 39.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 138.125,
+        "laneWidth": 428
+      },
+      "screenshots": [
+        "1440-uk-light-entry.png",
+        "1440-uk-light-picker.png",
+        "1440-uk-light-picker-bottom.png",
+        "1440-uk-light-palette.png"
+      ]
+    },
+    {
+      "width": 1440,
+      "locale": "uk",
+      "theme": "dark",
+      "geometry": {
+        "box": {
+          "left": 778.40625,
+          "right": 926.609375,
+          "top": 7.5,
+          "bottom": 39.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 138.125,
+        "laneWidth": 428
+      },
+      "screenshots": [
+        "1440-uk-dark-entry.png",
+        "1440-uk-dark-picker.png",
+        "1440-uk-dark-picker-bottom.png",
+        "1440-uk-dark-palette.png"
+      ]
+    },
+    {
+      "width": 1502,
+      "locale": "en",
+      "theme": "light",
+      "geometry": {
+        "box": {
+          "left": 865.03125,
+          "right": 987.9375,
+          "top": 7.5,
+          "bottom": 39.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 205.515625,
+        "laneWidth": 454
+      },
+      "screenshots": [
+        "1502-en-light-entry.png",
+        "1502-en-light-picker.png",
+        "1502-en-light-picker-bottom.png",
+        "1502-en-light-palette.png"
+      ]
+    },
+    {
+      "width": 1502,
+      "locale": "en",
+      "theme": "dark",
+      "geometry": {
+        "box": {
+          "left": 865.03125,
+          "right": 987.9375,
+          "top": 7.5,
+          "bottom": 39.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 205.515625,
+        "laneWidth": 454
+      },
+      "screenshots": [
+        "1502-en-dark-entry.png",
+        "1502-en-dark-picker.png",
+        "1502-en-dark-picker-bottom.png",
+        "1502-en-dark-palette.png"
+      ]
+    },
+    {
+      "width": 1502,
+      "locale": "uk",
+      "theme": "light",
+      "geometry": {
+        "box": {
+          "left": 836.40625,
+          "right": 984.609375,
+          "top": 7.5,
+          "bottom": 39.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 164.125,
+        "laneWidth": 454
+      },
+      "screenshots": [
+        "1502-uk-light-entry.png",
+        "1502-uk-light-picker.png",
+        "1502-uk-light-picker-bottom.png",
+        "1502-uk-light-palette.png"
+      ]
+    },
+    {
+      "width": 1502,
+      "locale": "uk",
+      "theme": "dark",
+      "geometry": {
+        "box": {
+          "left": 836.40625,
+          "right": 984.609375,
+          "top": 7.5,
+          "bottom": 39.5
+        },
+        "textFits": true,
+        "viewport": true
+      },
+      "draftRow": {
+        "overlaps": false,
+        "firstWordVisible": true,
+        "titleWidth": 164.125,
+        "laneWidth": 454
+      },
+      "screenshots": [
+        "1502-uk-dark-entry.png",
+        "1502-uk-dark-picker.png",
+        "1502-uk-dark-picker-bottom.png",
+        "1502-uk-dark-palette.png"
+      ]
+    }
+  ]
+}

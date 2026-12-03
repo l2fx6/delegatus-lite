@@ -1,0 +1,78 @@
+import { workspaceRoute } from "@/lib/team/workspaceRoute";
+import { NextRequest, NextResponse } from "next/server";
+
+import { conversationHostPOST } from "@/app/api/conversation-host/handlers";
+import { admitOrchestratorRelay, linkedRelayCaller } from "@/lib/orchestrator/relay";
+import { canonicalOrchestratorProject } from "@/lib/orchestrator/seats";
+import { queueSeatMessage, resolveSeatMessageMachine, SeatMessageRefusal } from "@/lib/links/seatMessages";
+import { rejectCrossOrigin } from "@/lib/sameOrigin";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+/** HTTP counterpart of send_message_to_orchestrator. Recover direct callers'
+ * original recipient before resolving the current seat; MCP may carry its
+ * frozen recipient. The shared delivery handler owns admission, authorship
+ * and receipts. */
+async function workspacePOST(req: NextRequest): Promise<NextResponse> {
+  const rejection = rejectCrossOrigin(req);
+  if (rejection) return NextResponse.json({ ...await rejection.json(), admission: "refused" }, { status: rejection.status });
+  let body: Record<string, unknown>;
+  try {
+    body = await req.json();
+  } catch {
+    return NextResponse.json({ error: "invalid JSON", admission: "refused" }, { status: 400 });
+  }
+  if (!body || typeof body !== "object" || Array.isArray(body)
+    || typeof body.project !== "string" || !body.project.trim()
+    || typeof body.text !== "string" || !body.text.trim() || body.action !== undefined) {
+    return NextResponse.json({ error: "project and message text are required; this endpoint sends messages only", admission: "refused" }, { status: 400 });
+  }
+  if (body.image != null
+    || (body.images != null && (!Array.isArray(body.images) || body.images.length > 0))
+    || (body.files != null && (!Array.isArray(body.files) || body.files.length > 0))) {
+    return NextResponse.json({ error: "orchestrator relays accept text only; attachments are not supported", admission: "refused" }, { status: 400 });
+  }
+  const project = canonicalOrchestratorProject(body.project);
+  const voice = body.voiceDelegatus as { sessionId?: unknown; proposalId?: unknown } | undefined;
+  if (body.voiceDelegatus !== undefined && (!voice || typeof voice.sessionId !== "string" || typeof voice.proposalId !== "string"))
+    return NextResponse.json({ code: "voice_admission_refused" }, { status: 400 });
+  if (body.machine !== undefined) {
+    if (typeof body.machine !== "string" || !body.machine.trim() || typeof body.clientMessageId !== "string" || !body.clientMessageId.trim() || body.clientMessageId.length > 128) {
+      return NextResponse.json({ error: "machine and clientMessageId are required for a linked relay", code: "malformed", admission: "refused" }, { status: 400 });
+    }
+    const sender = linkedRelayCaller(req, project);
+    if (!sender) return NextResponse.json({ error: "only this project's designated seat may relay over a link", code: "orchestrator_relay_refused", admission: "refused" }, { status: 403 });
+    if (voice) return NextResponse.json({ error: "voice delegation requires the operator's confirmed proposal", code: "voice_admission_refused", admission: "refused" }, { status: 403 });
+    try {
+      const link = resolveSeatMessageMachine(body.machine, project);
+      if (link) return NextResponse.json(queueSeatMessage(link, project, body.text, sender.conversationId, body.clientMessageId, typeof body.seatMessageFence === "string" ? body.seatMessageFence : undefined));
+    } catch (error) {
+      if (error instanceof SeatMessageRefusal) return NextResponse.json({ error: error.message, code: error.code,
+        // A newer attempt may own this key. Older clients must look up its
+        // receipt, rather than turn this refusal into permission for a new key.
+        ...(error.code === "seat_message_fenced" ? {} : { admission: "refused" }),
+      }, { status: 409 });
+      throw error;
+    }
+  }
+  const admitted = admitOrchestratorRelay(req, project,
+    typeof body.conversationId === "string" ? body.conversationId : undefined,
+    body.text, typeof body.clientMessageId === "string" ? body.clientMessageId : undefined,
+    voice ? { sessionId: voice.sessionId as string, proposalId: voice.proposalId as string } : undefined);
+  if (!admitted.ok) return NextResponse.json({ error: admitted.error, code: admitted.code, admission: "refused" }, { status: admitted.status });
+  return conversationHostPOST(new NextRequest(req.url, {
+    method: "POST", headers: req.headers,
+    body: JSON.stringify({
+      orchestratorRelayProject: project,
+      conversationId: admitted.recipient,
+      clientMessageId: body.clientMessageId,
+      text: body.text,
+      ...(voice ? { voiceDelegatus: voice } : {}),
+      policy: "steer-or-queue",
+      images: [],
+    }),
+  }));
+}
+
+export const POST = workspaceRoute("/api/orchestrator/message", workspacePOST);

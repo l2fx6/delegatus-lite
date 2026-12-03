@@ -1,0 +1,602 @@
+"use client";
+
+import { CornerDownRight, GitBranch, Maximize2, Minimize2, Unlink2 } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+import { ChevronRight, X } from "@/components/icons";
+import { useIsMobile } from "@/hooks/useIsMobile";
+import { registerPane } from "@/lib/chime";
+import { type TFunction, useLocale } from "@/lib/i18n";
+import type { BoardTask } from "@/lib/tasks/types";
+import type { FileEntry } from "@/lib/types";
+
+import { activeCardMigration, cardMigrationState, migrationTargetName, postConversationMigration } from "@/lib/accounts/migration";
+import { conversationIdentity } from "@/lib/accounts/identity";
+import { accountIdFromPath } from "@/lib/accounts/badge";
+
+import { AccountBadge } from "./AccountBadge";
+import { registerLinkTarget } from "./AgentLink";
+import { CardStatusBadge } from "./CardStatusBadge";
+import { DeleteFileButton } from "./DeleteFileButton";
+import { FavoriteCrown, FavoriteCrownMarker } from "./FavoriteCrown";
+import { MigrationDivider, MigrationRibbon } from "./MigrationRibbon";
+import { EffortPills } from "./EffortPills";
+import { AgentControlStrip } from "./AgentControlStrip";
+import { useAgentCapabilities } from "./useAgentCapabilities";
+import { DeadHostBanner } from "./runtime/DeadHostBanner";
+import { SupersededBanner } from "./runtime/SupersededBanner";
+import { RetiredOrchestratorBanner, useRetiredOrchestrator } from "./orchestrator/RetiredOrchestratorBanner";
+import { FlipRow } from "./FlipRow";
+import { HintScope } from "./Hint";
+import { conversationSpeech } from "./feed/conversationSpeech";
+import { SpeakButton } from "./feed/SpeakButton";
+import { LogFeed } from "./LogFeed";
+import { paneState, type PaneState } from "./paneState";
+import { CtxChip, GoalChip, PlanChip } from "./PlanChip";
+import { SessionTitle } from "./session/SessionTitle";
+import { ProcessStatusControls } from "./TaskHeader";
+import { TmuxComposer } from "./TmuxComposer";
+import { RateLimitBadge } from "./RateLimitBadge";
+import { TaskRelationStrip } from "./tasks/TaskRelationStrip";
+import type { TaskRelation } from "./tasks/taskRelations";
+import { WakeupChip, wakeupChipKey } from "./WakeupChip";
+import { EngineBadge } from "./EngineMark";
+import { activityDot, cleanTitle, effortTint, effortTitle, engineBadge, engineEdge, conversationModelLabel, fmtAge } from "./utils";
+import { isLaunchedConversation } from "./launchedConversations";
+
+const noop = () => undefined;
+
+/* Card treatment per lifecycle state; `glow` also feeds the orbiting border. */
+const PANE_TONES: Record<PaneState, { section: string; header: string; glow?: string }> = {
+  live: { section: "border-success/60 shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-success)_20%,transparent)]", header: "bg-success-soft" },
+  waiting: { section: "border-warning/60 shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-warning)_26%,transparent)]", header: "bg-warning-soft", glow: "var(--color-warning)" },
+  returned: { section: "border-accent/50 shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_20%,transparent)]", header: "bg-accent-soft", glow: "var(--color-accent)" },
+  stalled: { section: "border-danger/50 shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-danger)_18%,transparent)]", header: "bg-danger-soft", glow: "var(--color-danger)" },
+  done: { section: "border-border", header: "bg-sunken text-muted opacity-80 saturate-50" },
+};
+
+/* #962 quiet-card tone: the card BODY fill only, kept OUTSIDE PANE_TONES —
+   that table's header/status treatments belong to the #961 lane. Every state
+   with something to say keeps the full card surface; only `done` — inactive,
+   no attention — recedes onto the quiet surface of the depth ladder. */
+const PANE_SURFACES: Record<PaneState, string> = {
+  live: "bg-card",
+  waiting: "bg-card",
+  returned: "bg-card",
+  stalled: "bg-card",
+  done: "bg-quiet",
+};
+
+/** The pane body surface for a lifecycle state (issue #962 quiet tone).
+    Exported for the focused test: quiet applies ONLY to `done`. */
+export function paneToneSurface(state: PaneState): string {
+  return PANE_SURFACES[state];
+}
+
+/** Maps the internal (Cyrillic) file.kind discriminant to a localized label. */
+export function kindLabel(t: TFunction, kind: string): string {
+  if (kind === "session") return t("kind.session");
+  if (kind === "subagent") return t("kind.subagent");
+  if (kind === "job") return t("kind.job");
+  if (kind === "background") return t("kind.background");
+  return kind;
+}
+
+export function ParentRemovedChip() {
+  const { t } = useLocale();
+  return (
+    <span
+      className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-border/80 px-1.5 py-0.5 text-[9.5px] font-semibold text-muted"
+      title={t("lineage.parentRemovedTitle")}
+    >
+      <Unlink2 className="h-2.5 w-2.5" aria-hidden /> {t("lineage.parentRemoved")}
+    </span>
+  );
+}
+
+/** Ticking "time since the transcript last grew" — the last sign of life.
+    Self-re-rendering leaf on its own interval, so the surrounding memoized
+    pane tree never re-renders just to refresh a relative timestamp. */
+function LastActivity({ file }: { file: FileEntry }) {
+  const { t } = useLocale();
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 10_000);
+    return () => clearInterval(id);
+  }, []);
+  const age = now / 1000 - file.mtime;
+  /* The case the chip exists for: a pane that looks busy while its transcript
+     has been silent for minutes — surface the silence instead of the badge. */
+  const quiet = (file.activity === "live" || file.activity === "recent") && age > 180;
+  return (
+    <span
+      className={`shrink-0 font-mono text-[9.5px] tabular-nums ${quiet ? "font-semibold text-warning" : "text-muted"}`}
+      title={t(quiet ? "branch.lastActivityQuiet" : "branch.lastActivity", { age: fmtAge(file.mtime) })}
+    >
+      {fmtAge(file.mtime)}
+    </span>
+  );
+}
+
+interface Props {
+  /** A board-owned composer retains its delivery controller outside the view. */
+  composerMount?: (node: HTMLDivElement | null) => void;
+  file: FileEntry;
+  /** Background tasks attached to this column as collapsed rows. */
+  tasks: FileEntry[];
+  /** Column of the root conversation of a branch group. */
+  isRoot: boolean;
+  /** Removes the column from the managed list. */
+  onClose?: () => void;
+  /** Native DnD attributes on the header: drag a column by its head to reorder siblings. */
+  dragHandle?: React.HTMLAttributes<HTMLElement>;
+  /** Hides the tmux composer: headless runs and finished review rounds take no input. */
+  noComposer?: boolean;
+  /** Archive and relay readers keep navigation and transcript disclosure,
+      with no transcript, host, account or delivery mutation controls. */
+  readOnly?: boolean;
+  /** Slim context bar pinned under the header (e.g. «Round 2 · ✖ REQUEST_CHANGES»). */
+  banner?: React.ReactNode;
+  /** Owner-provided controls that belong beside the pane's native header actions. */
+  headerActions?: React.ReactNode;
+  /** Header control that opens this conversation full-window; the same control
+      collapses it back when the pane already is the overlay (`expanded`). */
+  onToggleExpand?: () => void;
+  /** The pane is the full-window overlay's content: the control flips to
+      collapse, and pane registries (chime, link arrows) stay with the board
+      pane underneath. */
+  expanded?: boolean;
+  /** Far-zoom board state: pane content is unreadable behind the identity
+      labels, so feeds and composer polling go to sleep until zoom returns. */
+  dormant?: boolean;
+  /** Bumped to open this pane's rename editor (scheme-board F2 targets the
+      expanded overlay, not the node's board pane). */
+  autoEditToken?: number;
+  /** Shows the proximity crown favorite control in the header (issue #185).
+      Only the board node and the mobile focus pane opt in — reviewer decks,
+      pipeline placeholders and other embeds render the pane without it. */
+  showFavorite?: boolean;
+  /** Opens a fresh editable draft from a terminal structured launch receipt. */
+  onSpawnRetry?: (file: FileEntry) => void;
+  /** Board tasks related to this conversation (assigned into it or captured
+      from it), shown as a reserved relation strip between the header and the
+      transcript — in flow, never overlaying conversation content (issue #292). */
+  relatedTasks?: readonly TaskRelation[];
+  /** Opens/centers a related task card — the conversation-side half of the
+      bidirectional task↔agent navigation. The strip renders only when wired. */
+  onOpenTask?: (task: BoardTask) => void;
+  /** Title imposed by whatever owns this pane's identity, replacing the
+      transcript-derived one (#658). A pipeline stage pane passes «role · stage ·
+      position»: the scanner titles a conversation by the first line of its
+      opening prompt, and every stage prompt opens with the same shared preamble,
+      so every stage pane on the board carried the identical meaningless title.
+      The transcript's own title stays reachable as the header tooltip, and the
+      prompt itself is the transcript's first message.
+
+      RENAME, deliberately: an imposed title replaces the inline `SessionTitle`
+      editor, so a stage card carries no hover pencil — renaming a transcript
+      whose own title is the preamble is not what that affordance is for, and a
+      rename would not change what the card shows anyway. The rename path stays
+      open where it is meaningful: F2 on the selected node expands it, and the
+      board's overlay drops the override while that rename token is pending
+      (SchemeBoard `stageTitle`), mounting the real editor. Any surface that
+      passes an override on a renamable conversation owes the operator the same
+      escape hatch. */
+  titleOverride?: string;
+  /** A surface that frames this conversation itself (#1695, the kanban
+      reader): `header` stands where the desktop header would, and `className`
+      replaces the pane's card frame. Everything below the header — banners,
+      feed, control strip and composer — stays the pane's own. */
+  chrome?: { header: React.ReactNode; className: string; attributes?: Record<string, string> };
+  /** This pane is the operator's conversation window (the agent window's
+      reader), so the one hoisted composer renders here even while another
+      surface of the same conversation, the orchestrator seat, is mounted. */
+  composerPrimary?: boolean;
+  /** The composer's placeholder in place of its default (the orchestrator's own words). */
+  composerPlaceholder?: string;
+  /** The phone's conversation screen: the related-task strip, its launch
+      placeholder and the background-task rows leave the column — they are rows
+      of the screen's `⋯` menu — so the feed starts directly under the bar. */
+  chromeInMenu?: boolean;
+}
+
+/* A pane handed another conversation in place (the phone's chat screen, a
+   reader) closes any hint still open on the previous one. */
+export function BranchPane(props: Props) {
+  return (
+    <HintScope id={props.file.conversationId ?? props.file.path}>
+      <BranchPaneBody {...props} />
+    </HintScope>
+  );
+}
+
+function BranchPaneBody({ file, tasks, isRoot, onClose, dragHandle, noComposer: hideComposer, readOnly = false, banner, headerActions, onToggleExpand, expanded, dormant, autoEditToken, showFavorite, onSpawnRetry, relatedTasks, onOpenTask, titleOverride, composerMount, chrome, composerPrimary, composerPlaceholder, chromeInMenu }: Props) {
+  const neverStarted = file.path.startsWith("spawn:") && file.spawn?.state === "failed";
+  const noComposer = hideComposer || readOnly;
+  const { t } = useLocale();
+  const isMobile = useIsMobile();
+  const paneRef = useRef<HTMLElement | null>(null);
+  /* The row that steps between the operator's own messages
+     (docs/design/own-message-steps.md): the feed draws it, into this slot
+     straight above the composer. */
+  const [stepsMount, setStepsMount] = useState<HTMLDivElement | null>(null);
+  const badge = engineBadge(file);
+  const state = paneState(file);
+  const tone = PANE_TONES[state];
+  /* Level rule (P1 held-release): a hold annotation whose target the card
+     ALREADY runs under is a completed switch's leftover — the ribbon must
+     clear on the next snapshot, never wait for a clearing event. */
+  const liveMigration = activeCardMigration(file.migration, accountIdFromPath(file.path));
+  const migState = cardMigrationState(liveMigration);
+  /* Stable card identity: a committed migration gives this conversation a new
+     transcript `path` under the target account, but the same conversationId. So
+     the chime pane registry, the composer's held receipts, and per-card recovery
+     all key on this — never on `path`, which is active-generation metadata. */
+  const cardId = conversationIdentity(file);
+  /* The one capability read (issue #241 §4): drives the dead-host banner (§5)
+     and the composer send gate. When the structured host died the banner owns
+     recovery and the composer/attention cards stand down; while the runtime
+     plane has not yet resolved the host, Send is blocked so a structured/dead
+     conversation is never messaged through the legacy pane-bound delivery
+     path (finding 1). */
+  const { caps, runtime } = useAgentCapabilities(file);
+  const retiredOrchestrator = useRetiredOrchestrator(file, !dormant && !neverStarted);
+  /* `useAgentCapabilities` resolves the card once for every consumer below:
+     banner, strip, and composer must never tell three liveness stories. */
+  const deadHost = !retiredOrchestrator && caps.surface === "dead";
+  /* A terminally superseded round (issue #383): the banner replaces recovery
+     with navigation to the live successor, and the composer unmounts — the
+     retired round takes no input unless the operator explicitly forks it. */
+  const superseded = caps.surface === "superseded";
+  const sendCap = caps.controls.send;
+  const sendBlockedReason = retiredOrchestrator ? t("retiredOrchestrator.sendBlocked")
+    : !deadHost && sendCap.state === "disabled" ? t(sendCap.reason) : null;
+  /* A surface whose Send is hidden exposes no composer at all (it stands
+     down by itself), so the agent's controls stay in their strip there. */
+  const composerShown = !(noComposer || superseded || neverStarted) && sendCap.state !== "hidden";
+  /* A failed per-card retry/rollback must be announced, not swallowed (finding
+     3): the previous code ignored the POST result entirely. */
+  const [recoveryError, setRecoveryError] = useState<string | null>(null);
+  /* Retry/rollback address the durable conversation by its stable id; without a
+     server-assigned conversationId the recovery route can't be targeted, so the
+     actions stay hidden until the backend supplies one. */
+  const recover = file.conversationId && Number.isInteger(file.migration?.revision)
+    ? async (action: "retry" | "rollback") => {
+        setRecoveryError(null);
+        const result = await postConversationMigration(file.conversationId!, action, file.migration!.revision);
+        if (!result.ok) {
+          setRecoveryError(result.error ?? t(action === "retry" ? "migrate.retryFailed" : "migrate.keepFailed"));
+        }
+      }
+    : undefined;
+  /* Panes outside the viewport stop polling and parsing: the board can hold
+     dozens of live conversations while only a handful fit on screen. The
+     margin pre-wakes panes just beyond the edge so panning never shows a
+     stale card; ancestor overflow clipping is part of the intersection, so
+     a pane translated out of the board viewport counts as off screen. */
+  const [offscreen, setOffscreen] = useState(() => typeof IntersectionObserver !== "undefined");
+  useEffect(() => {
+    const el = paneRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver((entries) => setOffscreen(!entries.some((entry) => entry.isIntersecting)), {
+      rootMargin: "256px",
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+  const feedPaused = Boolean(dormant) || offscreen;
+  /* The chime of this conversation pans to wherever this pane sits on screen.
+     The overlay pane never registers: the board pane of the same path keeps
+     owning both registries, so collapsing leaves them intact. */
+  useEffect(() => {
+    if (expanded) return;
+    if (paneRef.current) return registerPane(cardId, paneRef.current);
+  }, [cardId, expanded]);
+  /* Link-arrow drop target; re-registers each poll so the pid stays current. */
+  useEffect(() => {
+    if (file.spawn || noComposer || expanded) return;
+    if (paneRef.current) return registerLinkTarget(file, paneRef.current);
+  }, [file, noComposer, expanded]);
+  return (
+    /* The attention comets orbit outside the card frame, so they live on an
+       unclipped wrapper — inside the section they would stack against the
+       colored engine marker and get cut by its overflow-hidden. */
+    <div
+      className="relative flex min-h-0 min-w-0 flex-1"
+      style={tone.glow ? ({ "--pane-glow": tone.glow } as React.CSSProperties) : undefined}
+    >
+      {tone.glow ? <span aria-hidden className="pane-attention-ring"><span className="pane-attention-comets" /></span> : null}
+      {/* The favorited-state crown perched on the top edge (issue #224); lives on
+          this unclipped wrapper so it can overhang the card frame from above. */}
+      {showFavorite && !readOnly ? <FavoriteCrownMarker id={cardId} touch={isMobile} /> : null}
+      <section
+        ref={paneRef}
+        /* Text inside the column must stay selectable: the canvas drag-pan skips
+           presses that start here (wheel pan still covers scrolling). */
+        data-pan-ignore
+        data-link-path={file.path}
+        className={chrome
+          ? `relative flex min-h-0 min-w-0 flex-1 flex-col ${chrome.className}`
+          : `relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-[10px] border ${paneToneSurface(state)} shadow-1 ${tone.section}`}
+        {...chrome?.attributes}
+      >
+        {chrome ? null : (
+          <span
+            aria-hidden
+            className={`w-full shrink-0 ${isRoot ? "h-1" : "h-0.5"}`}
+            style={state === "done" ? { backgroundColor: "var(--color-strong)" } : engineEdge(file)}
+          />
+        )}
+        {/* On the phone this header does not exist (mobile v2 lane 3,
+            docs/design/mobile-v2/README.md §3.4): its identity moved into the
+            shell bar's title cell — title on one line, state phrase, model and
+            reasoning under it — and every one of its controls became a
+            labelled row in the conversation's `⋯` menu. Five to six 44 px
+            controls on one 390 px line left the title one to four characters
+            (2026-08 audit finding 4); the row that replaced them costs the
+            transcript nothing at all.
+
+            Desktop keeps both rows: identity + actions on top (the close X
+            pinned to the corner at every width), the metadata chips below. */}
+        {isMobile ? null : chrome ? chrome.header : (
+          <header
+            className={`reasoning-host flex shrink-0 flex-col gap-y-1 border-b border-border px-2.5 py-1.5 ${tone.header} ${
+              dragHandle ? "cursor-grab active:cursor-grabbing" : ""
+            }`}
+            {...dragHandle}
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className={`h-2 w-2 shrink-0 rounded-full ${activityDot(file.activity)}`} title={t(`branch.${state}`)} />
+              {/* The operator-facing status word (issue #961): at most one per
+                  card, projected from the authorities the card already trusts. */}
+              <CardStatusBadge file={file} />
+              {titleOverride ? (
+                /* The owner names this pane (#658). The transcript's own title —
+                   the first line of the prompt it opened with — stays in the
+                   tooltip, so nothing is lost by leading with the identity. */
+                <span
+                  className="min-w-0 flex-1 truncate text-[12px] font-semibold"
+                  data-pane-title-override
+                  title={`${titleOverride} — ${cleanTitle(file.title)}`}
+                >
+                  {titleOverride}
+                </span>
+              ) : file.renamable && !readOnly ? (
+                <SessionTitle file={file} displayMax={90} titleClassName="text-[12px] font-semibold" autoEditToken={autoEditToken} />
+              ) : (
+                <span className="min-w-0 flex-1 truncate text-[12px] font-semibold" title={cleanTitle(file.title)}>
+                  {cleanTitle(file.title, 90)}
+                </span>
+              )}
+              {neverStarted || readOnly ? null : <ProcessStatusControls file={file} compact />}
+              {showFavorite && !readOnly ? <FavoriteCrown id={cardId} cardRef={paneRef} /> : null}
+              <SpeakButton scope={file.path} header />
+              {onToggleExpand ? (
+                <button
+                  className={"inline-flex shrink-0 items-center justify-center rounded-[8px] border border-border bg-canvas px-1.5 py-0.5 text-muted hover:border-accent/45 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"}
+                  aria-label={expanded ? t("branch.collapseFull") : t("branch.expandFull", { title: cleanTitle(file.title, 60) })}
+                  title={expanded ? t("branch.collapseFull") : t("branch.expandFull", { title: cleanTitle(file.title, 60) })}
+                  onClick={() => { conversationSpeech(file.path).beginTransfer(); onToggleExpand(); }}
+                >
+                  {expanded ? <Minimize2 className="h-3 w-3" aria-hidden /> : <Maximize2 className="h-3 w-3" aria-hidden />}
+                </button>
+              ) : null}
+              {headerActions}
+              {file.spawn || readOnly ? null : <DeleteFileButton file={file} onDeleted={onClose} />}
+              {onClose ? (
+                <button
+                  className={"inline-flex shrink-0 items-center justify-center rounded-[8px] border border-border bg-canvas px-1.5 py-0.5 text-muted hover:border-danger/40 hover:text-danger focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"}
+                  data-launch-dismiss={neverStarted || undefined}
+                  aria-label={neverStarted ? t("runtime.receipt.dismiss") : t("branch.removeColumn", { title: cleanTitle(file.title, 60) })}
+                  onClick={onClose}
+                >
+                  <X className="h-3 w-3" aria-hidden />
+                </button>
+              ) : null}
+            </div>
+            <div data-testid="mobile-conv-meta" className="relative flex min-w-0 items-center gap-x-1.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
+                <LastActivity file={file} />
+                {/* Model + reasoning is read-only identity only (issue #241):
+                    the picker moved out of the header into the unified control
+                    strip; the chip and the effort bars are identity. */}
+                {conversationModelLabel(file) ? (
+                  <span
+                    className="shrink-0 rounded-full px-1.5 py-0.5 font-mono text-[9.5px] font-semibold"
+                    style={{ backgroundColor: effortTint(file).soft, color: effortTint(file).color }}
+                    title={[badge.label, effortTitle(file)].filter(Boolean).join(" · ")}
+                  >
+                    {conversationModelLabel(file)}
+                  </span>
+                ) : (
+                  <EngineBadge engine={file.engine} className="px-2 py-0.5 text-[10px] font-bold" title={effortTitle(file)} />
+                )}
+                <EffortPills file={file} />
+                <RateLimitBadge file={file} />
+                {/* Scheduled-wakeup chip (#165): a pending self-wake shows on every
+                    surface, since it is actionable status. This header is the
+                    DESKTOP's; the phone renders none (§3.4), and carries the same
+                    chip on the bar's state line instead (`ChatBarTitle`). */}
+                <WakeupChip key={wakeupChipKey(file.pendingWakeup)} wakeup={file.pendingWakeup} />
+                {file.parentRemoved ? <ParentRemovedChip /> : null}
+                {/* Supersedence lineage chip (issue #383): the chain tail names
+                    its round and deep-links the retired predecessor with the
+                    durable #c= form, so history stays one click away. */}
+                {file.continues ? (
+                  <a
+                    href={"#c=" + encodeURIComponent(file.continues.conversationId)}
+                    data-continues-chip
+                    className="inline-flex shrink-0 items-center gap-0.5 truncate rounded-full border border-accent/40 bg-accent-soft px-1.5 py-0.5 text-[9.5px] font-semibold text-accent hover:border-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
+                    title={t("lineage.continuesTitle", { round: file.continues.round })}
+                  >
+                    <CornerDownRight className="h-2.5 w-2.5 shrink-0" aria-hidden /> {t("lineage.continues", { round: file.continues.round })}
+                  </a>
+                ) : null}
+                {file.ctx ? <CtxChip ctx={file.ctx} /> : null}
+                {file.worktree ? (
+                  <span
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-border/80 px-1.5 py-0.5 font-mono text-[9.5px] text-muted"
+                    title={t("branch.worktree", { name: file.worktree })}
+                  >
+                    <GitBranch className="h-2.5 w-2.5" aria-hidden /> {file.worktree}
+                  </span>
+                ) : null}
+                {/* Account badge (issue #229): the third meta-chip, after ctx and
+                    the branch chip. Shell tasks carry no account, so they skip it;
+                    the id is read from the live transcript path so a migrated
+                    conversation reflects its current account. OpenClaw skips it
+                    for the same reason: the Viewer owns no OpenClaw account. */}
+                {readOnly || file.engine === "shell" || file.engine === "openclaw" || file.engine === "copilot" ? null : (
+                  <AccountBadge
+                    engine={file.engine}
+                    accountId={runtime?.session.accountId ?? file.spawn?.accountId ?? accountIdFromPath(file.path)}
+                    file={file}
+                    runtimeSession={runtime?.session ?? null}
+                  />
+                )}
+                {file.plan ? <PlanChip plan={file.plan} /> : null}
+                {file.goal ? <GoalChip goal={file.goal} /> : null}
+                {isRoot ? null : (
+                  <span
+                    className="inline-flex shrink-0 items-center gap-0.5 text-[10px] text-muted"
+                    title={file.handoff ? t("branch.handoffTitle") : t("branch.branchTitle")}
+                  >
+                    <CornerDownRight className="h-3 w-3" aria-hidden /> {file.handoff ? t("kind.handoff") : kindLabel(t, file.kind)}
+                  </span>
+                )}
+              </div>
+            </div>
+          </header>
+        )}
+
+        {/* Account-migration status ribbon (issue #40): sits in the same slot
+            family as the flow banner. Renders only while this conversation is
+            migrating; absent otherwise, so non-migrating panes are unchanged. */}
+        {migState ? (
+          <MigrationRibbon
+            state={migState}
+            targetLabel={migrationTargetName(liveMigration) ?? ""}
+            currentLabel={liveMigration?.sourceLabel}
+            error={liveMigration?.failure ?? null}
+            actionError={recoveryError}
+            onRetry={!readOnly && recover ? () => void recover("retry") : undefined}
+            onKeep={!readOnly && recover ? () => void recover("rollback") : undefined}
+          />
+        ) : null}
+        {banner ?? null}
+        {retiredOrchestrator ? <RetiredOrchestratorBanner retirement={retiredOrchestrator} /> : null}
+        {/* Dead-host banner (issue #247 §5): sits in the MigrationRibbon slot
+            family, between the header and the feed. Owns recovery so the stale
+            attention cards and composer stand down below. */}
+        {deadHost && !readOnly ? <DeadHostBanner file={file} /> : null}
+        {/* Superseded-round banner (issue #383): same slot family; wins over
+            the dead-host banner via surface classification and swaps recovery
+            for navigation to the live successor plus the explicit fork. */}
+        {superseded && !readOnly ? <SupersededBanner file={file} /> : null}
+        {chromeInMenu ? null : relatedTasks?.length && onOpenTask ? <TaskRelationStrip relations={relatedTasks} onOpenTask={onOpenTask} /> : null}
+        {/* A launch's task arrives a poll after its pane: the strip's row is held, so the feed does not move when it lands. */}
+        {!chromeInMenu && !relatedTasks?.length && onOpenTask && isLaunchedConversation(file) ? <div aria-hidden data-task-relations-slot className="min-h-9 shrink-0 pointer-coarse:min-h-[53px]" /> : null}
+        {tasks.length && !chromeInMenu ? (
+          <FlipRow className="shrink-0 border-b border-border bg-sunken" enter="fade">
+            {tasks.map((task) => (
+              <div key={task.path} data-flip-key={task.path}>
+                <TaskStrip file={task} paused={feedPaused} />
+              </div>
+            ))}
+          </FlipRow>
+        ) : null}
+        {/* ONE conversation window (issue #569). Queued, delivering, and live
+            are lifecycle states of the same shell, feed, and composer — never a
+            different card type. A launch that has not materialized yet renders
+            here identically; its status lives as compact chips inside the feed
+            (LaunchChips), so the operator can type into the window, watch the
+            first message queue, and see the reply stream in the same place. */}
+        {/* The "done" seam of a committed migration names the account this
+            conversation continued from, above its transcript. */}
+        {/* The conversation's own column (2026-10-11): the transcript and
+            everything under it share this box, and the transcript keeps 60%
+            of it whatever the composer gains. The header and the banners
+            above are the pane's chrome, outside the share. */}
+        <div data-conversation-body="" className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <MigrationDivider predecessorLabel={file.predecessorLabel} />
+          <div data-composer-yields="" className="flex min-h-0 min-w-0 flex-1 flex-col">
+            <LogFeed
+              readOnly={readOnly}
+              file={file}
+              showSvc={false}
+              lineFilter=""
+              onStatus={noop}
+              paused={feedPaused}
+              follow
+              setFollow={noop}
+              compact
+              sendBlockedReason={retiredOrchestrator ? sendBlockedReason : null}
+              onLaunchRetry={!readOnly && onSpawnRetry && file.spawn ? () => onSpawnRetry(file) : undefined}
+              stepsMount={stepsMount}
+            />
+          </div>
+          {/* Unified control strip (issue #241), for a pane with no composer —
+              a `noComposer` review round still needs Stop. Where the composer
+              is on screen the same controls sit in its bottom row (2026-10-11).
+              Renders nothing on surfaces where no control applies. Dormant
+              far-zoom board nodes suppress it entirely (the dormant-node
+              contract): the strip returns on activation. */}
+          {dormant || isMobile || neverStarted || readOnly || composerShown ? null : <AgentControlStrip file={file} />}
+          {dormant || neverStarted ? null : <div ref={setStepsMount} className="contents" />}
+          {composerMount && !superseded && !neverStarted && !readOnly ? <div ref={composerMount} className="contents" /> : null}
+          {composerShown ? <TmuxComposer file={file} pollPaused={feedPaused} deadHost={deadHost} sendBlockedReason={sendBlockedReason} {...(composerPrimary ? { primaryPlace: true } : {})} {...(composerPlaceholder ? { placeholder: composerPlaceholder } : {})} /> : null}
+        </div>
+      </section>
+    </div>
+  );
+}
+
+/** Collapsed background-task row: glyph, title, PID chip, kill; click expands an inline mini feed. */
+export function TaskStrip({
+  file,
+  paused = false,
+}: {
+  file: FileEntry;
+  paused?: boolean;
+}) {
+  const { t } = useLocale();
+  const [open, setOpen] = useState(false);
+  const title = cleanTitle(file.cmdDesc || file.title, 80);
+  return (
+    <div className="border-t border-border first:border-t-0">
+      {/* 44px expand target on the phone (issue #148); desktop keeps its compact
+          28px row via the sm: reset. Since #1758 these rows ride inside the pane
+          of the conversation that owns the process — the one place they appear —
+          and stay reachable by ordinary taps at 390px. */}
+      <div className="flex min-h-11 flex-wrap items-center gap-1.5 pl-2 pr-2.5 sm:min-h-7">
+        <button
+          className="flex min-h-11 min-w-0 flex-1 items-center gap-1.5 rounded-[6px] text-left hover:bg-canvas focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 sm:min-h-7"
+          aria-expanded={open}
+          aria-label={t("branch.toggleBackground", { action: open ? t("branch.collapse") : t("branch.expand"), title })}
+          onClick={() => setOpen((value) => !value)}
+        >
+          <ChevronRight className={`h-3.5 w-3.5 shrink-0 text-muted transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
+          <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${activityDot(file.activity)}`} />
+          <span className="min-w-0 flex-1 truncate text-[11.5px] font-semibold" title={cleanTitle(file.title)}>
+            {title}
+          </span>
+        </button>
+        <ProcessStatusControls file={file} compact />
+      </div>
+      {open ? (
+        <div className="flex h-[220px] flex-col border-t border-dashed border-border bg-canvas/60">
+          <LogFeed
+            file={file}
+            showSvc={false}
+            lineFilter=""
+            onStatus={noop}
+            paused={paused}
+            follow
+            setFollow={noop}
+            compact
+          />
+        </div>
+      ) : null}
+    </div>
+  );
+}

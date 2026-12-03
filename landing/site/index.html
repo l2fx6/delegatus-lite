@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Delegatus: delegate everything</title>
+  <meta name="description" content="Tell one agent what you want shipped. It runs Claude Code and Codex on a board to build and review it. Free and open source, on your machine.">
+  <meta name="theme-color" content="#111218">
+  <link rel="icon" href="../../public/brand/delegatus-mark.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geologica:wght@300..600&family=Martian+Mono:wght@400;500&family=Unbounded:wght@600;700&display=swap">
+  <link rel="stylesheet" href="styles.css">
+  <script>
+    // Pick the language before first paint so a Ukrainian visitor never sees English flash.
+    (function () {
+      var q = new URLSearchParams(location.search).get("lang");
+      var saved = null;
+      try { saved = localStorage.getItem("dlg-lang"); } catch (e) {}
+      var nav = (navigator.language || "").toLowerCase();
+      var lang = q === "uk" || q === "en" ? q : saved || (nav.indexOf("uk") === 0 ? "uk" : "en");
+      document.documentElement.lang = lang;
+      document.documentElement.classList.add("js");
+      if (matchMedia("(prefers-reduced-motion: reduce)").matches) document.documentElement.classList.add("still");
+    })();
+  </script>
+</head>
+<body>
+  <a class="skip" href="#main" data-i18n="nav.skip">Skip to content</a>
+
+  <header class="nav">
+    <a class="brand" href="#top">
+      <img src="../../public/brand/delegatus-mark.svg" alt="" width="22" height="22">
+      <span>Delegatus</span>
+    </a>
+    <nav class="nav-links" aria-label="Delegatus">
+      <a class="nav-gh" href="https://github.com/Latand/delegatus">
+        <span>GitHub</span>
+      </a>
+      <a href="https://github.com/Latand/delegatus#readme"><span class="long" data-i18n="nav.docs">Docs</span><span class="short" data-i18n="nav.docsShort">Docs</span></a>
+      <div class="lang" role="group" data-i18n-aria="nav.lang" aria-label="Language">
+        <button type="button" data-lang="en" lang="en">EN</button>
+        <button type="button" data-lang="uk" lang="uk">UK</button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main">
+    <!-- 1. The handoff: the headline, the install box, and the product itself -->
+    <section class="hero" id="top" data-section="hero">
+      <div class="hero-head">
+        <div class="hero-copy">
+          <h1 data-i18n="hero.title">Delegate everything.</h1>
+          <p class="sub" data-i18n="hero.sub">One agent runs your board. Claude Code and Codex build and review. You see every agent and can step in.</p>
+          <p class="promise" data-i18n="hero.promise">Free and open source. Runs the official CLIs on your machine, with your own logins.</p>
+        </div>
+        <div class="install-slot" data-install="hero">
+          <span class="catcher" data-mascot="catching"></span>
+          <div class="share">
+            <button type="button" class="copy-btn share-btn" data-share>
+              <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect width="20" height="14" x="2" y="3" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>
+              <span data-i18n="share.btn">Send the link to my computer</span></button>
+            <p data-i18n="share.note">Delegatus runs on your computer. The prompt below is for an agent there.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="stage-wrap demo-wrap">
+        <span class="catcher" data-mascot="catching"></span>
+        <div class="demo" data-demo role="img" data-i18n-aria="demo.alt" aria-label="An autoplaying demo with invented data: a new project gets its orchestrator, a request becomes three tasks on the board, and one of them passes Build, Review and Verify on its way to Done.">
+          <div class="demo-stage" aria-hidden="true"></div>
+        </div>
+        <div class="demo-rail" data-demo-rail>
+          <ol class="demo-steps" data-i18n-aria="demo.steps" aria-label="What the demo shows">
+            <li><span class="chip"><i class="on"></i><i class="fill"></i><b>1</b><span class="lbl" data-i18n="demo.s1">New project</span></span><span class="cap" data-i18n="demo.c1">A new project: an empty board and no orchestrator yet.</span></li>
+            <li><span class="chip"><i class="on"></i><i class="fill"></i><b>2</b><span class="lbl" data-i18n="demo.s2">Orchestrator</span></span><span class="cap" data-i18n="demo.c2">One click creates its orchestrator, the agent that runs the board.</span></li>
+            <li><span class="chip"><i class="on"></i><i class="fill"></i><b>3</b><span class="lbl" data-i18n="demo.s3">Request</span></span><span class="cap" data-i18n="demo.c3">You tell it what you want, in your own words.</span></li>
+            <li><span class="chip"><i class="on"></i><i class="fill"></i><b>4</b><span class="lbl" data-i18n="demo.s4">Tasks</span></span><span class="cap" data-i18n="demo.c4">It turns the request into tasks on the board.</span></li>
+            <li><span class="chip"><i class="on"></i><i class="fill"></i><b>5</b><span class="lbl" data-i18n="demo.s5">Pipeline</span></span><span class="cap" data-i18n="demo.c5">The orchestrator starts the work: Claude Code builds, a fresh Codex reviewer checks.</span></li>
+            <li><span class="chip"><i class="on"></i><i class="fill"></i><b>6</b><span class="lbl" data-i18n="demo.s6">Done</span></span><span class="cap" data-i18n="demo.c6">Merging on a passed review is on here, so the PR merges and the card moves to Done.</span></li>
+          </ol>
+          <p class="demo-note" data-i18n="demo.note">Demo, invented data</p>
+          <button type="button" class="demo-pause" data-demo-pause aria-pressed="false" aria-label="Pause the demo">
+            <svg class="i i-pause" viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"/><rect x="14" y="5" width="4" height="14" rx="1"/></svg>
+            <svg class="i i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 5.5v13a1 1 0 0 0 1.5.86l11-6.5a1 1 0 0 0 0-1.72l-11-6.5A1 1 0 0 0 7 5.5z"/></svg>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. It runs the work -->
+    <section class="sec sec-run" data-section="run">
+      <div class="sec-head">
+        <h2 data-i18n="run.title">It runs the work, and checks it.</h2>
+        <ul class="caps caps-grid">
+          <li><i class="dot"></i><span data-i18n="run.c1">Each task gets a worktree, a builder and a fresh read-only reviewer.</span></li>
+          <li><i class="dot"></i><span data-i18n="run.c2">Claude Code builds, Codex reviews, and they message each other.</span></li>
+          <li><i class="dot"></i><span data-i18n="run.c3">A failed review sends the work back to the builder, within a round budget.</span></li>
+          <li><i class="dot dot-amber"></i><span data-i18n="run.c4">Decisions come to you, and you can pause any pipeline. Merging on a passed review is off by default.</span></li>
+        </ul>
+      </div>
+      <div class="stage-wrap">
+        <div class="stage-bar">
+          <div class="seg" role="tablist" data-i18n-aria="run.views" aria-label="Pipelines">
+            <button type="button" role="tab" data-view="pipeline" aria-selected="true" data-i18n="run.tab1">Build, Review, Verify</button>
+            <button type="button" role="tab" data-view="decision" aria-selected="false" tabindex="-1" data-i18n="run.tab2">A decision</button>
+          </div>
+        </div>
+        <div class="live live-run" data-live="run" data-lw="1180" data-lh="780" data-pw="390" data-ph="700"
+             data-query="step=5&view=pipeline" data-phone-query="step=5&phone=1&view=pipeline"
+             role="region" data-i18n-aria="run.alt" aria-label="A pipeline in Delegatus: Build passed, Review passed on Codex, Verify running; each stage's conversation beneath the graph.">
+          <div class="live-frame"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. It keeps going without you -->
+    <section class="sec sec-auto" data-section="auto">
+      <div class="open-side">
+        <h2 data-i18n="auto.title">It can keep going without you.</h2>
+        <ul class="caps">
+          <li><i class="dot"></i><span data-i18n="auto.c1">Turn on full autonomy for 8, 12 or 24 hours, or with no end. The orchestrator answers its own questions and keeps the work moving.</span></li>
+          <li><i class="dot"></i><span data-i18n="auto.c2">Every decision it makes is logged with why, and how to undo it.</span></li>
+          <li><i class="dot dot-amber"></i><span data-i18n="auto.c3">Accounts, spending, other projects and public posts stay off limits. You get one report when it ends.</span></li>
+        </ul>
+        <div class="seg" role="tablist" data-i18n-aria="auto.views" aria-label="Full autonomy">
+          <button type="button" role="tab" data-view="autonomy" aria-selected="true" data-i18n="auto.tab1">Settings</button>
+          <button type="button" role="tab" data-view="decisions" aria-selected="false" tabindex="-1" data-i18n="auto.tab2">Its decisions</button>
+        </div>
+      </div>
+      <div class="live live-auto" data-live="auto" data-lw="908" data-exact data-lh="760" data-pw="390" data-ph="740"
+           data-query="step=5&autonomy=1&view=autonomy" data-phone-query="step=5&phone=1&autonomy=1&view=autonomy"
+           role="region" data-i18n-aria="auto.alt" aria-label="The orchestrator’s tick settings in Delegatus, with invented data: full autonomy on with hours left, and the decisions it made, each with why and how to undo it.">
+        <div class="live-frame"></div>
+      </div>
+    </section>
+
+    <!-- 4. It gets better at it -->
+    <section class="sec sec-mem" data-section="mem">
+      <div class="sec-head">
+        <h2 data-i18n="mem.title">Each new agent starts with what the last ones learned.</h2>
+        <ul class="caps caps-grid">
+          <li><i class="dot"></i><span data-i18n="mem.c1">When an agent finishes a stage, it can leave one short rule for the next one.</span></li>
+          <li><i class="dot"></i><span data-i18n="mem.c2">Rules live at three levels: a role, a project, or every project on this machine.</span></li>
+          <li><i class="dot"></i><span data-i18n="mem.c3">A curator merges repeats, makes rules general and archives one-off ones. You can undo any of it.</span></li>
+          <li><i class="dot"></i><span data-i18n="mem.c4">Delete a rule with one tap, or bring back an earlier version.</span></li>
+        </ul>
+      </div>
+      <div class="stage-wrap">
+        <div class="stage-bar">
+          <div class="seg" role="tablist" data-i18n-aria="mem.views" aria-label="Learned rules">
+            <button type="button" role="tab" data-view="rules" aria-selected="true" data-i18n="mem.tab1">Rules</button>
+            <button type="button" role="tab" data-view="curator" aria-selected="false" tabindex="-1" data-i18n="mem.tab2">Curator</button>
+          </div>
+        </div>
+        <div class="live live-mem" data-live="mem" data-lw="1180" data-lh="760" data-pw="390" data-ph="775"
+             data-query="step=5&view=rules" data-phone-query="step=5&phone=1&view=rules"
+             role="region" data-i18n-aria="mem.alt" aria-label="Learned rules in Delegatus: rules for the orchestrator, the project and the machine, with why each exists, and the curator’s passes with their undo.">
+          <div class="live-frame"></div>
+        </div>
+      </div>
+      <p class="promise" data-i18n="mem.note">Example rules adapted from real agent memory; everything else is invented.</p>
+    </section>
+
+    <!-- 5. Nothing is hidden -->
+    <section class="sec sec-open" data-section="open">
+      <div class="open-side">
+        <h2 data-i18n="open.title">Every conversation, open.</h2>
+        <div class="vtabs" role="tablist" aria-orientation="vertical" data-i18n-aria="open.views" aria-label="What you can open">
+          <button type="button" role="tab" data-view="conversation" aria-selected="true">
+            <b data-i18n="open.t1">A conversation</b><span data-i18n="open.c1">Every Claude Code, Codex and Copilot session reads as a chat.</span></button>
+          <button type="button" role="tab" data-view="search" aria-selected="false" tabindex="-1">
+            <b data-i18n="open.t2">Search</b><span data-i18n-key="open.c2">Search every conversation with /.</span></button>
+          <button type="button" role="tab" data-view="accounts" aria-selected="false" tabindex="-1">
+            <b data-i18n="open.t3">Accounts</b><span data-i18n="open.c3">Several Claude and Codex accounts, limits in view.</span></button>
+          <button type="button" role="tab" data-view="overview" aria-selected="false" tabindex="-1">
+            <b data-i18n="open.t4">Activity</b><span data-i18n="open.c4">What is being worked on right now, across every project.</span></button>
+        </div>
+      </div>
+      <div class="live live-open" data-live="open" data-lw="900" data-lh="760" data-pw="390" data-ph="700"
+           data-query="step=5&view=conversation" data-phone-query="step=5&phone=1&view=conversation"
+           role="region" data-i18n-aria="open.alt" aria-label="Delegatus with invented data: a builder's conversation, message search, the accounts and their limits, and the overview of work across projects.">
+        <div class="live-frame"></div>
+      </div>
+    </section>
+
+    <!-- 6. What it cost -->
+    <section class="sec sec-use" data-section="use">
+      <div class="sec-head">
+        <h2 data-i18n="use.title">Know what each task spent.</h2>
+        <ul class="caps caps-grid">
+          <li><i class="dot"></i><span data-i18n="use.c1">Every card estimates how much of your weekly Claude and Codex limits its task used, within about 30%.</span></li>
+          <li><i class="dot"></i><span data-i18n="use.c2">Open the marks for each account: the task’s share and how much of the week is gone.</span></li>
+          <li><i class="dot"></i><span data-i18n="use.c3">On a computer, the account in use draws its week and its 5 hours against an even pace.</span></li>
+        </ul>
+      </div>
+      <div class="stage-wrap">
+        <div class="stage-bar">
+          <div class="seg" role="tablist" data-i18n-aria="use.views" aria-label="Limits">
+            <button type="button" role="tab" data-view="spend" aria-selected="true" data-i18n="use.tab1">On the cards</button>
+            <button type="button" role="tab" data-view="task" aria-selected="false" tabindex="-1" data-i18n="use.tab2">One task</button>
+            <button type="button" role="tab" data-view="history" aria-selected="false" tabindex="-1" data-desktop-only data-phone-view="spend" data-i18n="use.tab3">History</button>
+          </div>
+        </div>
+        <div class="live live-use" data-live="use" data-lw="1444" data-lh="760" data-pw="390" data-ph="740"
+             data-query="step=5&view=spend" data-phone-query="step=5&phone=1&view=spend"
+             role="region" data-i18n-aria="use.alt" aria-label="The Delegatus board with invented data: each task’s estimated share of the weekly Claude and Codex limits, one task’s accounts, and an account’s weekly burndown.">
+          <div class="live-frame"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 7. It reaches you -->
+    <section class="sec sec-reach" data-section="reach">
+      <div class="sec-copy">
+        <h2 data-i18n="reach.title">It finds you when it needs you.</h2>
+        <ul class="caps">
+          <li><i class="dot dot-green"></i><span data-i18n="reach.c1">Your board on your phone, inside your tailnet.</span></li>
+          <li><i class="dot dot-amber"></i><span data-i18n="reach.c2">A decision waits on its card, with the finding and an Answer button.</span></li>
+          <li><i class="dot"></i><span data-i18n="reach.c3">Telegram built in: agents read chats you allow and report through your bot.</span></li>
+        </ul>
+      </div>
+      <div class="reach-art">
+        <div class="handset">
+          <span class="perch" data-mascot="perched"></span>
+          <div class="live live-phone" data-live="phone" data-lw="390" data-lh="740" data-pw="390" data-ph="740" data-fixed
+               data-query="step=5&phone=1" data-phone-query="step=5&phone=1"
+               role="region" data-i18n-aria="reach.phoneAlt" aria-label="Delegatus on a phone: the harbor-api board, with the task that needs a decision pinned first.">
+            <div class="live-frame"></div>
+          </div>
+        </div>
+        <div class="seg seg-phone" role="tablist" data-for="phone" data-i18n-aria="reach.views" aria-label="Phone screens">
+          <button type="button" role="tab" data-view="board" aria-selected="true" data-i18n="reach.tab1">Board</button>
+          <button type="button" role="tab" data-view="decision" aria-selected="false" tabindex="-1" data-i18n="reach.tab2">Decision</button>
+          <button type="button" role="tab" data-view="reports" aria-selected="false" tabindex="-1" data-i18n="reach.tab3">Reports</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 8. The questions people ask first -->
+    <section class="sec sec-faq" data-section="faq">
+      <h2 data-i18n="faq.title">Questions people ask first.</h2>
+      <div class="faq">
+        <details class="q"><summary><span data-i18n="faq.q1">Does it get around Anthropic’s or OpenAI’s terms?</span>
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg></summary>
+          <p data-i18n="faq.a1">No. Delegatus starts the official Claude Code and Codex CLIs, signed in with your own accounts, the way you would start them in a terminal. It does not share or resell access. Your provider’s terms and limits apply as always.</p></details>
+        <details class="q"><summary><span data-i18n="faq.q2">Is it Claude Code with a new face?</span>
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg></summary>
+          <p data-i18n="faq.a2">Claude Code and Codex do the work inside it. Delegatus adds what sits around them: an orchestrator that keeps a board of tasks, a worktree for each task, a fresh read-only reviewer for every round, decisions that wait for you on their card, and every conversation open and searchable.</p></details>
+        <details class="q"><summary><span data-i18n="faq.q3">What leaves my machine?</span>
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg></summary>
+          <p data-i18n="faq.a3">The board and every conversation stay on your machine, and the agents talk to their providers as they always do. Delegatus itself sends one anonymous install ping a day: a random id, the version, OS, architecture and install kind. Turn it off in Settings or with DELEGATUS_TELEMETRY=0.</p></details>
+        <details class="q"><summary><span data-i18n="faq.q4">Does it merge pull requests by itself?</span>
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg></summary>
+          <p data-i18n="faq.a4">Only when you turn that on. Merging on a passed review is off by default: a pipeline ends with its pull request open, and the orchestrator tells you it is ready.</p></details>
+        <details class="q"><summary><span data-i18n="faq.q5">Do I need both Claude Code and Codex?</span>
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg></summary>
+          <p data-i18n="faq.a5">No. Either one runs the orchestrator and the builders. With both, one engine builds and the other reviews. GitHub Copilot can run single agents too.</p></details>
+        <details class="q"><summary><span data-i18n="faq.q6">What does it cost?</span>
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/><path d="M12 5v14"/></svg></summary>
+          <p data-i18n="faq.a6">Delegatus is free and open source under the MIT license. The agents run on your own Claude, Codex and Copilot accounts, within the plans you already have.</p></details>
+      </div>
+    </section>
+  </main>
+
+  <footer class="band">
+    <div class="band-inner">
+      <div class="band-copy">
+        <p class="band-line" data-i18n="foot.line">Free and open source. Runs on your machine with your own Claude Code or Codex.</p>
+        <p class="band-does" data-i18n="foot.does">Give the prompt to your own Claude Code or Codex. It installs and starts Delegatus on this machine, connects itself to it and ends with a link to open. There you pick a project and create its orchestrator.</p>
+      </div>
+      <div class="install-slot" data-install="footer"></div>
+    </div>
+    <div class="band-meta">
+      <a href="https://github.com/Latand/delegatus">GitHub</a>
+      <a href="https://www.npmjs.com/package/delegatus-cli">npm <code>delegatus-cli</code></a>
+      <span><span data-i18n="foot.version">version</span> <span class="num" data-version>1.5.0</span></span>
+      <span data-released></span>
+      <a class="changelog" href="https://github.com/Latand/delegatus/blob/main/CHANGELOG.md" data-i18n="foot.changelog">Changelog</a>
+    </div>
+    <p class="band-analytics" data-i18n="foot.analytics">This site counts visits with Cloudflare Web Analytics (no cookies), clicks on its copy buttons, demo starts and full-screen opens.</p>
+  </footer>
+
+  <template id="install-template">
+    <div class="install">
+      <div class="install-bar">
+        <div class="tabs" role="tablist" data-i18n-aria="install.tabs" aria-label="Install through your agent">
+          <button type="button" role="tab" data-agent="claude" aria-selected="true">Claude Code</button>
+          <button type="button" role="tab" data-agent="codex" aria-selected="false" tabindex="-1">Codex</button>
+        </div>
+        <button type="button" class="copy-btn" data-copy-prompt>
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+          <span data-copy-label data-i18n="install.copy">Copy prompt</span>
+        </button>
+      </div>
+      <div class="prompt" role="tabpanel" data-open="false">
+        <pre><code data-prompt></code></pre>
+        <button type="button" class="prompt-more" aria-expanded="false"><span data-i18n="install.more">Read the whole prompt</span>
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button>
+      </div>
+    </div>
+    <dl class="compat" data-i18n-aria="compat" aria-label="Compatibility">
+      <dt data-i18n="compat.osL">Runs on</dt><dd data-i18n="compat.os">macOS · Linux · Windows through WSL 2</dd>
+      <dt data-i18n="compat.agentsL">Agents</dt><dd data-i18n="compat.agents">Claude Code · Codex · GitHub Copilot for single agents</dd>
+      <dt data-i18n="compat.bunL">Needs</dt><dd data-i18n="compat.bun">Bun 1.4+</dd>
+    </dl>
+    <div class="legacy-wrap">
+      <button type="button" class="legacy-link" aria-expanded="false" data-i18n="legacy.open">I still use a terminal</button>
+      <div class="legacy" hidden>
+        <span class="giggler" data-mascot="giggling"></span>
+        <p class="bubble" aria-live="polite" data-bubble></p>
+        <div class="legacy-box">
+          <p class="legacy-title" data-i18n="legacy.title">Legacy install</p>
+          <div class="legacy-cmd">
+            <code>bunx delegatus-cli</code>
+            <button type="button" class="icon-btn" data-copy-cmd data-i18n-aria="legacy.copy" aria-label="Copy the command">
+              <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+            </button>
+          </div>
+          <p class="legacy-needs"><span data-i18n="legacy.needs">Needs Bun 1.4+:</span> <code>curl -fsSL https://bun.com/install | bash</code></p>
+        </div>
+      </div>
+    </div>
+  </template>
+
+  <script src="copy.js"></script>
+  <script src="boardDemo.js"></script>
+  <script src="mascot.js"></script>
+  <script src="main.js"></script>
+</body>
+</html>

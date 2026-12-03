@@ -1,0 +1,1867 @@
+{
+  "driver": "src/components/kanban/kanbanBoard.browser.test.tsx",
+  "revision": "working-tree",
+  "recordedAt": "2026-11-06T16:44:35.900Z",
+  "command": "LLV_KANBAN_BROWSER_TEST=1 CHROME_BIN=<browser> bun test src/components/kanban/kanbanBoard.browser.test.tsx -t 'fork screen space'",
+  "sources": {
+    "src/fork/layout/seat.ts": "d53c33c2b83f160d74678a1c6750419aedeffdb7239d69c7c18043bfa7009092",
+    "src/fork/layout/seat.css": "c7451865af2f2e03d1931f8586ff90b514b0d33e81b7e154c1e92e9c0b5d1473",
+    "src/fork/layout/narrowBoard.css": "e7e7226fc0b63aae47794def389bf3ea026aaa21c59c081d1e0d62eac7ff45c9",
+    "src/fork/layout/toastClearance.ts": "f4de5f7348161d471e22ff7cc0888c2491f2f90b613d9d4355a11fdf2cdf608c",
+    "src/fork/layout/shell.ts": "647acaa7edf040b8a9ed9d30ca61c6e4c2854fecbff14d4c5e14373789e74221",
+    "src/fork/layout/focusMode.ts": "0437d11d9ad800858e508bf6416f5af366b5d93e6aa57ede57c1f4eff553028f",
+    "src/fork/palette/CommandPalette.tsx": "39b57a5c8ce0aeff10c4b7f1763ebc09dd7c787df937792e104bda0a34b51707",
+    "src/fork/keys/ForkKeysHost.tsx": "186f151778141ee8c9f1fd1fae0e0e1ffe6535994d5099570b3408b07af98f3b",
+    "src/components/kanban/kanbanSeatStore.ts": "5a3aa1add1a4f75a7749efc7fe1dfe1f67039375ccdb649b04a6d8173fa28291"
+  },
+  "readings": [
+    {
+      "tag": "en-light-1502x1000",
+      "initial": {
+        "collapsed": "0",
+        "height": 450,
+        "innerHeight": 1000
+      },
+      "tabs": null,
+      "seatContent": {
+        "seatBottom": 510,
+        "lowestControl": 505,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 450,
+        "dragged": 410,
+        "afterReload": 410
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 450,
+        "innerHeight": 1000
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Focus mode: hide the rail and the Waiting for you panel, collapse the seat; again to bring them back\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ActionFocus mode\\",
+        "label": 444
+      }
+    },
+    {
+      "tag": "en-light-1502x806",
+      "initial": {
+        "collapsed": "1",
+        "height": 42,
+        "innerHeight": 806
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": null,
+      "afterO": {
+        "collapsed": "0",
+        "height": 362.7,
+        "innerHeight": 806
+      },
+      "seatContent": {
+        "seatBottom": 423,
+        "lowestControl": 418,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 362.7,
+        "dragged": 323,
+        "afterReload": 323
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 362.7,
+        "innerHeight": 806
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Focus mode: hide the rail and the Waiting for you panel, collapse the seat; again to bring them back\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ActionFocus mode\\",
+        "label": 444
+      }
+    },
+    {
+      "tag": "en-light-1250x760",
+      "initial": {
+        "collapsed": "1",
+        "height": 42,
+        "innerHeight": 760
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": null,
+      "afterO": {
+        "collapsed": "0",
+        "height": 342,
+        "innerHeight": 760
+      },
+      "seatContent": {
+        "seatBottom": 402,
+        "lowestControl": 397,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 342,
+        "dragged": 302,
+        "afterReload": 302
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 342,
+        "innerHeight": 760
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Focus mode: hide the rail and the Waiting for you panel, collapse the seat; again to bring them back\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ActionFocus mode\\",
+        "label": 318
+      }
+    },
+    {
+      "tag": "en-light-1000x700",
+      "initial": {
+        "collapsed": "1",
+        "height": 42,
+        "innerHeight": 700
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": {
+        "lines": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "heights": [
+          36,
+          36,
+          36,
+          36
+        ],
+        "counters": [
+          {
+            "text": "2 working",
+            "cut": false,
+            "shortNumber": null
+          },
+          {
+            "text": "4 need you",
+            "cut": false,
+            "shortNumber": null
+          }
+        ]
+      },
+      "afterO": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 700
+      },
+      "seatContent": {
+        "seatBottom": 400,
+        "lowestControl": 395,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 340,
+        "dragged": 300,
+        "afterReload": 300
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 700
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Focus mode: hide the rail and the Waiting for you panel, collapse the seat; again to bring them back\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ActionFocus mode\\",
+        "label": 193
+      }
+    },
+    {
+      "tag": "en-light-800x600",
+      "initial": {
+        "collapsed": "1",
+        "height": 42,
+        "innerHeight": 600
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": {
+        "lines": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "heights": [
+          36,
+          36,
+          36,
+          36
+        ],
+        "counters": [
+          {
+            "text": "2 working",
+            "cut": false,
+            "shortNumber": null
+          },
+          {
+            "text": "4 need you",
+            "cut": false,
+            "shortNumber": null
+          }
+        ]
+      },
+      "afterO": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 600
+      },
+      "seatContent": {
+        "seatBottom": 400,
+        "lowestControl": 395,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 340,
+        "dragged": 300,
+        "afterReload": 300
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 600
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Focus mode: hide the rail and the Waiting for you panel, collapse the seat; again to bring them back\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ActionFocus mode\\",
+        "label": 93
+      }
+    },
+    {
+      "tag": "en-light-600x500",
+      "initial": {
+        "collapsed": "1",
+        "height": 70,
+        "innerHeight": 500
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": {
+        "lines": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "heights": [
+          36,
+          36,
+          36,
+          36
+        ],
+        "counters": [
+          {
+            "text": "2 working",
+            "cut": false,
+            "shortNumber": "\"2\""
+          },
+          {
+            "text": "4 need you",
+            "cut": false,
+            "shortNumber": "\"4\""
+          }
+        ]
+      },
+      "afterO": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 500
+      },
+      "seatContent": {
+        "seatBottom": 400,
+        "lowestControl": 399,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 340,
+        "dragged": 375,
+        "afterReload": 375
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 500
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Focus mode: hide the rail and the Waiting for you panel, collapse the seat; again to bring them back\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ActionFocus mode\\",
+        "label": 29
+      },
+      "controlsOutside": 0
+    },
+    {
+      "tag": "en-dark-1502x1000",
+      "initial": {
+        "collapsed": "0",
+        "height": 450,
+        "innerHeight": 1000
+      },
+      "tabs": null,
+      "seatContent": {
+        "seatBottom": 510,
+        "lowestControl": 505,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 450,
+        "dragged": 410,
+        "afterReload": 410
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 450,
+        "innerHeight": 1000
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Focus mode: hide the rail and the Waiting for you panel, collapse the seat; again to bring them back\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ActionFocus mode\\",
+        "label": 444
+      }
+    },
+    {
+      "tag": "en-dark-1502x806",
+      "initial": {
+        "collapsed": "1",
+        "height": 42,
+        "innerHeight": 806
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": null,
+      "afterO": {
+        "collapsed": "0",
+        "height": 362.7,
+        "innerHeight": 806
+      },
+      "seatContent": {
+        "seatBottom": 423,
+        "lowestControl": 418,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 362.7,
+        "dragged": 323,
+        "afterReload": 323
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 362.7,
+        "innerHeight": 806
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Focus mode: hide the rail and the Waiting for you panel, collapse the seat; again to bring them back\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ActionFocus mode\\",
+        "label": 444
+      }
+    },
+    {
+      "tag": "en-dark-1250x760",
+      "initial": {
+        "collapsed": "1",
+        "height": 42,
+        "innerHeight": 760
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": null,
+      "afterO": {
+        "collapsed": "0",
+        "height": 342,
+        "innerHeight": 760
+      },
+      "seatContent": {
+        "seatBottom": 402,
+        "lowestControl": 397,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 342,
+        "dragged": 302,
+        "afterReload": 302
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 342,
+        "innerHeight": 760
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Focus mode: hide the rail and the Waiting for you panel, collapse the seat; again to bring them back\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ActionFocus mode\\",
+        "label": 318
+      }
+    },
+    {
+      "tag": "en-dark-1000x700",
+      "initial": {
+        "collapsed": "1",
+        "height": 42,
+        "innerHeight": 700
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": {
+        "lines": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "heights": [
+          36,
+          36,
+          36,
+          36
+        ],
+        "counters": [
+          {
+            "text": "2 working",
+            "cut": false,
+            "shortNumber": null
+          },
+          {
+            "text": "4 need you",
+            "cut": false,
+            "shortNumber": null
+          }
+        ]
+      },
+      "afterO": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 700
+      },
+      "seatContent": {
+        "seatBottom": 400,
+        "lowestControl": 395,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 340,
+        "dragged": 300,
+        "afterReload": 300
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 700
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Focus mode: hide the rail and the Waiting for you panel, collapse the seat; again to bring them back\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ActionFocus mode\\",
+        "label": 193
+      }
+    },
+    {
+      "tag": "en-dark-800x600",
+      "initial": {
+        "collapsed": "1",
+        "height": 42,
+        "innerHeight": 600
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": {
+        "lines": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "heights": [
+          36,
+          36,
+          36,
+          36
+        ],
+        "counters": [
+          {
+            "text": "2 working",
+            "cut": false,
+            "shortNumber": null
+          },
+          {
+            "text": "4 need you",
+            "cut": false,
+            "shortNumber": null
+          }
+        ]
+      },
+      "afterO": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 600
+      },
+      "seatContent": {
+        "seatBottom": 400,
+        "lowestControl": 395,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 340,
+        "dragged": 300,
+        "afterReload": 300
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 600
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Focus mode: hide the rail and the Waiting for you panel, collapse the seat; again to bring them back\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ActionFocus mode\\",
+        "label": 93
+      }
+    },
+    {
+      "tag": "en-dark-600x500",
+      "initial": {
+        "collapsed": "1",
+        "height": 70,
+        "innerHeight": 500
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": {
+        "lines": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "heights": [
+          36,
+          36,
+          36,
+          36
+        ],
+        "counters": [
+          {
+            "text": "2 working",
+            "cut": false,
+            "shortNumber": "\"2\""
+          },
+          {
+            "text": "4 need you",
+            "cut": false,
+            "shortNumber": "\"4\""
+          }
+        ]
+      },
+      "afterO": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 500
+      },
+      "seatContent": {
+        "seatBottom": 400,
+        "lowestControl": 399,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 340,
+        "dragged": 375,
+        "afterReload": 375
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 500
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Focus mode: hide the rail and the Waiting for you panel, collapse the seat; again to bring them back\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ActionFocus mode\\",
+        "label": 29
+      },
+      "controlsOutside": 0
+    },
+    {
+      "tag": "uk-light-1502x1000",
+      "initial": {
+        "collapsed": "0",
+        "height": 450,
+        "innerHeight": 1000
+      },
+      "tabs": null,
+      "seatContent": {
+        "seatBottom": 510,
+        "lowestControl": 505,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 450,
+        "dragged": 410,
+        "afterReload": 410
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 450,
+        "innerHeight": 1000
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Режим фокусу: сховати рейку й панель «Чекають на вас», згорнути «місце»; ще раз — повернути\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ДіяРежим фокусу\\",
+        "label": 444
+      }
+    },
+    {
+      "tag": "uk-light-1502x806",
+      "initial": {
+        "collapsed": "1",
+        "height": 42,
+        "innerHeight": 806
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": null,
+      "afterO": {
+        "collapsed": "0",
+        "height": 362.7,
+        "innerHeight": 806
+      },
+      "seatContent": {
+        "seatBottom": 423,
+        "lowestControl": 418,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 362.7,
+        "dragged": 323,
+        "afterReload": 323
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 362.7,
+        "innerHeight": 806
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Режим фокусу: сховати рейку й панель «Чекають на вас», згорнути «місце»; ще раз — повернути\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ДіяРежим фокусу\\",
+        "label": 444
+      }
+    },
+    {
+      "tag": "uk-light-1250x760",
+      "initial": {
+        "collapsed": "1",
+        "height": 42,
+        "innerHeight": 760
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": null,
+      "afterO": {
+        "collapsed": "0",
+        "height": 342,
+        "innerHeight": 760
+      },
+      "seatContent": {
+        "seatBottom": 402,
+        "lowestControl": 397,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 342,
+        "dragged": 302,
+        "afterReload": 302
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 342,
+        "innerHeight": 760
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Режим фокусу: сховати рейку й панель «Чекають на вас», згорнути «місце»; ще раз — повернути\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ДіяРежим фокусу\\",
+        "label": 318
+      }
+    },
+    {
+      "tag": "uk-light-1000x700",
+      "initial": {
+        "collapsed": "1",
+        "height": 42,
+        "innerHeight": 700
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": {
+        "lines": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "heights": [
+          36,
+          36,
+          36,
+          36
+        ],
+        "counters": [
+          {
+            "text": "2 працюють",
+            "cut": false,
+            "shortNumber": null
+          },
+          {
+            "text": "4 чекають на вас",
+            "cut": false,
+            "shortNumber": null
+          }
+        ]
+      },
+      "afterO": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 700
+      },
+      "seatContent": {
+        "seatBottom": 400,
+        "lowestControl": 395,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 340,
+        "dragged": 300,
+        "afterReload": 300
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 700
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Режим фокусу: сховати рейку й панель «Чекають на вас», згорнути «місце»; ще раз — повернути\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ДіяРежим фокусу\\",
+        "label": 193
+      }
+    },
+    {
+      "tag": "uk-light-800x600",
+      "initial": {
+        "collapsed": "1",
+        "height": 42,
+        "innerHeight": 600
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": {
+        "lines": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "heights": [
+          36,
+          36,
+          36,
+          36
+        ],
+        "counters": [
+          {
+            "text": "2 працюють",
+            "cut": false,
+            "shortNumber": null
+          },
+          {
+            "text": "4 чекають на вас",
+            "cut": false,
+            "shortNumber": null
+          }
+        ]
+      },
+      "afterO": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 600
+      },
+      "seatContent": {
+        "seatBottom": 400,
+        "lowestControl": 395,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 340,
+        "dragged": 300,
+        "afterReload": 300
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 600
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Режим фокусу: сховати рейку й панель «Чекають на вас», згорнути «місце»; ще раз — повернути\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ДіяРежим фокусу\\",
+        "label": 93
+      }
+    },
+    {
+      "tag": "uk-light-600x500",
+      "initial": {
+        "collapsed": "1",
+        "height": 70,
+        "innerHeight": 500
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": {
+        "lines": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "heights": [
+          36,
+          36,
+          36,
+          36
+        ],
+        "counters": [
+          {
+            "text": "2 працюють",
+            "cut": false,
+            "shortNumber": "\"2\""
+          },
+          {
+            "text": "4 чекають на вас",
+            "cut": false,
+            "shortNumber": "\"4\""
+          }
+        ]
+      },
+      "afterO": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 500
+      },
+      "seatContent": {
+        "seatBottom": 400,
+        "lowestControl": 395,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 340,
+        "dragged": 334,
+        "afterReload": 334
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 500
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Режим фокусу: сховати рейку й панель «Чекають на вас», згорнути «місце»; ще раз — повернути\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ДіяРежим фокусу\\",
+        "label": 29
+      },
+      "controlsOutside": 0
+    },
+    {
+      "tag": "uk-dark-1502x1000",
+      "initial": {
+        "collapsed": "0",
+        "height": 450,
+        "innerHeight": 1000
+      },
+      "tabs": null,
+      "seatContent": {
+        "seatBottom": 510,
+        "lowestControl": 505,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 450,
+        "dragged": 410,
+        "afterReload": 410
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 450,
+        "innerHeight": 1000
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Режим фокусу: сховати рейку й панель «Чекають на вас», згорнути «місце»; ще раз — повернути\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ДіяРежим фокусу\\",
+        "label": 444
+      }
+    },
+    {
+      "tag": "uk-dark-1502x806",
+      "initial": {
+        "collapsed": "1",
+        "height": 42,
+        "innerHeight": 806
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": null,
+      "afterO": {
+        "collapsed": "0",
+        "height": 362.7,
+        "innerHeight": 806
+      },
+      "seatContent": {
+        "seatBottom": 423,
+        "lowestControl": 418,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 362.7,
+        "dragged": 323,
+        "afterReload": 323
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 362.7,
+        "innerHeight": 806
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Режим фокусу: сховати рейку й панель «Чекають на вас», згорнути «місце»; ще раз — повернути\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ДіяРежим фокусу\\",
+        "label": 444
+      }
+    },
+    {
+      "tag": "uk-dark-1250x760",
+      "initial": {
+        "collapsed": "1",
+        "height": 42,
+        "innerHeight": 760
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": null,
+      "afterO": {
+        "collapsed": "0",
+        "height": 342,
+        "innerHeight": 760
+      },
+      "seatContent": {
+        "seatBottom": 402,
+        "lowestControl": 397,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 342,
+        "dragged": 302,
+        "afterReload": 302
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 342,
+        "innerHeight": 760
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Режим фокусу: сховати рейку й панель «Чекають на вас», згорнути «місце»; ще раз — повернути\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ДіяРежим фокусу\\",
+        "label": 318
+      }
+    },
+    {
+      "tag": "uk-dark-1000x700",
+      "initial": {
+        "collapsed": "1",
+        "height": 42,
+        "innerHeight": 700
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": {
+        "lines": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "heights": [
+          36,
+          36,
+          36,
+          36
+        ],
+        "counters": [
+          {
+            "text": "2 працюють",
+            "cut": false,
+            "shortNumber": null
+          },
+          {
+            "text": "4 чекають на вас",
+            "cut": false,
+            "shortNumber": null
+          }
+        ]
+      },
+      "afterO": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 700
+      },
+      "seatContent": {
+        "seatBottom": 400,
+        "lowestControl": 395,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 340,
+        "dragged": 300,
+        "afterReload": 300
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 700
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Режим фокусу: сховати рейку й панель «Чекають на вас», згорнути «місце»; ще раз — повернути\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ДіяРежим фокусу\\",
+        "label": 193
+      }
+    },
+    {
+      "tag": "uk-dark-800x600",
+      "initial": {
+        "collapsed": "1",
+        "height": 42,
+        "innerHeight": 600
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": {
+        "lines": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "heights": [
+          36,
+          36,
+          36,
+          36
+        ],
+        "counters": [
+          {
+            "text": "2 працюють",
+            "cut": false,
+            "shortNumber": null
+          },
+          {
+            "text": "4 чекають на вас",
+            "cut": false,
+            "shortNumber": null
+          }
+        ]
+      },
+      "afterO": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 600
+      },
+      "seatContent": {
+        "seatBottom": 400,
+        "lowestControl": 395,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 340,
+        "dragged": 300,
+        "afterReload": 300
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 600
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Режим фокусу: сховати рейку й панель «Чекають на вас», згорнути «місце»; ще раз — повернути\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ДіяРежим фокусу\\",
+        "label": 93
+      }
+    },
+    {
+      "tag": "uk-dark-600x500",
+      "initial": {
+        "collapsed": "1",
+        "height": 70,
+        "innerHeight": 500
+      },
+      "toastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "tabs": {
+        "lines": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "heights": [
+          36,
+          36,
+          36,
+          36
+        ],
+        "counters": [
+          {
+            "text": "2 працюють",
+            "cut": false,
+            "shortNumber": "\"2\""
+          },
+          {
+            "text": "4 чекають на вас",
+            "cut": false,
+            "shortNumber": "\"4\""
+          }
+        ]
+      },
+      "afterO": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 500
+      },
+      "seatContent": {
+        "seatBottom": 400,
+        "lowestControl": 395,
+        "gripHit": ""
+      },
+      "dragged": {
+        "start": 340,
+        "dragged": 334,
+        "afterReload": 334
+      },
+      "savedOpen": {
+        "collapsed": "0",
+        "height": 340,
+        "innerHeight": 500
+      },
+      "beforeFocus": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "focused": {
+        "rail": 0,
+        "restore": 1,
+        "panel": 0,
+        "seat": "1"
+      },
+      "focusToastClearance": {
+        "toast": true,
+        "seat": true,
+        "covered": []
+      },
+      "restored": {
+        "rail": 248,
+        "restore": 0,
+        "panel": 1,
+        "seat": "0"
+      },
+      "helpRow": {
+        "text": "Режим фокусу: сховати рейку й панель «Чекають на вас», згорнути «місце»; ще раз — повернути\\",
+        "whole": true
+      },
+      "paletteRow": {
+        "visible": true,
+        "text": "ДіяРежим фокусу\\",
+        "label": 29
+      },
+      "controlsOutside": 0
+    }
+  ]
+}

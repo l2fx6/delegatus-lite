@@ -1,0 +1,219 @@
+import { resolveShortId } from "@/lib/shortIds";
+import crypto from "node:crypto";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { statePath } from "@/lib/configDir";
+import { loadTasksForList, mutateTasks, loadPrototypeTask, mutateTaskPrototypeRound } from "@/lib/tasks/store";
+import type { BoardTask } from "@/lib/tasks/types";
+import { withFileTransaction } from "@/lib/state/fileTransaction";
+import { waitForStateLock } from "@/lib/state/lockWait";
+import { withViewerOperation } from "@/lib/viewerLoopMonitor";
+import { expandPrototypeInput, PrototypeError, PROTOTYPE_LIMITS } from "./input";
+import { copyMedia, mediaFilename } from "./copy";
+export { mediaFilename, sniffPrototype } from "./copy";
+import { findSeatRound, insertSeatRound, loadSeatRounds, mutateSeatRound } from "./seatRounds";
+import type { PrototypeMedia, PrototypeReviewRound, PublishPrototypeInput } from "./types";
+
+export const prototypeRoot = () => statePath("prototype-reviews");
+/** Admission covers only state access; media and network effects run outside it. */
+export function withPrototypeState<T>(work: () => T): Promise<T> {
+  return withViewerOperation("prototype.state", () => waitForStateLock("prototype.state", work));
+}
+/** The lock one round's decision is taken, read back and retried under. */
+export function decisionLock(reviewId: string): string {
+  return path.join(prototypeRoot(), `${reviewId}.decision.lock`);
+}
+const DECISION_LOCK_LEFTOVER = /^(pr_[a-f0-9]{32})\.decision\.lock\.write-locks?$/;
+/** Under the publication lock, retire only directories marked by this store. */
+async function removeOrphanCopies(): Promise<void> {
+  const rounds = await withPrototypeState(() => [...loadTasksForList().flatMap(task => task.prototypeReviews ?? []), ...loadSeatRounds()]);
+  const live = new Set(rounds.filter(round => !round.mediaRemovedAt).map(round => round.id));
+  /* A round keeps its decision after its pictures are retired, so its lock is
+     kept for as long as a task holds the round at all. */
+  const held = new Set(rounds.map(round => round.id));
+  for (const entry of await fs.readdir(prototypeRoot(), { withFileTypes: true })) {
+    /* A decision's lock leaves a queue directory behind every time it is
+       taken. Once no task holds the round nothing can be decided, read back or
+       retried under it, so the queue and a lock file a stopped process left go
+       with the round; a round a task still holds keeps both, waiters included. */
+    const lock = DECISION_LOCK_LEFTOVER.exec(entry.name);
+    if (lock) {
+      if (!held.has(lock[1]!)) await fs.rm(path.join(prototypeRoot(), entry.name), { recursive: true, force: true });
+      continue;
+    }
+    if (!entry.isDirectory() || !/^(pr_[a-f0-9]{32}|\.publish-[A-Za-z0-9]+)$/.test(entry.name)) continue;
+    if (live.has(entry.name)) continue;
+    const directory = path.join(prototypeRoot(), entry.name);
+    const marker = path.join(directory, "manifest.json");
+    try {
+      const info = await fs.lstat(marker);
+      if (!info.isFile() || info.size > 100) continue;
+      const manifest = JSON.parse(await fs.readFile(marker, "utf8"));
+      if (Object.keys(manifest).length !== 1 || !/^pr_[a-f0-9]{32}$/.test(manifest.id)
+        || (entry.name.startsWith("pr_") && entry.name !== manifest.id)) continue;
+    } catch { continue; }
+    await fs.rm(directory, { recursive: true, force: true });
+  }
+}
+export function roundDirectory(id: string): string {
+  if (!/^pr_[a-f0-9]{32}$/.test(id)) throw new PrototypeError("invalid review id");
+  return path.join(prototypeRoot(), id);
+}
+/** Where a stored copy lies under the store's resolved root. The root may be
+    reached through a link (a chosen state directory); nothing below it may. */
+export function storedMediaPath(realRoot: string, reviewId: string, media: PrototypeMedia): string {
+  if (!/^pr_[a-f0-9]{32}$/.test(reviewId)) throw new PrototypeError("invalid review id");
+  return path.join(realRoot, reviewId, mediaFilename(media));
+}
+export function roundMedia(round: PrototypeReviewRound): PrototypeMedia[] {
+  return round.variants.flatMap(v => [...v.frames.flatMap(f => [f.image, ...(f.original ? [f.original] : [])]), ...v.videos.map(v => v.media)]);
+}
+/** One round's read-modify-write. A null task names the seat's own round,
+    which has no task to hand the change (docs/design/operator-decision-forms.md §2.2). */
+export function mutatePrototypeRound<T>(taskId: string | null, reviewId: string, change: (round: PrototypeReviewRound, task: BoardTask | null) => T): T {
+  if (taskId === null) return mutateSeatRound(reviewId, round => change(round, null));
+  return mutateTaskPrototypeRound(taskId, reviewId, (round, task) => {
+    if (!round || !task) throw new PrototypeError("review not found", 404);
+    return change(round, task);
+  });
+}
+export function findPrototypeRound(taskId: string | null, reviewId: string): PrototypeReviewRound | undefined {
+  if (taskId === null) {
+    const rounds = loadSeatRounds();
+    const resolved = resolvePrototypeReviewId(rounds, reviewId);
+    return resolved ? findSeatRound(resolved) : undefined;
+  }
+  const task = loadPrototypeTask(taskId);
+  const rounds = task?.prototypeReviews ?? [];
+  const resolved = resolvePrototypeReviewId(rounds, reviewId);
+  return resolved ? rounds.find(round => round.id === resolved) : undefined;
+}
+export const prototypePublicationId = (publicationKey: string) => `pr_${crypto.createHash("sha256").update(publicationKey).digest("hex").slice(0,32)}`;
+
+/** Metadata is a task extension in the existing revisioned, linked SQLite store.
+    A null task is the seat asking without one: the round goes to the seat's
+    collection under `seatProject`. beforeWrite rechecks server authority
+    inside the metadata commit, after publication preparation and admission. */
+export async function publishPrototype(input: PublishPrototypeInput, taskId: string | null, source: PrototypeReviewRound["source"], seatProject?: string, critic?: PrototypeReviewRound["critic"], beforeWrite?: () => void): Promise<PrototypeReviewRound> {
+  return withViewerOperation("prototype.publish", () => publishRound(input, taskId, source, seatProject, critic, beforeWrite));
+}
+async function publishRound(input: PublishPrototypeInput, taskId: string | null, source: PrototypeReviewRound["source"], seatProject?: string, critic?: PrototypeReviewRound["critic"], beforeWrite?: () => void): Promise<PrototypeReviewRound> {
+  for (const question of input.questions ?? []) {
+    if (question.links && (question.links.length > 2 || question.links.some(link => {
+      try {
+        const url = new URL(link.href);
+        return !link.label.trim() || link.label.length > 2000 || /[\s<>]/u.test(link.href) || [...link.href].some(char => char.charCodeAt(0) < 32) || url.protocol !== "https:" || url.hostname !== "github.com" || !!url.username || !!url.password || !!url.port;
+      } catch { return true; }
+    }))) throw new PrototypeError("invalid server question links");
+  }
+  if (taskId === null && !seatProject) throw new PrototypeError("a seat round needs its project");
+  const publicationKey = `${source.conversationId ?? "operator"}:${input.clientRequestId}`;
+  const inputDigest = crypto.createHash("sha256").update(JSON.stringify(input)).digest("hex");
+  const id = prototypePublicationId(publicationKey);
+  const replay = () => {
+    const existing = [...loadTasksForList().flatMap(t => t.prototypeReviews ?? []), ...loadSeatRounds()].find(r => r.publicationKey === publicationKey);
+    if (existing && (existing.inputDigest !== inputDigest || existing.taskId !== taskId)) throw new PrototypeError("publication key already belongs to another payload",409);
+    return existing ? structuredClone(existing) : undefined;
+  };
+  const held = await withPrototypeState(replay); if (held) return held;
+  // The resolved task also covers a pipeline publication with no explicit taskId.
+  if (taskId !== null && input.questions && input.questions.length < 3) throw new PrototypeError("a task form needs 3–7 questions");
+  await fs.mkdir(prototypeRoot(), { recursive: true, mode: 0o700 });
+  return withFileTransaction(path.join(prototypeRoot(),"publication.lock"),"prototype publication is busy",async () => {
+    const held = await withPrototypeState(replay); if (held) return held;
+    await removeOrphanCopies();
+    const expanded = await expandPrototypeInput(input);
+    const count = (expanded.variants ?? []).reduce((n,v) => n + (v.frames ?? []).reduce((n,f) => n + (f.originalPath ? 2 : 1),0) + (v.videos?.length ?? 0),0);
+    if (count > PROTOTYPE_LIMITS.media) throw new PrototypeError(`review exceeds ${PROTOTYPE_LIMITS.media} media files`);
+    if ((expanded.variants ?? []).some(v => !v.frames?.length && !v.videos?.length)) throw new PrototypeError("every variant needs at least one frame or video");
+    const staging = await fs.mkdtemp(path.join(prototypeRoot(),".publish-"));
+    let committed = false;
+    const removed: string[] = [];
+    try {
+      await fs.writeFile(path.join(staging,"manifest.json"),JSON.stringify({ id }), { mode: 0o600, flush: true });
+      const round: PrototypeReviewRound = { id, taskId, project: seatProject ?? "", title: input.title, publicationKey, inputDigest, source, ...(critic ? { critic } : {}),
+        createdAt: new Date().toISOString(), variants: [], ...(input.questions ? { questions: input.questions } : {}) };
+      round.telegramPost = { key: id, state: "pending", at: round.createdAt };
+      let bytes = 0, imageBytes = 0;
+      const copy = async (raw: string) => {
+        const media = await withViewerOperation("prototype.copy", () => copyMedia(raw,staging)); bytes += media.bytes;
+        if (media.mime.startsWith("image/")) imageBytes += media.bytes;
+        if (bytes > PROTOTYPE_LIMITS.setBytes || imageBytes > PROTOTYPE_LIMITS.imageSetBytes) throw new PrototypeError("review exceeds 192 MiB total or 48 MiB of images");
+        return media;
+      };
+      for (const variant of expanded.variants ?? []) {
+        const frames = [];
+        for (const frame of variant.frames ?? []) {
+          const image = await copy(frame.path);
+          if (!image.mime.startsWith("image/")) throw new PrototypeError("frames must be images");
+          const original = frame.originalPath ? await copy(frame.originalPath) : undefined;
+          if (original && !original.mime.startsWith("image/")) throw new PrototypeError("originals must be images");
+          frames.push({ image, ...(original ? { original } : {}), caption: frame.caption, ...(frame.width ? { width: frame.width } : {}), ...(frame.lang ? { lang: frame.lang } : {}) });
+        }
+        const videos = [];
+        for (const video of variant.videos ?? []) {
+          const media = await copy(video.path);
+          if (!media.mime.startsWith("video/")) throw new PrototypeError("videos must be MP4 or WebM");
+          videos.push({ media, caption: video.caption });
+        }
+        round.variants.push({ number: variant.number, name: variant.name, description: variant.description, frames, videos });
+      }
+      // The publication lock owns this id. An earlier interrupted copy has no metadata.
+      await fs.rm(roundDirectory(id),{ recursive: true, force: true });
+      await fs.rename(staging,roundDirectory(id));
+      if (taskId === null) removed.push(...await withPrototypeState(() => { beforeWrite?.(); return insertSeatRound(round); }));
+      else await withPrototypeState(() => mutateTasks(tasks => {
+        beforeWrite?.();
+        const task = tasks.find(t => t.id === taskId);
+        if (!task) throw new PrototypeError("task not found",404);
+        round.project = task.project;
+        /* The task's history budget. The new round supersedes every undecided
+           one before it, so those leave first, oldest first, bytes and all. A
+           decision is never dropped: a task whose budget is all decisions
+           takes no further round. */
+        const history = [...task.prototypeReviews ?? []];
+        const dropped: string[] = [];
+        const over = () => history.length + 1 > PROTOTYPE_LIMITS.taskRounds
+          || Buffer.byteLength(JSON.stringify([...history,round])) > PROTOTYPE_LIMITS.taskMetadataBytes;
+        while (over()) {
+          const at = history.findIndex(r => !r.decision);
+          if (at < 0) throw new PrototypeError(`this task already holds ${history.length} decided prototype rounds, the most its history keeps (${PROTOTYPE_LIMITS.taskRounds} rounds, ${PROTOTYPE_LIMITS.taskMetadataBytes} bytes of metadata). Nothing was published. Publish the next round on a follow-up task`,409);
+          dropped.push(history.splice(at,1)[0]!.id);
+        }
+        if (dropped.length) task.prototypeReviews = history;
+        removed.push(...dropped);
+        const all = tasks.flatMap(t => (t.prototypeReviews ?? []).map(r => ({ task: t, round: r })));
+        const now = Date.now();
+        for (const item of all) {
+          if (!item.round.mediaRemovedAt && item.task.status === "done" && now - Date.parse(item.task.doneAt ?? item.task.updatedAt) > 30 * 86400_000) {
+            item.round.mediaRemovedAt = round.createdAt; removed.push(item.round.id);
+          }
+        }
+        const live = all.filter(item => !item.round.mediaRemovedAt);
+        let total = bytes + live.reduce((n,item) => n + roundMedia(item.round).reduce((n,m) => n + m.bytes,0),0);
+        let rounds = live.length + 1;
+        for (const item of live.sort((a,b) => a.round.createdAt.localeCompare(b.round.createdAt))) {
+          if (total <= PROTOTYPE_LIMITS.storeBytes && rounds <= PROTOTYPE_LIMITS.storedRounds) break;
+          item.round.mediaRemovedAt = round.createdAt; removed.push(item.round.id);
+          total -= roundMedia(item.round).reduce((n,m) => n + m.bytes,0); rounds--;
+        }
+        task.prototypeReviews = [...task.prototypeReviews ?? [],round];
+        task.updatedAt = round.createdAt;
+        // Bytes arrive before the metadata commit. A failed commit removes this owned directory.
+        return { tasks, result: undefined };
+      }));
+      committed = true;
+      for (const old of removed) await fs.rm(roundDirectory(old),{ recursive: true, force: true });
+      return round;
+    } finally {
+      await fs.rm(staging,{ recursive: true, force: true });
+      if (!committed) await fs.rm(roundDirectory(id),{ recursive: true, force: true });
+    }
+  });
+}
+
+export function resolvePrototypeReviewId(rounds: readonly Pick<PrototypeReviewRound, "id">[], given: string): string | null {
+  const result = resolveShortId(rounds.map(round => round.id), given);
+  if (result.kind === "ambiguous") throw Object.assign(new PrototypeError("reviewId is ambiguous; pass more characters", 409), { code: "short_id_ambiguous", candidates: result.candidates });
+  return result.kind === "match" ? result.value : null;
+}

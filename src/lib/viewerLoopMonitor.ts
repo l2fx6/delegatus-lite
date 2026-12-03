@@ -1,0 +1,314 @@
+import { readAttribution, startReadAttributionSampler } from "./readAttribution";
+import { performanceSpans, performanceSites, performanceProcess } from "./performanceSpans";
+import { startLoopWatchdog } from "./loopWatchdog";
+import { AsyncLocalStorage } from "node:async_hooks";
+import { awaitLeasedOperation, currentOperationLease, trackLeasedOperation } from "./operationLease";
+import { createLoopHeapSignals, readLoopMemoryUsage } from "./loopHeapSignals";
+import type { createLoopProfiler, LoopGapProfile } from "./loopProfiler";
+import { startupDiagnosticsQuiet } from "./startupDiagnostics";
+import { cacheSizes } from "./cacheTelemetry";
+
+export type ViewerOperation = "pipelines.from-conversation.preview" | "pipelines.from-conversation.capture" | "pipelines.from-conversation.create" | "state.index-repair" | "temp.sweep" | "resources.read" | "worktrees.sweep" | "history.prepare" | "history.read" | "history.project-row" | "memory.curation-admission" | "pipelines.repository-initialization" | "memory.curation-panel" | "tasks.note" | "mcp.receipts" | "mcp.tasks.executor" | "memory.engine-start" | "memory.curation-status" | "runtime.startup-row" | "controller.account-migration" | "orchestrator.deputy" | "voice.orchestrator-read" | "telegram.review-polls" | "accounts.migration-target" | "pipelines.startup-admission" | "pipelines.mutation" | "pipelines.controller-mutation" | "runtime.delivery.deputy-authority"
+  | "loop-profiler.collect" | "loop-profiler.trim" | "loop-profiler.settings"
+  | "cloud.environment-preparation"
+  | "voice-tools.catalog"
+  | "transcript.index" | "catalog.search" | "memory.discovery" | "memory.refresh" | "scanner.worker"
+  | "memory.privacy.compile" | "memory.privacy.match" | "memory.privacy.worker"
+  | "memory.source-read" | "memory.source-write" | "memory.select"
+  | "transfer.export" | "transfer.preview" | "transfer.apply" | "transfer.recover" | "transfer.verify"
+  | "memory.import.status" | "memory.import.advance" | "memory.import.sync" | "memory.import.curation" | "memory.import" | "memory.import.backup" | "memory.import.candidates" | "memory.import.retention"
+  | "tasks.seat-recovery-cleanup" | "tasks.system-run" | "telegram.report-task-settle" | "memory.curation-cleanup"
+  | "delivery.inbox-batch" | "composer.upload"
+  | "http.render" | "links.task-export" | "role-memory.view"
+  | "registry.delivery-key" | "orchestrator.relay-recovery" | "orchestrator.authority" | "memory.delivery-evidence"
+  | "registry.read" | "registry.write" | "registry.prepare" | "runtime.startup" | "runtime.startup-bind" | "runtime.spawn-recovery" | "agent.deferred-spawn" | "state.rollback-checkpoint"
+  | "pipelines.controller-read" | "pipelines.controller-decode" | "pipelines.controller-materialize"
+  | "pipelines.controller-checkpoint" | "pipelines.controller-select" | "pipelines.delivery-liveness"
+  | "memory.curation-authority"
+  | "recorded-check.observe" | "pipelines.retirement-evidence" | "pipelines.retirement-check" | "pipelines.prior-writer-stop" | "pipelines.evidence" | "pipelines.get" | "pipelines.laneChanges" | "files.get" | "files.health" | "controller.scan" | "controller.pipelines" | "controller.flows" | "activity.ingest" | "controller.account-credit-guard" | "account-credit-guard.store"
+  | "runtime-journal.maintenance"
+  | "orchestrator.deploy-attribution" | "orchestrator.deploy-attribution.write"
+  | "runtime.rpc" | "runtime.delivery-list" | "runtime.delivery-wake"
+  | "claude.headless-json" | "agent.stdin-file" | "relay.media-input" | "relay.attachments" | "relay.attachments.read" | "relay.attachments.upload"
+  | "external-relay.owner-history" | "external-relay.clone-send" | "external-relay.clone-directory" | "mcp.project-prefix" | "issue-report.resolve" | "self-update.revision-prefix"
+  | "relay.owner-continuation.send" | "relay.owner-turn.observe" | "external-relay.chains" | "relay.service-tools" | "relay.tool-index"
+  | "prototype.publish" | "prototype.copy" | "prototype.state" | "prototype.delivery" | "prototype.telegram"
+  | "attention.finished-cleanup" | "attention.finished-cleanup.archive" | "attention.reconcile" | "temp.sweep" | "forge.auto-merge" | "forge.sweep" | "forge.app-connect" | "asks.sweep"
+  | "hosts.retirement" | "self-update.retention" | "spawn-notice.prune" | "delivery-progress.restore" | "delivery-progress.prune"
+  | "resources.read" | "seat.panel" | "attention.read" | "pipelines.revalidate" | "runtime-journal.receipt-sweep"
+  | "done.sweep" | "done.media" | "done.frame-source"
+  | "seat-tick.prepare" | "seat-tick.liveness" | "seat-tick.children" | "seat-tick.reports" | "seat-tick.worker-asks" | "seat-tick.rule-reports" | "seat-tick.check" | "seat-tick.payload" | "seat-tick.audit"
+  | "state.document" | "tasks.proactive.admission"
+  | "memory.search" | "memory.open"
+  | "codex.protocol-admission" | "codex.cli-update" | "mcp.page-cursors"
+  | "worktrees.discovery" | "worktrees.candidate" | "worktrees.accounting"
+  | "pipelines.controller-job" | "pipelines.provisioning" | "pipelines.controller-lane" | "pipelines.controller-schedule" | "pipelines.publication-recovery"
+  | "pipelines.controller-artifacts"
+  | "telegram.membership-check" | "telegram.acknowledgement" | "telegram.outbound-state" | "telegram.outbound-publication" | "links.telegram-publication" | "orchestrator.recipient-authority" | "orchestrator.seat-channel"
+  | "seat-tick.pause-conditions" | "structured-user.publish" | "structured-user.provenance" | "structured-user.retention"
+  | "turbo.sweep" | "turbo.sweep.read" | "turbo.sweep.apply" | "turbo.sweep.settle";
+type Operation = { name: ViewerOperation; start: number; end?: number; lease?: ReturnType<typeof currentOperationLease> };
+const shared = globalThis as typeof globalThis & { __delegatusLoopMonitor?: ReturnType<typeof createViewerLoopMonitor> };
+
+/** A slow journal must not grow the heap or block the loop that it measures.
+ * Package terminals opt out of log output; the service keeps every line. */
+export function createLoopLogSink(write = (line: string, done: () => void) => {
+  if (startupDiagnosticsQuiet()) { done(); return; }
+  process.stderr.write(`${line}\n`, done);
+}) {
+  const queue: string[] = [];
+  let writing = false, dropped = 0;
+  const drain = () => {
+    const line = queue.shift();
+    if (line === undefined) { writing = false; return; }
+    try { write(line, () => { const next = setImmediate(drain); next.unref(); }); }
+    catch { dropped++; const next = setImmediate(drain); next.unref(); }
+  };
+  return {
+    dropped: () => dropped,
+    enqueue(line: string) {
+      if (queue.length >= 2 || Buffer.byteLength(line) > 64 * 1024) { dropped++; return; }
+      queue.push(line);
+      if (!writing) { writing = true; const next = setImmediate(drain); next.unref(); }
+    },
+  };
+}
+
+/** A packaged install's launcher asks for bounded volume (bin/cli.mjs): its
+ * output often lands in a file nothing rotates, and a large old state wrote
+ * 392 KB of these lines in 25 minutes. Each process then writes gap reports
+ * up to a byte budget per hour, and its summary a minute after start and
+ * every fifteen minutes after, counting the reports the budget held back.
+ * Unset, which is how a checkout's service runs, every line is written as
+ * before. */
+export const LOOP_DIAGNOSTICS_ENV = "LLV_LOOP_DIAGNOSTICS";
+export const BOUNDED_LOOP_DIAGNOSTICS = { windowMs: 3_600_000, gapBytes: 64 * 1024, summaryEveryMs: 15 * 60_000 } as const;
+const boundedDiagnostics = () => process.env[LOOP_DIAGNOSTICS_ENV] === "bounded";
+export const LOOP_MEMORY_RETENTION = { samples: 120, intervalMs: 15_000 } as const;
+type MemorySample = typeof performanceProcess & ReturnType<typeof cacheSizes> & {
+  utcMs: number; monotonic: number; role: string;
+  rss: { bytes: number; utcMs: number } | null;
+  memoryUsage: ReturnType<ReturnType<typeof createLoopHeapSignals>["memoryUsage"]>;
+  gaps: { count: number; totalMs: number; maxMs: number; operations: string[]; sites: string[]; omitted: number; droppedOperations: number };
+};
+
+/** Completed operations survive until the next timer: their synchronous work
+    can have returned before that timer is allowed to run. */
+export function createViewerLoopMonitor(log?: (line: string) => void, now = () => performance.now(), spans = performanceSpans, heapSignals = createLoopHeapSignals(readLoopMemoryUsage, undefined, now),
+  watchdogFactory: () => ReturnType<typeof startLoopWatchdog> = () => startLoopWatchdog()) {
+  const sink = createLoopLogSink();
+  let writeLog = log ?? sink.enqueue;
+  const context = new AsyncLocalStorage<ViewerOperation>();
+  const active = new Set<Operation>();
+  let completed: Operation[] = [];
+  let last = now();
+  let lastSummary = last;
+  let summaries = 0;
+  let budgetStart = last, budgetBytes = 0;
+  let withheld = { count: 0, bytes: 0, maxGapMs: 0 };
+  /* The profiler can emit a correlated report after a later tick, so the
+     budget is charged when the line is written. */
+  const writeGap = (line: string, gapMs: number) => {
+    if (boundedDiagnostics()) {
+      const at = now();
+      if (at - budgetStart >= BOUNDED_LOOP_DIAGNOSTICS.windowMs) { budgetStart = at; budgetBytes = 0; }
+      const bytes = Buffer.byteLength(line) + 1;
+      if (budgetBytes + bytes > BOUNDED_LOOP_DIAGNOSTICS.gapBytes) {
+        withheld = { count: withheld.count + 1, bytes: withheld.bytes + bytes, maxGapMs: Math.max(withheld.maxGapMs, gapMs) };
+        return;
+      }
+      budgetBytes += bytes;
+    }
+    writeLog(line);
+  };
+  let sequence = 0, activeDropped = 0, completedDropped = 0;
+  let watchdog: ReturnType<typeof startLoopWatchdog> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let profiler: ReturnType<typeof createLoopProfiler> | undefined;
+  let sampledAt = last;
+  const samples: MemorySample[] = [];
+  let gapCount = 0, gapTotalMs = 0, maxGapMs = 0, omittedLabels = 0, droppedOperations = 0;
+  const gapLabels = new Set<ViewerOperation>();
+  const gapSites = new Set<string>();
+  const tick = () => {
+    const at = now();
+    // The launcher pins each child to its own release, including checkout
+    // installs with no container identity or hot-state activation record.
+    const revision = performanceProcess.revision ?? [process.env.LLV_DIAGNOSTIC_REVISION, process.env.LLV_HOT_STATE_RELEASE_REVISION]
+      .find(value => value && /^[a-f0-9]{7,40}$/.test(value)) ?? null;
+    watchdog?.heartbeat();
+    const gapMs = Math.max(0, at - last - 10);
+    const memory = heapSignals.sample(last, at, gapMs);
+    // Snapshot bounded scalar counters once, shared by a gap and history sample.
+    const sizes = gapMs > (process.env.LLV_STATE_OWNER === "runtime-host" ? 250 : 500)
+      || at - sampledAt >= LOOP_MEMORY_RETENTION.intervalMs ? cacheSizes() : undefined;
+    if (gapMs > (process.env.LLV_STATE_OWNER === "runtime-host" ? 250 : 500)) {
+      const named = new Map<ViewerOperation, { name: ViewerOperation; durationMs: number; completed: boolean; count: number }>();
+      for (const op of [...completed, ...active]) {
+        if ((op.end ?? at) < last) continue;
+        const durationMs = Math.round((op.end ?? at) - op.start);
+        const entry = named.get(op.name);
+        if (entry) {
+          entry.durationMs = Math.max(entry.durationMs, durationMs);
+          entry.completed ||= op.end !== undefined;
+          entry.count++;
+        } else named.set(op.name, { name: op.name, durationMs, completed: op.end !== undefined, count: 1 });
+      }
+      const reads = readAttribution.snapshot(at - last);
+      const operations = [...named.values()].sort((a, b) => b.durationMs - a.durationMs).slice(0, 16).map(op => ({ ...op,
+        readBytes: reads.operations.find(row => row.name === op.name)?.readBytes ?? 0,
+        decodedJsonBytes: reads.operations.find(row => row.name === op.name)?.decodedJsonBytes ?? 0 }));
+      gapCount++; gapTotalMs += gapMs; maxGapMs = Math.max(maxGapMs, gapMs);
+      for (const name of named.keys()) {
+        if (gapLabels.has(name)) continue;
+        if (gapLabels.size < 16) gapLabels.add(name); else omittedLabels++;
+      }
+      const attribution = spans.snapshot(last);
+      // Keep measured synchronous blockers when long awaited spans fill the
+      // report. Remaining slots retain awaits/events in duration order.
+      const longest = attribution.records.sort((a, b) =>
+        Number(b.kind === "sync") - Number(a.kind === "sync") || b.maxMs - a.maxMs).slice(0, 64);
+      for (const slice of longest) {
+        const site = performanceSites[slice.site];
+        if (!site || gapSites.has(site)) continue;
+        if (gapSites.size < 16) gapSites.add(site); else omittedLabels++;
+      }
+      const scheduler = watchdog?.snapshot();
+      const window = scheduler?.samples.filter(row => row.utcMs >= Date.now() - (at - last) - 200) ?? [];
+      const first = window[0], final = window.at(-1);
+      const rss = window.filter(row => row.rssBytes >= 0 && row.rssUtcMs >= 0);
+      const rssFirst = rss[0], rssFinal = rss.at(-1);
+      const pendingPasses = [...new Set([...active].filter(op => op.name === "controller.pipelines").map(op => op.lease).filter(lease => lease !== undefined))]
+        .map(lease => lease.snapshot());
+      const report = { gapMs: Math.round(gapMs), operations, pendingPasses, ...memory, ...sizes,
+        memoryUsage: heapSignals.memoryUsage(),
+        role: process.env.LLV_STATE_OWNER === "runtime-host" ? "runtime-host" : "viewer",
+        ...performanceProcess, revision, sequence: ++sequence, lastTick: last, tick: at, utc: new Date().toISOString(),
+        pendingOperations: active.size, activeDropped, completedDropped, logDropped: sink.dropped(),
+        requests: spans.requests(),
+        reads,
+        attribution: { pending: attribution.pending, dropped: attribution.dropped, droppedMs: attribution.droppedMs,
+          omitted: Math.max(0, attribution.records.length - longest.length),
+          slices: longest.map(row => ({ ...row, site: performanceSites[row.site],
+            overlapMs: Math.max(0, Math.min(row.end, at) - Math.max(row.start, last)) })),
+          coverage: "partial", unresolved: "unknown-runtime-or-native" },
+        scheduler: { available: scheduler?.available ?? false, samples: window.length,
+          rss: { source: rssFirst ? "proc-status-worker" : "unavailable",
+            beforeBytes: rssFirst?.rssBytes ?? null, afterBytes: rssFinal?.rssBytes ?? null,
+            deltaBytes: rssFirst && rssFinal ? rssFinal.rssBytes - rssFirst.rssBytes : null,
+            peakBytes: rss.length ? Math.max(...rss.map(row => row.rssBytes)) : null,
+            sampleFromUtcMs: rssFirst?.rssUtcMs ?? null, sampleToUtcMs: rssFinal?.rssUtcMs ?? null },
+          // The worker records this while the main loop is still stale. Its
+          // timestamp is not the recovery callback's timestamp. Sequence can
+          // repeat across reports until a later stall replaces this record.
+          stall: scheduler?.stall ? { ...scheduler.stall,
+            site: performanceSites[scheduler.stall.site] ?? "unknown-runtime-or-native" } : null,
+          runMs: first && final && first.runNs >= 0 && final.runNs >= 0 ? (final.runNs - first.runNs) / 1e6 : null,
+          queueMs: first && final && first.queueNs >= 0 && final.queueNs >= 0 ? (final.queueNs - first.queueNs) / 1e6 : null,
+          throttleMs: first && final && first.throttleUs >= 0 && final.throttleUs >= 0 ? (final.throttleUs - first.throttleUs) / 1000 : null,
+          readBytes: first && final && first.readBytes >= 0 && final.readBytes >= 0 ? final.readBytes - first.readBytes : null,
+          readCalls: first && final && first.readCalls >= 0 && final.readCalls >= 0 ? final.readCalls - first.readCalls : null,
+          maxSamplingGapMs: window.length > 1 ? Math.max(...window.slice(1).map((row, index) => (row.monotonicUs - window[index]!.monotonicUs) / 1000)) : null,
+          lastSampleAgeMs: final ? Date.now() - final.utcMs : null,
+          // Sample counts describe the observed synchronous site. They do not
+          // divide CPU time among nested spans or infer a native/GC stack.
+          sites: [...new Set(window.map(row => row.site))].map(site => ({
+            site: performanceSites[site] ?? "unknown-runtime-or-native",
+            samples: window.filter(row => row.site === site).length,
+          })),
+        },
+      };
+      const emit = (jsProfile?: LoopGapProfile) => writeGap(`[viewer loop-gap] ${JSON.stringify({ ...report, ...(jsProfile ? { jsProfile } : {}) })}`, report.gapMs);
+      if (!profiler?.correlate(last, at, report.gapMs, emit)) {
+        emit(report.gapMs >= 2000 ? { status: "not-armed", reason: "profiler-not-started" } : undefined);
+      }
+    }
+    droppedOperations += activeDropped + completedDropped;
+    if (at - sampledAt >= LOOP_MEMORY_RETENTION.intervalMs) {
+      samples.push({ ...performanceProcess, revision,
+        role: process.env.LLV_STATE_OWNER === "runtime-host" ? "runtime-host" : "viewer",
+        utcMs: Date.now(), monotonic: at, rss: watchdog?.latestRss() ?? null,
+        memoryUsage: heapSignals.memoryUsage(),
+        ...sizes!,
+        gaps: { count: gapCount, totalMs: gapTotalMs, maxMs: maxGapMs, operations: [...gapLabels], sites: [...gapSites], omitted: omittedLabels, droppedOperations },
+      });
+      while (samples.length > LOOP_MEMORY_RETENTION.samples
+        || (samples[0] && at - samples[0].monotonic >= LOOP_MEMORY_RETENTION.samples * LOOP_MEMORY_RETENTION.intervalMs)) samples.shift();
+      sampledAt = at; gapCount = gapTotalMs = maxGapMs = omittedLabels = droppedOperations = 0; gapLabels.clear(); gapSites.clear();
+    }
+    completed = [];
+    const bounded = boundedDiagnostics();
+    if (at - lastSummary >= (bounded && summaries > 0 ? BOUNDED_LOOP_DIAGNOSTICS.summaryEveryMs : 60_000)) {
+      writeLog(`[performance summary] ${JSON.stringify({ ...performanceProcess, revision, role: process.env.LLV_STATE_OWNER === "runtime-host" ? "runtime-host" : "viewer",
+        monotonic: at, utc: new Date().toISOString(), requests: spans.requests(), logDropped: sink.dropped(),
+        ...(bounded ? { loopGapsWithheld: { ...withheld, budgetBytes: BOUNDED_LOOP_DIAGNOSTICS.gapBytes, windowMs: BOUNDED_LOOP_DIAGNOSTICS.windowMs } } : {}) })}`);
+      if (bounded) withheld = { count: 0, bytes: 0, maxGapMs: 0 };
+      summaries++;
+      lastSummary = at;
+    }
+    readAttribution.clear();
+    spans.clear();
+    activeDropped = completedDropped = 0;
+    last = at;
+  };
+  return {
+    memorySamples() {
+      const cutoff = now() - LOOP_MEMORY_RETENTION.samples * LOOP_MEMORY_RETENTION.intervalMs;
+      // Return detached scalar records; a diagnostic reader cannot edit history.
+      return { retention: { ...LOOP_MEMORY_RETENTION }, samples: samples.filter(sample => sample.monotonic > cutoff)
+        .map(sample => ({ ...sample, rss: sample.rss && { ...sample.rss },
+          memoryUsage: { ...sample.memoryUsage, ...(sample.memoryUsage.bun ? { bun: { ...sample.memoryUsage.bun } } : {}) },
+          caches: sample.caches.map(row => ({ ...row })), gaps: { ...sample.gaps, operations: [...sample.gaps.operations], sites: [...sample.gaps.sites] } })) };
+    },
+    current: () => context.getStore(),
+    setProfiler(next: ReturnType<typeof createLoopProfiler>) { profiler?.stop(); profiler = next; },
+    setLogSink(sink: (line: string) => void) {
+      const previous = writeLog;
+      writeLog = sink;
+      return () => { writeLog = previous; };
+    },
+    run<T>(name: ViewerOperation, work: () => T): T {
+      const op: Operation = { name, start: now(), lease: currentOperationLease() };
+      if (active.size < 128) active.add(op); else activeDropped++;
+      const finish = () => {
+        active.delete(op);
+        op.end = now();
+        completed.push(op);
+        if (completed.length <= 128) return;
+        let shortest = 0;
+        for (let i = 1; i < completed.length; i++) {
+          if (completed[i]!.end! - completed[i]!.start < completed[shortest]!.end! - completed[shortest]!.start) shortest = i;
+        }
+        completed.splice(shortest, 1);
+        completedDropped++;
+      };
+      return readAttribution.run(name, () => context.run(name, () => {
+        try {
+          const result = work();
+          if (result && typeof (result as unknown as Promise<unknown>).then === "function") {
+            const pending = op.lease ? awaitLeasedOperation(name, () => Promise.resolve(result)) : Promise.resolve(result);
+            return pending.finally(finish) as T;
+          }
+          finish();
+          return result;
+        } catch (error) { finish(); throw error; }
+      }));
+    },
+    tick,
+    start() {
+      if (timer) return watchdog?.ready;
+      last = now();
+      sampledAt = last;
+      startReadAttributionSampler();
+      heapSignals.start();
+      watchdog = watchdogFactory();
+      spans.observeSite(watchdog.site);
+      const poll = () => { tick(); timer = setTimeout(poll, 10); timer.unref(); };
+      timer = setTimeout(poll, 10); timer.unref();
+      return watchdog.ready;
+    },
+    stop() { profiler?.stop(); profiler = undefined; if (timer) clearTimeout(timer); timer = undefined; heapSignals.stop(); completed = []; spans.observeSite(); void watchdog?.stop().catch(() => {}); watchdog = undefined; },
+  };
+}
+export const viewerLoopMonitor = shared.__delegatusLoopMonitor ??= createViewerLoopMonitor();
+export const withViewerOperation = <T>(name: ViewerOperation, work: () => T): T => trackLeasedOperation(name, () => viewerLoopMonitor.run(name, work));

@@ -1,0 +1,850 @@
+import { performanceSpans } from "@/lib/performanceSpans";
+import { MeasuredCache, MeasuredWeakCache } from "@/lib/cacheTelemetry";
+import { withViewerOperation } from "@/lib/viewerLoopMonitor";
+import { createHash, randomUUID } from "node:crypto";
+import fs from "node:fs";
+
+import { agentRegistry } from "@/lib/agent/registry";
+import { SEAT_DECISIONS_COLLECTION } from "@/lib/prototypeReview/seatRounds";
+import { VIEWER_SPAWN_CAPABILITY_HEADER } from "@/lib/agent/spawnPolicy";
+import { pipelineRegistryHealthAsync } from "@/lib/pipelines/store";
+import { bridgeReportLogSignature } from "@/lib/bridge/store";
+import { stateDir, statePath } from "@/lib/configDir";
+import { isDiskFullError, noteStateCommit, noteStateDiskFull, stateWriteHealth, STATE_DISK_FULL_FLOOR_BYTES, type StateWriteHealth } from "@/lib/state/diskFull";
+import { FILES_BUILT_HEADER, formatFilesBuilt, type FilesBuilt } from "@/lib/filesBuilt";
+import { diffFilesBodies, FILES_DELTA_ACCEPT_HEADER, FILES_DELTA_BASE_HEADER } from "@/lib/filesDelta";
+import { BOARD_PROTOCOL_HEADER, BOARD_SCOPE_HEADER } from "@/lib/boardDelta";
+import { BoardEncoder, boardCursorScope } from "@/lib/boardEncoding";
+import { BoardHistory } from "@/lib/boardHistory";
+import { acceptsGzip, gzipBody } from "@/lib/http/gzipBody";
+import { readStateCollectionRevision, readStateCollectionRevisions } from "@/lib/state/sqliteStateStore";
+import { ensureEmptyTaskBoardVisibilityMigration } from "@/lib/tasks/boardVisibilityMigration";
+import { ensureTaskKeys } from "@/lib/tasks/taskKeyBackfill";
+import { markBoardViewed } from "@/lib/links/boardPresence";
+import { buildFilesResponse } from "./response";
+import { cachedFileScan, fileScanBootstrapEpoch } from "@/lib/scanner/scanCache";
+import { readSummaryBootstrap, type SummaryBootstrap } from "@/lib/scanner/summaryBootstrap";
+import { buildFilesResponseInWorker, filesResponseWorkerEnabled, seatAgendaInWorker } from "@/lib/scanner/filesResponseWorker";
+import { createFilesProjectionQueue, FilesProjectionQueueError, type FilesProjectionBuildSample, type FilesProjectionQueue, type FilesProjectionQueueDiagnostics } from "./projectionQueue";
+
+
+function generationHeader(request: Request, name: string): number | undefined {
+  const value = request.headers.get(name);
+  if (value === null || !/^\d+$/.test(value)) return undefined;
+  const generation = Number(value);
+  return Number.isSafeInteger(generation) ? generation : undefined;
+}
+
+type CachedScan = Awaited<ReturnType<typeof cachedFileScan>>;
+type ProjectionRepresentation = {
+  body: string;
+  bytes?: number;
+  contentType: string;
+  etag: string;
+  timing: string;
+  stateWrites?: StateWriteHealth;
+  /** State-data health before this process overlays worker transport health. */
+  stateDataWrites?: StateWriteHealth;
+  delta?: { base: string; body: string };
+  /** The state this body was built from, sent with it whenever it is served,
+      a stale answer included (#2072). */
+  built?: FilesBuilt;
+};
+type ProjectionResult = {
+  representation: ProjectionRepresentation;
+  cacheStatus: "hit" | "joined" | "miss" | "stale";
+};
+type CachedProjection = { key: string; representation: ProjectionRepresentation };
+// v2: pre-#1718 full bodies lack lastAgentWorkAt even after a fresh scan.
+// Invalidate them independently of the persisted scan's schema.
+const PERSISTED_PROJECTION_VERSION = 2;
+type PersistedProjection = {
+  version: typeof PERSISTED_PROJECTION_VERSION;
+  bodyFile: string;
+  contentType: string;
+  etag: string;
+  timing: string;
+};
+
+const PROJECTION_CACHE_MAX = 32;
+const PROJECTION_STALE_WAIT_MS = 100;
+const PERSISTED_PROJECTION_META_FILE = "files-response-cache.json";
+const PERSISTED_PROJECTION_BODY_PREFIX = "files-response-cache-";
+const PERSISTED_PROJECTION_KEY_PREFIX = "persisted:";
+const PROJECTION_STATE_FILES = [
+  "reaper-state.json",
+  /* A state database fallback or a refused backup (#1870 slice 10) shows in
+     `systemHealth.storage` on the next poll, not after some other store moves. */
+  "storage-incidents.json",
+  /* A new ask ("Asks you") and the switch that shows or hides them move no
+     scan and no other store. */
+  "operator-asks.json",
+  "asks-you-settings.json",
+  /* Who answers a worker's ask is the project's designated seat
+     (docs/design/attention-auto-resolve.md): a rotation moves no scan. */
+  "orchestrator-seats.json",
+] as const;
+const projectionCacheStore = globalThis as typeof globalThis & {
+  __llvFilesProjectionCache?: Map<string, CachedProjection>;
+  __llvBoardHistory?: BoardHistory;
+  __llvBoardEncoder?: BoardEncoder;
+  __llvFilesGzipBodiesV2?: MeasuredWeakCache<ProjectionRepresentation, { promise: Promise<Uint8Array>; bytes: number }>;
+  __llvFilesProjectionInflight?: Map<string, Promise<ProjectionRepresentation>>;
+  __llvFilesProjectionPersistenceTail?: Promise<void>;
+  __llvFilesPersistedProjectionChecked?: boolean;
+  __llvFilesProjectionSequence?: number;
+  __llvFilesWriteRecovery?: { directory: string; since: string; revisions: Map<string, number | null> };
+  __llvFilesWorkerWriteFailedSince?: string | null;
+  __llvFilesProjectionWorkerTail?: Promise<void>;
+  __llvFilesProjectionQueue?: FilesProjectionQueue;
+};
+
+/** The next build in this process's order, taken when a build reads the
+    stores: a later build read later stores. */
+function nextProjectionSequence(): number {
+  projectionCacheStore.__llvFilesProjectionSequence = (projectionCacheStore.__llvFilesProjectionSequence ?? 0) + 1;
+  return projectionCacheStore.__llvFilesProjectionSequence;
+}
+
+function projectionCache(): Map<string, CachedProjection> {
+  projectionCacheStore.__llvFilesProjectionCache ??= new MeasuredCache("projections", "files/operatorProjection",
+    value => Buffer.byteLength(value.representation.body), "encoded-json");
+  return projectionCacheStore.__llvFilesProjectionCache;
+}
+
+function boardHistory(): BoardHistory {
+  return projectionCacheStore.__llvBoardHistory ??= new BoardHistory();
+}
+
+function boardEncoder(): BoardEncoder {
+  return projectionCacheStore.__llvBoardEncoder ??= new BoardEncoder();
+}
+
+/** One compression per representation, however many clients fetch it. */
+function gzippedRepresentation(representation: ProjectionRepresentation): Promise<Uint8Array> {
+  const cache = projectionCacheStore.__llvFilesGzipBodiesV2 ??= new MeasuredWeakCache("gzip-bodies", "files/operatorProjection", entry => entry.bytes);
+  let compressed = cache.get(representation);
+  if (!compressed) {
+    const entry = { promise: gzipBody(representation.body), bytes: 0 };
+    compressed = entry;
+    cache.set(representation, entry);
+    void entry.promise.then(bytes => {
+      if (cache.get(representation) !== entry) return;
+      entry.bytes = bytes.byteLength;
+      cache.set(representation, entry);
+    }, () => cache.delete(representation));
+  }
+  return compressed.promise;
+}
+
+function projectionInflight(): Map<string, Promise<ProjectionRepresentation>> {
+  projectionCacheStore.__llvFilesProjectionInflight ??= new Map();
+  return projectionCacheStore.__llvFilesProjectionInflight;
+}
+
+function stateFileSignature(filename: string): string {
+  const pathname = statePath(filename);
+  try {
+    const stat = fs.statSync(pathname);
+    return `${pathname}:${stat.size}:${stat.mtimeMs}`;
+  } catch {
+    return `${pathname}:missing`;
+  }
+}
+
+/** Collection revisions advance only with committed data, including writes by
+ * MCP/controller processes. Lease bookkeeping cannot clear a failed-write alert. */
+function currentWriteHealth(observed?: StateWriteHealth): StateWriteHealth {
+  const directory = stateDir();
+  const dataHealth = stateWriteHealth(directory, observed);
+  const transportSince = projectionCacheStore.__llvFilesWorkerWriteFailedSince;
+  const health: StateWriteHealth = !dataHealth.since && transportSince
+    ? { ...dataHealth, state: "disk-full", since: transportSince }
+    : dataHealth;
+  if (!health.since) {
+    projectionCacheStore.__llvFilesWriteRecovery = undefined;
+    return health;
+  }
+  try {
+    const revisions = readStateCollectionRevisions(statePath("state.sqlite"),
+      ["tasks", "flows", "pipelines", "workflows", "attention_dismissals", "reply_suggestions"]);
+    const previous = projectionCacheStore.__llvFilesWriteRecovery;
+    if (previous?.directory === directory && previous.since === health.since
+      && [...revisions].some(([collection, revision]) => revision !== null && revision > (previous.revisions.get(collection) ?? 0))) {
+      noteStateCommit();
+      projectionCacheStore.__llvFilesWriteRecovery = undefined;
+      projectionCacheStore.__llvFilesWorkerWriteFailedSince = undefined;
+      return stateWriteHealth(directory);
+    }
+    projectionCacheStore.__llvFilesWriteRecovery = { directory, since: health.since, revisions };
+  } catch {
+    // A refused read proves no recovery. Retain the alert and cached fallback.
+  }
+  return health;
+}
+
+function filesystemExhausted(): boolean {
+  const health = currentWriteHealth();
+  return health.freeBytes !== null && health.freeBytes < STATE_DISK_FULL_FLOOR_BYTES;
+}
+
+function hotStateSignature(collection: string, legacyFilename: string): string {
+  const revision = readStateCollectionRevision(statePath("state.sqlite"), collection);
+  return revision === null ? stateFileSignature(legacyFilename) : `${collection}:sqlite:${revision}`;
+}
+
+function projectionBaseKey(
+  scan: CachedScan,
+  pinnedPath: string | undefined,
+): string {
+  return createHash("sha1").update(JSON.stringify({
+    pinnedPath: pinnedPath ?? null,
+    // A full disk can change with no successful state write or scan revision.
+    // Healthy free-byte fluctuations do not warrant rebuilding the projection.
+    writes: (() => {
+      const health = currentWriteHealth();
+      return { state: health.state, since: health.since,
+        freeMiB: health.state === "disk-full" && health.freeBytes !== null ? Math.floor(health.freeBytes / 1024 / 1024) : null };
+    })(),
+    /* `generation` is the immutable identity of the published snapshot.
+       Re-stringifying every file row on every poll burns the request thread
+       precisely while a new scan is being published. */
+    generation: scan.generation,
+    pinOverlayPaths: scan.pinOverlayPaths ?? [],
+    stores: [
+      ...PROJECTION_STATE_FILES.map(stateFileSignature),
+      stateFileSignature("project-presentation.json"),
+      hotStateSignature("project_aliases", "project-aliases.json"),
+      hotStateSignature("project_curation", "project-curation.json"),
+      hotStateSignature("worktree_map", "worktree-map.json"),
+      hotStateSignature("session_titles", "session-titles.json"),
+      hotStateSignature("tasks", "tasks.json"),
+      hotStateSignature("flows", "flows.json"),
+      hotStateSignature("pipelines", "pipelines.json"),
+      hotStateSignature("workflows", "workflows.json"),
+      /* A needs-you dismissal (or its undo) moves no scan and no other store,
+         and the projection carries it onto its conversation's entries. */
+      hotStateSignature("attention_dismissals", "attention-dismissals.json"),
+      /* The orchestrator's open ask is derived from the bridge report log (issue
+         #1168), so a report filed — or answered — between two identical scans
+         has to invalidate the projection. Without it the ask would appear, and
+         clear, only when some unrelated store happened to move. */
+      bridgeReportLogSignature(),
+      /* An operator message to the seat answers its open questions, and the
+         moment it was admitted lives in the reply-suggestion store. */
+      hotStateSignature("reply_suggestions", "reply-suggestions.json"),
+      /* The orchestrators' own questions ride beside the tasks: a question
+         asked or answered moves no other store. */
+      `seat-decisions:${readStateCollectionRevision(statePath("state.sqlite"), SEAT_DECISIONS_COLLECTION) ?? "none"}`,
+      /* A tick switched off hands its project's routed asks back to the operator. */
+      hotStateSignature("seat_tick_settings", "seat-tick-settings.json"),
+    ],
+  })).digest("hex");
+}
+
+/* `agent` is a caller that presented a capability: its body leaves out what
+   the board read may not show an agent (a task's prototype review), so it is
+   never the operator's cached body, its ETag or a delta from either. */
+function projectionScopeKey(
+  pinnedPath: string | undefined,
+  summary = false,
+  agent = false,
+  board = false,
+): string {
+  return JSON.stringify([pinnedPath ?? null, ...(summary ? ["summary"] : []), ...(agent ? ["agent"] : []), ...(board ? ["board-v2"] : [])]);
+}
+
+function projectionKey(baseKey: string): string {
+  const registryDiagnostics = agentRegistry().storageDiagnostics();
+  return `${baseKey}:${registryDiagnostics.revision ?? "json"}:${registryDiagnostics.transactionCount}`;
+}
+
+/* Bounded and measured; see projectionQueue.ts. One queue per process, shared
+   by every bundle that loads this module. */
+export const FILES_PROJECTION_QUEUE_MAX_DEPTH = 16;
+export const FILES_PROJECTION_QUEUE_MAX_WAIT_MS = 30_000;
+
+function projectionQueue(): FilesProjectionQueue {
+  projectionCacheStore.__llvFilesProjectionQueue ??= createFilesProjectionQueue({
+    maxDepth: FILES_PROJECTION_QUEUE_MAX_DEPTH,
+    maxWaitMs: FILES_PROJECTION_QUEUE_MAX_WAIT_MS,
+    tail: {
+      get: () => projectionCacheStore.__llvFilesProjectionWorkerTail,
+      set: (tail) => { projectionCacheStore.__llvFilesProjectionWorkerTail = tail; },
+    },
+  });
+  return projectionCacheStore.__llvFilesProjectionQueue;
+}
+
+export function filesProjectionQueueDiagnostics(): FilesProjectionQueueDiagnostics {
+  return projectionQueue().diagnostics();
+}
+
+/** Every build this process finishes from now on, for the candidate gate. */
+export function observeFilesProjectionBuilds(observer: (sample: FilesProjectionBuildSample) => void): () => void {
+  return projectionQueue().observe(observer);
+}
+
+/** Resolves once every build queued so far, and any queued behind it while
+    waiting, has finished, or after `timeoutMs`. */
+export async function filesProjectionsSettled(timeoutMs = 30_000): Promise<void> {
+  const deadline = performance.now() + timeoutMs;
+  for (;;) {
+    const tail = projectionCacheStore.__llvFilesProjectionWorkerTail;
+    const remaining = deadline - performance.now();
+    if (!tail || remaining <= 0) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([tail, new Promise<void>((resolve) => { timer = setTimeout(resolve, remaining); })]);
+    if (timer) clearTimeout(timer);
+    if (projectionCacheStore.__llvFilesProjectionWorkerTail === tail) return;
+  }
+}
+
+function queueProjectionWorker(
+  build: () => Promise<ProjectionRepresentation>,
+): Promise<ProjectionRepresentation> {
+  return projectionQueue().run(build);
+}
+
+async function projectionWithinBudget(
+  promise: Promise<ProjectionRepresentation>,
+  waitMs = PROJECTION_STALE_WAIT_MS,
+): Promise<ProjectionRepresentation | undefined> {
+  let timer: number | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(resolve, waitMs);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+function rememberProjection(scopeKey: string, key: string, representation: ProjectionRepresentation): void {
+  const cache = projectionCache();
+  cache.delete(scopeKey);
+  cache.set(scopeKey, { key, representation });
+  while (cache.size > PROJECTION_CACHE_MAX) {
+    const oldest = cache.keys().next().value as string | undefined;
+    if (oldest === undefined) break;
+    cache.delete(oldest);
+    boardHistory().forget(oldest);
+  }
+}
+
+function validPersistedProjection(value: unknown): value is PersistedProjection {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const candidate = value as Record<string, unknown>;
+  return candidate.version === PERSISTED_PROJECTION_VERSION
+    && typeof candidate.bodyFile === "string"
+    && new RegExp(`^${PERSISTED_PROJECTION_BODY_PREFIX}[0-9a-f]{40}\\.json$`).test(candidate.bodyFile)
+    && typeof candidate.contentType === "string"
+    && typeof candidate.etag === "string"
+    && /^"[0-9a-f]{40}"$/.test(candidate.etag)
+    && typeof candidate.timing === "string";
+}
+
+function warmPersistedProjection(scopeKey: string, pinnedPath: string | undefined, epoch: string): void {
+  if (pinnedPath || projectionCacheStore.__llvFilesPersistedProjectionChecked) return;
+  projectionCacheStore.__llvFilesPersistedProjectionChecked = true;
+  try {
+    const metadata = JSON.parse(fs.readFileSync(statePath(PERSISTED_PROJECTION_META_FILE), "utf8")) as unknown;
+    if (!validPersistedProjection(metadata)) return;
+    const body = fs.readFileSync(statePath(metadata.bodyFile), "utf8");
+    const etag = `"${createHash("sha1").update(body).digest("hex")}"`;
+    if (etag !== metadata.etag) return;
+    rememberProjection(scopeKey, `${PERSISTED_PROJECTION_KEY_PREFIX}${etag}`, {
+      body,
+      contentType: metadata.contentType,
+      etag,
+      timing: metadata.timing,
+      /* Built by an earlier process, so before anything this one builds. */
+      built: { epoch, generation: 0, sequence: 0 },
+    });
+  } catch {
+    // A first run or interrupted cache write performs one live projection.
+  }
+}
+
+async function persistProjection(representation: ProjectionRepresentation): Promise<void> {
+  const digest = representation.etag.slice(1, -1);
+  if (!/^[0-9a-f]{40}$/.test(digest)) return;
+  const directory = statePath(".");
+  const bodyFile = `${PERSISTED_PROJECTION_BODY_PREFIX}${digest}.json`;
+  const bodyPath = statePath(bodyFile);
+  const metaPath = statePath(PERSISTED_PROJECTION_META_FILE);
+  const nonce = `${process.pid}-${Date.now()}`;
+  const bodyTemporary = `${bodyPath}.${nonce}.tmp`;
+  const metaTemporary = `${metaPath}.${nonce}.tmp`;
+  let previousBodyFile: string | undefined;
+  try {
+    const previous = JSON.parse(await fs.promises.readFile(metaPath, "utf8")) as unknown;
+    if (validPersistedProjection(previous)) previousBodyFile = previous.bodyFile;
+  } catch {
+    // The first completed projection has no predecessor.
+  }
+  await fs.promises.mkdir(directory, { recursive: true, mode: 0o700 });
+  await fs.promises.writeFile(bodyTemporary, representation.body, { encoding: "utf8", mode: 0o600 });
+  await fs.promises.rename(bodyTemporary, bodyPath);
+  const metadata: PersistedProjection = {
+    version: PERSISTED_PROJECTION_VERSION,
+    bodyFile,
+    contentType: representation.contentType,
+    etag: representation.etag,
+    timing: representation.timing,
+  };
+  await fs.promises.writeFile(metaTemporary, `${JSON.stringify(metadata)}\n`, { encoding: "utf8", mode: 0o600 });
+  await fs.promises.rename(metaTemporary, metaPath);
+  if (previousBodyFile && previousBodyFile !== bodyFile) {
+    await fs.promises.rm(statePath(previousBodyFile), { force: true });
+  }
+}
+
+function schedulePersistProjection(representation: ProjectionRepresentation): void {
+  if (process.env.NODE_ENV === "test" && process.env.LLV_FILES_PROJECTION_PERSIST_FOR_TEST !== "1") return;
+  const previous = projectionCacheStore.__llvFilesProjectionPersistenceTail ?? Promise.resolve();
+  const current = previous.catch(() => undefined).then(() => persistProjection(representation));
+  projectionCacheStore.__llvFilesProjectionPersistenceTail = current;
+  void current.catch((error) => {
+    console.error("[files projection cache] persistence failed", error);
+  });
+}
+
+async function projectionFor(
+  scopeKey: string,
+  key: string,
+  request: Request,
+  scan: CachedScan,
+  summary: boolean,
+  board = false,
+): Promise<ProjectionResult> {
+  const cached = projectionCache().get(scopeKey);
+  if (cached?.key === key && !projectionCacheStore.__llvFilesWorkerWriteFailedSince) return { representation: cached.representation, cacheStatus: "hit" };
+
+  const current = projectionInflight().get(scopeKey);
+  if (current) {
+    if (cached) {
+      return { representation: cached.representation, cacheStatus: "stale" };
+    }
+    return { representation: await current, cacheStatus: "joined" };
+  }
+
+  const promise = (async () => {
+    const headers = new Headers(request.headers);
+    headers.delete("if-none-match");
+    const previous = cached?.representation;
+    const snapshot = { ...scan.snapshot, pinOverlayPaths: scan.pinOverlayPaths };
+    const persistedSnapshot = statePath("files-scan-snapshot.json");
+    const epoch = scan.epoch ?? "0";
+    const inlineProjection = async (): Promise<ProjectionRepresentation> => {
+      // The worker receives serialized data or reads its own file. Inline
+      // enrichment instead needs an owned copy of the borrowed cache value.
+      const cloneStartedAt = performance.now();
+      const ownedSnapshot = performanceSpans.sync("files.clone", () => structuredClone(snapshot));
+      scan.cloneDurationMs += performance.now() - cloneStartedAt;
+      const built: FilesBuilt = { epoch, generation: scan.generation, sequence: nextProjectionSequence() };
+      let encoded: ReturnType<BoardEncoder["encode"]> | undefined;
+      const response = await buildFilesResponse(new Request(request.url, { headers }), {
+        listFilesWithProjectCatalog: async () => ownedSnapshot,
+        ...(board ? { encode: (data: import("@/lib/types").FilesResponse) => {
+          encoded = boardEncoder().encode(createHash("sha1").update(scopeKey).digest("hex"), epoch, data as unknown as Record<string, unknown>, Date.now(),
+            previous ? { etag: previous.etag, readBody: () => previous.body } : undefined);
+          return encoded;
+        } } : {}),
+      });
+      return {
+        body: await response.text(),
+        contentType: response.headers.get("content-type") ?? "application/json",
+        etag: response.headers.get("etag") ?? "",
+        timing: response.headers.get("server-timing") ?? "",
+        ...(encoded ? { delta: encoded.delta, stateWrites: encoded.stateWrites as StateWriteHealth, stateDataWrites: encoded.stateWrites as StateWriteHealth } : {}),
+        built,
+      };
+    };
+    let representation: ProjectionRepresentation;
+    let cacheKey = key;
+    if (filesResponseWorkerEnabled() && !filesystemExhausted()) {
+      try {
+        representation = await performanceSpans.wait("files.queue", () => queueProjectionWorker(async () => {
+          /* Superseded while it waited: the scope already holds a body built
+             for this very input, so the queued build is discarded. */
+          const settled = projectionCache().get(scopeKey);
+          if (settled?.key === key && settled.representation !== cached?.representation) return settled.representation;
+          /* The build order is taken as the build starts, where it reads the
+             stores. The persisted snapshot is read by the worker when its turn
+             comes, and a later scan may have replaced it by then: the file
+             names its own generation and the worker reports it back, so the
+             rows are dated by the scan they came from. A file this process
+             never wrote holds the snapshot it warm-started from, which it
+             counts as generation 0. */
+          const sequence = nextProjectionSequence();
+          const fromFile = !scan.pinOverlayPaths?.length && fs.existsSync(persistedSnapshot);
+          const { snapshotRead, ...projected } = await performanceSpans.wait("files.worker", () => buildFilesResponseInWorker({
+            type: "project",
+            url: request.url,
+            headers: [...headers.entries()],
+            ...(fromFile ? { snapshotFile: persistedSnapshot } : { snapshot }),
+            ...(board ? { boardEpoch: epoch } : {}),
+            ...(summary ? { deltaScope: createHash("sha1").update(scopeKey).digest("hex") } : {}),
+          }, undefined, summary ? previous : undefined));
+          // Result-file transport recovers independently of state-data writes.
+          // The body may itself report a state write failure from the worker.
+          projectionCacheStore.__llvFilesWorkerWriteFailedSince = undefined;
+          const generation = !fromFile ? scan.generation : snapshotRead?.epoch === epoch ? snapshotRead.generation : 0;
+          return { ...projected, built: { epoch, generation, sequence } };
+        }));
+      } catch (error) {
+        if (error instanceof FilesProjectionQueueError && cached) {
+          /* The last representation stands until a build gets its turn. */
+          return cached.representation;
+        }
+        if (!isDiskFullError(error)) throw error;
+        // Classified state-store failures belong to state-data health. A raw
+        // ENOSPC from result-file transport has its own recovery signal.
+        if (/disk full, state writes failing|SQLITE_FULL|database or disk is full/i.test(String(error))) {
+          noteStateDiskFull("files response worker state write");
+        }
+        projectionCacheStore.__llvFilesWorkerWriteFailedSince ??= new Date().toISOString();
+        currentWriteHealth();
+        // A full state filesystem cannot carry the worker result file. Use
+        // the retained body, or compute it inline when this is a cold request.
+        representation = cached?.representation ?? await inlineProjection();
+        // A retained body still represents the input that built it.
+        cacheKey = cached?.key ?? key;
+      }
+    } else {
+      representation = await inlineProjection();
+    }
+    representation = withCurrentWriteHealth(representation);
+    if (summary && !board && previous && previous.etag !== representation.etag
+      && representation.delta?.base !== previous.etag) representation.delta = {
+      base: previous.etag,
+      body: performanceSpans.sync("files.delta", () => diffFilesBodies(previous.body, representation.body, previous.etag, representation.etag)),
+    };
+    if (representation.delta) {
+      boardHistory().record(scopeKey, representation.delta.base, representation.etag, representation.delta.body);
+      /* The link holds the delta; the cached representation need not. */
+      representation = { ...representation, delta: undefined };
+    }
+    rememberProjection(scopeKey, cacheKey, representation);
+    if (scopeKey === projectionScopeKey(undefined) && currentWriteHealth().state === "ok") {
+      schedulePersistProjection(representation);
+    }
+    return representation;
+  })();
+  projectionInflight().set(scopeKey, promise);
+  void promise.catch(() => undefined).finally(() => {
+    if (projectionInflight().get(scopeKey) === promise) projectionInflight().delete(scopeKey);
+  });
+  if (cached && (
+    request.headers.has("if-none-match")
+    || cached.key.startsWith(PERSISTED_PROJECTION_KEY_PREFIX)
+  )) {
+    return { representation: cached.representation, cacheStatus: "stale" };
+  }
+  if (cached) {
+    const completed = await projectionWithinBudget(promise);
+    return completed
+      ? { representation: completed, cacheStatus: "miss" }
+      : { representation: cached.representation, cacheStatus: "stale" };
+  }
+  try {
+    return { representation: await promise, cacheStatus: "miss" };
+  } finally {
+    if (projectionInflight().get(scopeKey) === promise) projectionInflight().delete(scopeKey);
+  }
+}
+
+/** Health is an in-memory overlay, including cached/stale representations.
+ * A worker result file is never a prerequisite for showing a full disk. */
+function withCurrentWriteHealth(representation: ProjectionRepresentation): ProjectionRepresentation {
+  let parsed: Record<string, unknown> | undefined;
+  if (!representation.stateWrites) {
+    parsed = JSON.parse(representation.body);
+    const system = parsed!.systemHealth as { storage?: { writes?: StateWriteHealth } } | undefined;
+    representation.stateWrites = system?.storage?.writes ?? { state: "ok", since: null, freeBytes: null };
+    representation.stateDataWrites = representation.stateWrites;
+  }
+  const previous = representation.stateWrites;
+  const writes = currentWriteHealth(representation.stateDataWrites);
+  if (previous.state === writes.state && previous.since === writes.since
+    && (writes.state === "ok" || previous.freeBytes === writes.freeBytes)) return representation;
+  parsed ??= JSON.parse(representation.body);
+  const system = parsed!.systemHealth as { storage?: { incidents?: unknown[] } } | undefined;
+  parsed!.systemHealth = { ...system, storage: { incidents: [], ...system?.storage, writes } };
+  const body = performanceSpans.sync("files.encode", () => JSON.stringify(parsed));
+  return { ...representation, body, bytes: Buffer.byteLength(body), stateWrites: writes,
+    etag: `"${createHash("sha1").update(body).digest("hex")}"`, delta: undefined };
+}
+
+function applyScanHeaders(response: Response, scan: CachedScan, projectionTiming?: string | null): void {
+  response.headers.set("x-llv-files-generation", String(scan.generation));
+  response.headers.set("x-llv-files-target-generation", String(scan.targetGeneration));
+  response.headers.set("x-llv-files-cache", scan.cacheStatus);
+  response.headers.set("x-llv-files-cache-requests", String(scan.requestCount));
+  const serverTiming = [`files-clone;dur=${scan.cloneDurationMs.toFixed(1)}`];
+  if (scan.lastScan) {
+    const failure = scan.lastScan.status === "failed" ? " failed" : "";
+    serverTiming.push(`files-scan;dur=${scan.lastScan.durationMs.toFixed(1)};desc="${scan.lastScan.reason} generation ${scan.lastScan.generation}${failure}"`);
+  }
+  if (projectionTiming) serverTiming.push(projectionTiming);
+  response.headers.set("server-timing", serverTiming.join(", "));
+}
+
+/** Visible-board heartbeat: no scanner, projection or state-store work. */
+export function HEAD(request: Request): Response {
+  markBoardViewed(new URL(request.url).searchParams.get("project")?.trim() || undefined);
+  return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+}
+
+export type AfterFilesResponse = (work: () => Promise<void>) => void;
+const nextTurn: AfterFilesResponse = (work) => { setTimeout(() => { void work(); }, 0); };
+
+export async function GET(request: Request, afterResponse: AfterFilesResponse = nextTurn): Promise<Response> {
+  const id = randomUUID();
+  performanceSpans.request(id, new URL(request.url).searchParams.get("view") === "storage-health" ? "health" : "files");
+  performanceSpans.event("http.dispatch", id);
+  let failed = true;
+  try {
+    const response = await performanceSpans.correlate(id, () => withViewerOperation("files.get", () => getFiles(request, false, afterResponse)));
+    failed = false;
+    return response;
+  } finally {
+    // This boundary means the Response is prepared. The framework owns the
+    // later network write, so this record makes no claim about wire completion.
+    performanceSpans.event("http.response-ready", id, 0, failed);
+  }
+}
+
+type BoardBootstrap = {
+  directory: string;
+  read: Promise<SummaryBootstrap | null>;
+  refining?: boolean;
+};
+const bootstrapStore = globalThis as typeof globalThis & { __llvBoardBootstrap?: BoardBootstrap };
+
+function boardBootstrap(): BoardBootstrap {
+  const directory = stateDir();
+  if (bootstrapStore.__llvBoardBootstrap?.directory !== directory) {
+    bootstrapStore.__llvBoardBootstrap = { directory, read: readSummaryBootstrap(directory) };
+  }
+  return bootstrapStore.__llvBoardBootstrap;
+}
+
+/** Registration loads this module and the saved bytes before Next accepts
+ * requests, including on a passive candidate. Building a missing artifact
+ * requires release ownership and runs during activation. */
+export async function prepareBoardSummary(buildIfMissing = false): Promise<void> {
+  const saved = await boardBootstrap().read;
+  if (!buildIfMissing) return;
+  if (saved && currentWriteHealth().state === "ok") return;
+  const response = await getFiles(new Request("http://localhost/api/files?view=summary"), true);
+  await response.body?.cancel();
+}
+
+/** Bound each network write and yield between chunks. A single multi-MB
+ * Response buffer otherwise keeps copying and flushing in one Viewer turn. */
+function bootstrapBody(bytes: Uint8Array): ReadableStream<Uint8Array> {
+  let offset = 0;
+  return new ReadableStream({
+    async pull(controller) {
+      const end = Math.min(offset + 256 * 1024, bytes.length);
+      controller.enqueue(bytes.subarray(offset, end));
+      offset = end;
+      if (offset === bytes.length) controller.close();
+      else await new Promise<void>(resolve => { setImmediate(resolve); });
+    },
+  });
+}
+
+async function bootstrapResponse(request: Request, afterResponse: AfterFilesResponse): Promise<Response | null> {
+  const scope = projectionScopeKey(undefined, true, false);
+  if (projectionCache().has(scope)) return null;
+  const bootstrap = boardBootstrap();
+  const saved = await bootstrap.read;
+  // A normal read may have completed while validation was awaiting disk.
+  if (!saved || projectionCache().has(scope) || currentWriteHealth().state !== "ok") return null;
+  if (!bootstrap.refining) {
+    bootstrap.refining = true;
+    afterResponse(async () => {
+      try {
+        const response = await getFiles(new Request("http://localhost/api/files?view=summary"), true);
+        await response.body?.cancel();
+        // The normal cache owns subsequent responses. Drop the extra byte copies.
+        bootstrap.read = Promise.resolve(null);
+      } catch {
+        bootstrap.refining = false;
+        console.warn("[board bootstrap] refinement failed; next read will retry");
+      }
+    });
+  }
+  const gzip = acceptsGzip(request);
+  return new Response(bootstrapBody(gzip ? saved.gzip : saved.body), { headers: {
+    "content-type": "application/json",
+    "cache-control": "no-store",
+    etag: saved.etag,
+    vary: `accept-encoding, ${FILES_DELTA_ACCEPT_HEADER}`,
+    ...(gzip ? { "content-encoding": "gzip" } : {}),
+    "x-llv-files-projection-cache": "bootstrap",
+    "x-llv-files-cache": "stale",
+    "x-llv-files-generation": "0",
+    "x-llv-files-target-generation": "1",
+    [FILES_BUILT_HEADER]: formatFilesBuilt({ epoch: fileScanBootstrapEpoch(), generation: 0, sequence: 0 }),
+    "server-timing": 'files-bootstrap;dur=0;desc="persisted summary; refinement pending"',
+  } });
+}
+
+async function getFiles(request: Request, skipBootstrap = false, afterResponse: AfterFilesResponse = nextTurn): Promise<Response> {
+  const requiredRevision = generationHeader(request, "x-llv-files-revision");
+  const requiredGeneration = generationHeader(request, "x-llv-files-generation");
+  const url = new URL(request.url);
+  // This live health poll must work while writes and durable events are refused.
+  // Return before presence, scans, migrations and projection-worker transport.
+  if (url.searchParams.get("view") === "storage-health") {
+    return Response.json({ ...currentWriteHealth(), registryIssues: await withViewerOperation("files.health", pipelineRegistryHealthAsync) }, { headers: { "Cache-Control": "no-store" } });
+  }
+  const selectedProject = url.searchParams.get("project")?.trim() || undefined;
+  markBoardViewed(selectedProject);
+  const pinnedPath = url.searchParams.get("path")?.trim() || undefined;
+  if (!skipBootstrap && url.searchParams.get("view") === "summary" && !pinnedPath
+    && !request.headers.has(VIEWER_SPAWN_CAPABILITY_HEADER)
+    && requiredRevision === undefined && requiredGeneration === undefined) {
+    const response = await bootstrapResponse(request, afterResponse);
+    if (response) return response;
+  }
+  const scan = await performanceSpans.wait("files.scan", () => cachedFileScan(
+    selectedProject,
+    pinnedPath,
+    Date.now(),
+    requiredRevision,
+    requiredGeneration,
+    { copySnapshot: false },
+  ));
+
+  /* One-time, in the long-lived server process rather than in the per-request
+     response worker: the guard there would be re-armed on every spawn, and the
+     board must not pay a task-file transaction per poll. It runs here, after
+     the scan and before the projection that reads the tasks, because what it
+     decides is membership — which task still holds a conversation THIS BOARD
+     carries — and only the scan can answer that. A partial scan is not an
+     answer: it would report a conversation as gone because it had not been
+     reached yet, so an incomplete one defers to the next request. */
+  if (scan.snapshot.complete && currentWriteHealth().state === "ok") {
+    ensureEmptyTaskBoardVisibilityMigration(scan.snapshot.files);
+    /* Task keys (docs/design/task-keys.md §3), once per process. */
+    ensureTaskKeys();
+  }
+
+  /* Completion retries already hold the last successful representation. While
+     its requested scan is still running, rebuilding the multi-store projection
+     only delays that scan and can form a self-sustaining retry storm. */
+  const previousEtag = request.headers.get("if-none-match");
+  const summary = url.searchParams.get("view") === "summary";
+  const agent = request.headers.has(VIEWER_SPAWN_CAPABILITY_HEADER);
+  const board = summary && request.headers.get(BOARD_PROTOCOL_HEADER) === "2";
+  const scopeKey = performanceSpans.sync("files.key", () => projectionScopeKey(pinnedPath, summary, agent, board));
+  const waiting = projectionCache().get(scopeKey)?.representation;
+  if (requiredGeneration !== undefined && scan.generation < scan.targetGeneration && previousEtag
+    && currentWriteHealth().state === "ok" && waiting && withCurrentWriteHealth(waiting).etag === previousEtag) {
+    const response = new Response(null, {
+      status: 304,
+      headers: {
+        ETag: previousEtag,
+        ...(board ? { [BOARD_PROTOCOL_HEADER]: "2" } : {}),
+        vary: `accept-encoding, ${FILES_DELTA_ACCEPT_HEADER}, ${BOARD_PROTOCOL_HEADER}`,
+        "server-timing": `files-generation-wait;dur=0.0;desc="generation ${scan.generation} of ${scan.targetGeneration}"`,
+      },
+    });
+    applyScanHeaders(response, scan, response.headers.get("server-timing"));
+    return response;
+  }
+
+  const baseKey = performanceSpans.sync("files.key", () => projectionBaseKey(scan, pinnedPath));
+  const key = projectionKey(baseKey);
+  /* The persisted body is the operator's. */
+  if (!summary && !agent) warmPersistedProjection(scopeKey, pinnedPath, scan.epoch ?? "0");
+  const cached = projectionCache().get(scopeKey)?.representation;
+  const projected: ProjectionResult = filesystemExhausted() && cached
+    ? { representation: cached, cacheStatus: "stale" }
+    : await projectionFor(scopeKey, key, request, scan, summary, board);
+  const refreshed = withCurrentWriteHealth(projected.representation);
+  if (refreshed.etag !== projected.representation.etag && summary && !board) boardHistory().record(scopeKey,
+    projected.representation.etag, refreshed.etag,
+    diffFilesBodies(projected.representation.body, refreshed.body, projected.representation.etag, refreshed.etag));
+  projected.representation = refreshed;
+  const notModified = request.headers.get("if-none-match") === projected.representation.etag;
+  const projectionTiming = [
+    projected.representation.timing,
+    `files-projection-cache;dur=0.0;desc="${projected.cacheStatus}"`,
+  ].filter(Boolean).join(", ");
+  const headers: Record<string, string> = {
+    ETag: projected.representation.etag,
+    ...(notModified ? {} : { "content-type": projected.representation.contentType }),
+    "x-llv-files-projection-cache": projected.cacheStatus,
+    vary: `accept-encoding, ${FILES_DELTA_ACCEPT_HEADER}, ${BOARD_PROTOCOL_HEADER}`,
+    ...(board ? { [BOARD_PROTOCOL_HEADER]: "2" } : {}),
+    /* The live scan's generation goes out as `x-llv-files-generation`; this
+       is the one the body was built from, older when the answer is stale. */
+    ...(projected.representation.built ? { [FILES_BUILT_HEADER]: formatFilesBuilt(projected.representation.built) } : {}),
+  };
+  let body: string | Uint8Array | null = null;
+  const fullBytes = projected.representation.bytes ??= Buffer.byteLength(projected.representation.body);
+  if (!notModified) {
+    /* A client that certified an earlier representation of this scope, and
+       says it can apply a delta, gets the rows that changed since (#1994). */
+    const base = request.headers.get("if-none-match");
+    const result = base && summary && request.headers.get(FILES_DELTA_ACCEPT_HEADER) === "1"
+      ? boardHistory().answer(scopeKey, base, projected.representation.etag, fullBytes, Date.now(), board ? 0.1 : 0.25)
+      : undefined;
+    const delta = result?.answer;
+    if (delta && base) {
+      headers[FILES_DELTA_BASE_HEADER] = base;
+      body = delta.body;
+    } else {
+      body = projected.representation.body;
+      if (board) {
+        const cursorScope = request.headers.get(BOARD_SCOPE_HEADER);
+        const currentScope = boardCursorScope(scan.epoch ?? "0", createHash("sha1").update(scopeKey).digest("hex"));
+        headers["x-llv-board-reset"] = cursorScope && cursorScope !== currentScope
+          ? cursorScope.split(".")[0] !== currentScope.split(".")[0] ? "epoch" : "scope"
+          : result?.reason ?? (base ? "unsupported" : "cold");
+      }
+    }
+    headers["cache-control"] = "no-store";
+    if (acceptsGzip(request) && body.length >= 1024) {
+      body = delta ? await boardHistory().gzip(delta) : await gzippedRepresentation(projected.representation);
+      headers["content-encoding"] = "gzip";
+    }
+  }
+  headers["x-llv-files-bytes"] = String(body === null ? 0 : typeof body === "string" ? Buffer.byteLength(body) : body.byteLength);
+  const response = new Response(body as BodyInit | null, {
+    status: notModified ? 304 : 200,
+    headers,
+  });
+  applyScanHeaders(response, scan, projectionTiming);
+  return response;
+}
+
+/** The operator's summary representation, sharing the poll's scan and cache.
+    Internal reads neither mark presence nor run the board migration. */
+async function operatorBoardBody(): Promise<string> {
+  const request = new Request("http://localhost/api/files?view=summary");
+  const scan = await cachedFileScan(undefined, undefined, Date.now(), undefined, undefined, { copySnapshot: false });
+  const scope = projectionScopeKey(undefined, true, false);
+  const cached = projectionCache().get(scope)?.representation;
+  const projected = filesystemExhausted() && cached ? { representation: cached } : await projectionFor(scope, projectionKey(projectionBaseKey(scan, undefined)), request, scan, true);
+  return projected.representation.body;
+}
+
+
+export async function operatorBoardRepresentation(): Promise<import("@/lib/attention/needsYouRead").NeedsYouBody> {
+  return JSON.parse(await operatorBoardBody());
+}
+
+/** The exact panel representation, decoded and reduced outside the Viewer. */
+export async function operatorSeatAgenda(project: string): Promise<import("@/lib/monitor/types").SeatTickWorkerAskInput[]> {
+  return seatAgendaInWorker(await operatorBoardBody(), project, Date.now() / 1000);
+}

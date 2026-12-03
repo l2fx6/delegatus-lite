@@ -1,0 +1,150 @@
+import { attentionReason } from "@/components/attention";
+import { laneState } from "@/components/kanban/cardState";
+import { withoutArchivedPredecessors } from "@/lib/accounts/identity";
+import type { SeatTickWorkerAskInput } from "@/lib/monitor/types";
+import { canonicalOrchestratorProject } from "@/lib/orchestrator/seats";
+import type { Pipeline } from "@/lib/pipelines/types";
+import { MERGE_REASON_PATTERNS, MERGE_REASONS } from "@/lib/forge/mergeReasons";
+import { laneStopKind } from "@/lib/pipelines/laneStop";
+import { indexMergeSuccessors, mergeSuccessor } from "@/lib/pipelines/mergeSuccessor";
+import { cleanTitle } from "@/lib/title";
+import type { FileEntry } from "@/lib/types";
+
+import { laneNeedKind, laneWaitCleared } from "./routeTypes";
+
+/*
+ * The seat's half of routing (docs/design/attention-auto-resolve.md,
+ * «Implementation plan for acceptance 3»): every wait the projection routed to
+ * a project's seat, as one line the seat tick puts on the wake. Each line says
+ * who asked, what they asked in their own words, and the tool that answers it
+ * where it asked, so the answer goes back to the asking conversation or lane;
+ * and how to hand it to the operator when only they can decide.
+ */
+
+const LABEL_MAX = 700;
+const QUESTION_MAX = 360;
+
+const clip = (text: string, max: number) => {
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
+};
+
+/** A native question in its author's words, with its numbered options. */
+function nativeQuestion(file: FileEntry): string {
+  const questions = file.pendingQuestion?.questions ?? [];
+  if (!questions.length) return "see the conversation";
+  return questions.map((question, index) => {
+    const options = question.options.map((option, n) => `${n + 1}) ${option.label}${option.recommended ? " (recommended)" : ""}`).join(" ");
+    return `${questions.length > 1 ? `${index + 1}. ` : ""}«${clip(question.question, 200)}»${options ? ` ${options}` : ""}${question.multiSelect ? " (several)" : ""}`;
+  }).join("; ");
+}
+
+function conversationLine(file: FileEntry, reason: NonNullable<ReturnType<typeof attentionReason>>): string {
+  const who = file.durableLineage?.role?.trim() || "agent";
+  const title = clip(cleanTitle(file.title ?? "", 90) || who, 90);
+  const id = file.conversationId ?? file.path;
+  const escalate = `if only the operator can decide, ask them with publish_prototype_review, then dismiss_attention escalate {reviewId} with target {kind:"conversation", conversationId:"${id}", reasonId:"${reason.id}"}`;
+  switch (reason.kind) {
+    case "memory":
+      return `${title} — ${who} was killed out of memory${reason.header ? ` (${clip(reason.header, 80)})` : ""}; resume it or close its work with conversation_action; ${escalate}`;
+    case "permission":
+      return `${title} — ${who} waits on a tool permission request${reason.header ? `: ${clip(reason.header, QUESTION_MAX)}` : ""}; answer it with conversation_action permission; ${escalate}`;
+    case "question":
+      return `${title} — ${who} asks you in its own question control: ${nativeQuestion(file)}; answer it with conversation_action answer, requestId "${reason.id}" and answers (the option numbers per question, from 1); ${escalate}`;
+    case "plan":
+      return `${title} — ${who} waits on approval of its plan${file.pendingQuestion?.plan ? `: «${clip(file.pendingQuestion.plan, QUESTION_MAX)}»` : ""}; approve or reject it with conversation_action answer, requestId "${reason.id}" and approve true or false; ${escalate}`;
+    default:
+      return `${title} — ${who} asks: «${clip(reason.header || "see its last message", QUESTION_MAX)}»; reply with send_message to ${id}, which reaches that conversation; ${escalate}`;
+  }
+}
+
+/** A parked lane's question in the stage's own words. */
+function laneQuestion(pipeline: Pipeline): string {
+  const stageId = pipeline.cursor?.stageId;
+  const attempt = stageId ? pipeline.runs.find((run) => run.stageId === stageId)?.attempts.at(-1) : undefined;
+  const summary = attempt?.report?.verdict.status === "needs_decision" ? attempt.report.summary?.trim() : null;
+  return summary ? `«${clip(summary, QUESTION_MAX)}»` : `stopped: ${clip(pipeline.stateDetail ?? "no reason recorded", QUESTION_MAX)}`;
+}
+
+/** The step a stopped merge takes, by the runner's reason
+    (docs/design/calm-task-cards-build.md §7.2): a retry only helps where the
+    next read can pass, so a PR that is gone is cleared and a conflict is
+    refreshed first. */
+function mergeStep(pipeline: Pipeline): string {
+  const reason = pipeline.merge?.reason ?? null;
+  const target = `{kind:"pipeline", pipelineId:"${pipeline.id}"}`;
+  if (reason === MERGE_REASONS.closed || reason === MERGE_REASONS.noPr || reason === MERGE_REASONS.settingOff) {
+    return `a retry stops again at once: check whether the change reached main another way or the lane had nothing to merge, then clear it with dismiss_attention target ${target} and a one-line reason (the same write as «Leave the PR open»)`;
+  }
+  if (reason === MERGE_REASONS.conflict || reason === MERGE_REASONS.mainMoving || reason === MERGE_REASONS.headChanged) {
+    return "refresh it first: a lane that merges current main into this branch, resolves the conflict and has one review of the resolution, then pipeline_action retry-merge";
+  }
+  if (reason === MERGE_REASONS.checksTimeout || reason === MERGE_REASONS.noChecks || (reason && MERGE_REASON_PATTERNS.check.test(reason))) {
+    return "pipeline_action retry-merge once the PR's checks are green; re-run or fix a red check first";
+  }
+  return "repair it and pipeline_action retry-merge";
+}
+
+function laneLine(pipeline: Pipeline): string {
+  const title = clip(pipeline.task || pipeline.id, 90);
+  const stage = pipeline.cursor?.stageId ? ` stage ${pipeline.cursor.stageId}` : "";
+  /* The class first, so the seat reads what kind of stop it is before the stage's own words. */
+  const stop = laneStopKind(pipeline);
+  const kind = stop ? `[${stop.kind}] ` : "";
+  const escalate = `if only the operator can decide, ask them with publish_prototype_review, then dismiss_attention escalate {reviewId} with target {kind:"pipeline", pipelineId:"${pipeline.id}"}`;
+  switch (laneNeedKind(pipeline)) {
+    case "lane-merge":
+      return `${kind}${title} — completed, its merge stopped: ${clip(pipeline.merge?.reason ?? "no reason recorded", QUESTION_MAX)}; ${mergeStep(pipeline)}; ${escalate}`;
+    case "lane-review":
+      return `${kind}${title} —${stage} review budget spent, the last fix was not re-reviewed; pipeline_action accept-head once it holds; ${escalate}`;
+    default:
+      return `${kind}${title} —${stage} asks ${laneQuestion(pipeline)}; answer with pipeline_action resolve-decision (expectedRevision from get_pipeline), or retry-stage for a mechanical stop; ${escalate}`;
+  }
+}
+
+/** The wait's agenda key: its route key, and the round it came back from
+    when its escalation handed it back, so the seat is woken once for it. */
+function agendaKey(route: { key: string; returnedFrom?: string }): string {
+  return route.returnedFrom ? `${route.key}@returned:${route.returnedFrom}` : route.key;
+}
+
+/** Said first on a wait that came back from a decision round. */
+function returnedNote(route: { returnedFrom?: string }): string {
+  return route.returnedFrom
+    ? `[back from decision round ${route.returnedFrom}: read it with read_prototype_review; carry the operator's answer here, or answer or ask again if it was dismissed or replaced] `
+    : "";
+}
+
+/** Every wait the board routes to this project's seat, oldest first. */
+export function seatAgendaAsks(body: { files: readonly FileEntry[]; pipelines: readonly Pipeline[] }, now: number, project: string): SeatTickWorkerAskInput[] {
+  const canonical = canonicalOrchestratorProject(project);
+  const asks: (SeatTickWorkerAskInput & { since: number })[] = [];
+  for (const file of withoutArchivedPredecessors([...body.files])) {
+    if (canonicalOrchestratorProject(file.project) !== canonical) continue;
+    const reason = attentionReason(file, now);
+    if (!reason || reason.dismissal || reason.route?.owner !== "seat") continue;
+    asks.push({ key: agendaKey(reason.route), id: file.conversationId ?? file.path, label: clip(returnedNote(reason.route) + conversationLine(file, reason), LABEL_MAX), since: reason.since });
+  }
+  const successorOwners = indexMergeSuccessors(body.pipelines);
+  const lanes = body.pipelines
+    .filter((pipeline) => canonicalOrchestratorProject(pipeline.project) === canonical)
+    .flatMap((pipeline) => {
+      if (laneWaitCleared(pipeline) || mergeSuccessor(pipeline, successorOwners)) return [];
+      const state = laneState(pipeline);
+      const route = state.route;
+      if (state.owner !== "seat" || !route) return [];
+      const kind = laneNeedKind(pipeline)?.replace("lane-", "") ?? pipeline.state;
+      return [{ key: agendaKey(route), id: pipeline.id, label: clip(returnedNote(route) + laneLine(pipeline), LABEL_MAX),
+        sinceMs: state.sinceMs,
+        seatOwnedLane: { id: pipeline.id, title: pipeline.task || pipeline.id, sinceMs: state.sinceMs,
+          reason: `${kind}: ${pipeline.merge?.state === "blocked" ? pipeline.merge.reason ?? "merge stopped" : pipeline.stateDetail ?? state.stop?.kind ?? pipeline.state}` } }];
+    });
+  const ordered: SeatTickWorkerAskInput[] = [...asks.map((ask) => ({ key: ask.key, id: ask.id, label: ask.label, sinceMs: ask.since * 1000 })), ...lanes];
+  return ordered.sort((a, b) => {
+    const age = (a.sinceMs ?? Number.POSITIVE_INFINITY) - (b.sinceMs ?? Number.POSITIVE_INFINITY);
+    if (age) return age;
+    if (a.seatOwnedLane && b.seatOwnedLane) return a.id.localeCompare(b.id);
+    // Preserve the board's conversation order when their timestamps tie.
+    return Number(!!a.seatOwnedLane) - Number(!!b.seatOwnedLane);
+  });
+}

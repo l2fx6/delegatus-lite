@@ -1,0 +1,845 @@
+import { afterAll, beforeEach, expect, spyOn, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+/**
+ * #1279 at the seam every AUTOMATIC selection goes through.
+ *
+ * `projectSelection.test.ts` covers the rule as a pure function, with the
+ * bindings handed to it. That is exactly what it cannot prove: every automatic
+ * caller reaches the rule through the account manager, which READS the record
+ * itself — so the two properties that matter most on this side live here and
+ * only here. The pool is what the pick is drawn from, and a record this process
+ * cannot read stops the pick instead of answering "nobody bound anything".
+ *
+ * Account and project names are invented.
+ */
+
+const SANDBOX = fs.mkdtempSync(path.join(os.tmpdir(), "llv-manager-project-binding-"));
+const STATE = path.join(SANDBOX, "state");
+const PREVIOUS = {
+  state: process.env.LLV_STATE_DIR,
+  codexHome: process.env.LLV_CODEX_HOME,
+  claudeHome: process.env.LLV_CLAUDE_HOME,
+};
+process.env.LLV_STATE_DIR = STATE;
+process.env.LLV_CODEX_HOME = path.join(SANDBOX, "legacy-codex");
+process.env.LLV_CLAUDE_HOME = path.join(SANDBOX, "legacy-claude");
+
+const { createManagedCodexAccount, listCodexAccounts } = await import("./codex");
+const { setCodexAccountSpendCredits } = await import("./codex");
+const { createManagedClaudeAccount, listClaudeAccounts } = await import("./claude");
+const claudeCredentials = await import("./claudeCredentials");
+const { selectProjectAccount } = await import("./projectSelection");
+const { selectHeadlessAccount } = await import("./headlessSelection");
+const { accountManager, resolveContinuityAccount, resolveHealthySpawnAccount, resolveProjectSpawnAfterLiveRead, resolveResumeAccountId } = await import("./manager");
+const { resetAdmissionReadsForTests } = await import("./liveLimits");
+const { codexObservationFromProbe } = await import("./migration/quotaController");
+const { AccountProjectBindingsUnreadableError } = await import("./projectBindings");
+const { AgentRegistry, setAgentRegistryForTests } = await import("@/lib/agent/registry");
+const { resetProjectAliasesForTests } = await import("@/lib/projects/aliases");
+const { BINDINGS_SOURCE, resetAccountCollectionsForTests } = await import("./accountsStore");
+const { clearAccountFixture, seedAccountSource } = await import("./accountsStoreFixture");
+
+const ATLAS = "project-atlas";
+const NOW = Date.now();
+
+test("paid guard fences pins, continuity and resume specs while another allowed account remains usable", async () => {
+  const paid = { ...observation(reserved, 99), limits: { ...observation(reserved, 99).limits,
+    credits: { hasCredits: true, balance: "10", unlimited: false } } };
+  registryWith(reserved, [paid, observation(spare, 20)]);
+  expect(accountManager.resolveProjectSpawn("codex", { project: null, requestedId: reserved }).kind).toBe("exhausted");
+  expect(() => resolveContinuityAccount("codex", reserved, null)).toThrow("paid-credit guard");
+  expect(() => resolveResumeAccountId("codex", reserved, null)).toThrow("paid-credit guard");
+  await expect(resolveHealthySpawnAccount("codex", reserved, null)).rejects.toThrow();
+  expect(accountManager.resolveProjectSpawn("codex", { project: null })).toMatchObject({ kind: "available", account: { accountId: spare } });
+});
+
+test("Turbo paid approval needs the account opt-in, which applies across project seams", async () => {
+  const { applySeatTickSettingsChange, defaultSeatTickSettings, writeSeatTickSettings } = await import("@/lib/monitor/seatTickSettings");
+  const paid = { ...observation(reserved, 100), limits: { ...observation(reserved, 100).limits,
+    credits: { hasCredits: true, balance: "10", unlimited: false } } };
+  registryWith(reserved, [paid]);
+  bind(reserved);
+  const applied = applySeatTickSettingsChange(defaultSeatTickSettings(ATLAS), { turbo: { enabled: true, hours: 1, credits: true, creditAccounts: [reserved] } }, {
+    at: new Date(NOW).toISOString(), actor: { kind: "gateway", conversationId: null, project: null, seatEpoch: null },
+    turbo: { allowedAccounts: [reserved], plan: [{ accountId: reserved, label: "Reserved carrier", plan: "pro", tiers: { "gpt-6.1-sol": "priority" }, hadCredits: true }] },
+  });
+  if (!applied.ok) throw new Error(applied.error);
+  writeSeatTickSettings(ATLAS, applied.settings);
+  expect(() => resolveResumeAccountId("codex", reserved, ATLAS)).toThrow("paid-credit guard");
+  expect(accountManager.resolveProjectSpawn("codex", { project: ATLAS, requestedId: reserved, requireCapacity: true }).kind).toBe("exhausted");
+  setCodexAccountSpendCredits(reserved, true);
+  expect(resolveResumeAccountId("codex", reserved, ATLAS)).toBe(reserved);
+  expect(resolveContinuityAccount("codex", reserved, ATLAS).accountId).toBe(reserved);
+  expect(accountManager.resolveProjectSpawn("codex", { project: ATLAS, requestedId: reserved, requireCapacity: true }).kind).toBe("available");
+  expect(resolveResumeAccountId("codex", reserved, "another-project")).toBe(reserved);
+  expect(resolveContinuityAccount("codex", reserved, "another-project").accountId).toBe(reserved);
+  setCodexAccountSpendCredits(reserved, false);
+  expect(() => resolveResumeAccountId("codex", reserved, ATLAS)).toThrow("paid-credit guard");
+  expect(accountManager.resolveProjectSpawn("codex", { project: ATLAS, requestedId: reserved, requireCapacity: true }).kind).toBe("exhausted");
+  setCodexAccountSpendCredits(reserved, true);
+  const off = applySeatTickSettingsChange(applied.settings, { turbo: { enabled: false } }, {
+    at: new Date(NOW + 1).toISOString(), actor: { kind: "gateway", conversationId: null, project: null, seatEpoch: null },
+  });
+  if (!off.ok) throw new Error(off.error);
+  writeSeatTickSettings(ATLAS, off.settings);
+  expect(resolveResumeAccountId("codex", reserved, ATLAS)).toBe(reserved);
+  expect(resolveContinuityAccount("codex", reserved, ATLAS).accountId).toBe(reserved);
+  expect(accountManager.resolveProjectSpawn("codex", { project: ATLAS, requestedId: reserved, requireCapacity: true }).kind).toBe("available");
+});
+
+let reserved = "";
+let spare = "";
+let claudeReserved = "";
+let claudeSpare = "";
+
+function seedAccounts(): void {
+  const created = new Map<string, string>();
+  for (const label of ["Reserved carrier", "Spare carrier"]) {
+    const account = createManagedCodexAccount(label);
+    fs.writeFileSync(path.join(account.home, "auth.json"), "{}", { mode: 0o600 });
+    created.set(label, account.id);
+  }
+  reserved = created.get("Reserved carrier")!;
+  spare = created.get("Spare carrier")!;
+  /* Credentials with no OAuth expiry in them: the account is present enough to
+     be a candidate, and the Claude health pass then reads its metadata, finds
+     nothing current or refreshable, and refuses by NAMING every account it
+     considered — which is how the tests below read the candidate set without a
+     network probe or a fake dependency between them and the rule. */
+  for (const label of ["Reserved reviewer", "Spare reviewer"]) {
+    const account = createManagedClaudeAccount(label);
+    fs.writeFileSync(path.join(account.home, ".credentials.json"), "{}", { mode: 0o600 });
+    created.set(label, account.id);
+  }
+  claudeReserved = created.get("Reserved reviewer")!;
+  claudeSpare = created.get("Spare reviewer")!;
+}
+
+/** A live sample with `usedPercent` burned, fresh enough to be believed. */
+function observation(accountId: string, usedPercent: number) {
+  return {
+    engine: "codex" as const,
+    accountId,
+    authenticated: true,
+    authCheckedAt: new Date(NOW - 1_000).toISOString(),
+    limits: {
+      session: { usedPercent, resetsAt: Math.floor(NOW / 1_000) + 3_600 },
+      weekly: null,
+      plan: "max",
+      capturedAt: Math.floor((NOW - 1_000) / 1_000),
+    },
+    provenance: { source: "live" as const, reason: null, staleSince: null },
+    observedAt: new Date(NOW - 1_000).toISOString(),
+    bootId: "boot-manager-project-binding",
+  };
+}
+
+function registryWith(
+  routedTo: string,
+  observations: (ReturnType<typeof observation> | ReturnType<typeof transcriptExhaustion>)[],
+  claudeRoutedTo?: string,
+): void {
+  const registry = new AgentRegistry(path.join(STATE, "registry.json"), undefined, undefined, { sqliteMode: "off" });
+  registry.setEngineRouting("codex", routedTo);
+  if (claudeRoutedTo) registry.setEngineRouting("claude", claudeRoutedTo);
+  if (observations.length) {
+    registry.recordQuotaEvaluation({
+      engine: "codex",
+      observations,
+      signature: null,
+      bootId: "boot-manager-project-binding",
+      now: new Date(NOW).toISOString(),
+      minimumGapMs: 60_000,
+    });
+  }
+  setAgentRegistryForTests(registry);
+}
+
+function bind(accountId: string, project = ATLAS, engine: "codex" | "claude" = "codex"): void {
+  seedAccountSource(BINDINGS_SOURCE, {
+    schemaVersion: 1,
+    bindings: [{ engine, accountId, project, createdAt: new Date(NOW - 60_000).toISOString() }],
+  });
+}
+
+beforeEach(() => {
+  fs.rmSync(STATE, { recursive: true, force: true });
+  fs.rmSync(path.join(SANDBOX, "accounts"), { recursive: true, force: true });
+  setAgentRegistryForTests(null);
+  resetProjectAliasesForTests();
+  resetAccountCollectionsForTests();
+  resetAdmissionReadsForTests();
+  seedAccounts();
+});
+
+afterAll(() => {
+  setAgentRegistryForTests(null);
+  for (const [key, value] of [
+    ["LLV_STATE_DIR", PREVIOUS.state],
+    ["LLV_CODEX_HOME", PREVIOUS.codexHome],
+    ["LLV_CLAUDE_HOME", PREVIOUS.claudeHome],
+  ] as const) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  fs.rmSync(SANDBOX, { recursive: true, force: true });
+});
+
+test.each(["present", "unknown", "absent", "unsafe"] as const)(
+  "production Claude listing and selection preserve confirmed authentication only for present or unknown credentials (%s)",
+  state => {
+    const now = Date.parse("2026-11-07T00:00:00.000Z");
+    const clock = spyOn(Date, "now").mockReturnValue(now);
+    const read = spyOn(claudeCredentials, "readClaudeCredentials").mockReturnValue(state === "present"
+      ? { state, source: "file", document: {} } : { state });
+    const registry = new AgentRegistry(path.join(STATE, "registry.json"), undefined, undefined, { sqliteMode: "off" });
+    setAgentRegistryForTests(registry);
+    bind("default", ATLAS, "claude");
+    const bindings = [{ engine: "claude" as const, accountId: "default", project: ATLAS, createdAt: new Date(now).toISOString() }];
+    try {
+      const account = listClaudeAccounts().find(account => account.id === "default")!;
+      expect(account).toMatchObject({ credentialState: state, authPresent: state === "present" });
+      // A positive observation followed by sign-out must not borrow the old
+      // authentication. The manager reads the same durable record as a stage.
+      for (const authenticated of [true, false]) {
+        const sample = { ...observation(account.id, 0), engine: "claude" as const, authenticated, limits: null,
+          authCheckedAt: new Date(now - 1_000).toISOString(), observedAt: new Date(now - 1_000).toISOString() };
+        registry.recordQuotaObservation(sample);
+        const available = authenticated && (state === "present" || state === "unknown");
+        expect(selectHeadlessAccount([account], [sample], account.id, [], now).kind).toBe(available ? "available" : "unavailable");
+        expect(selectProjectAccount({ project: ATLAS, engine: "claude", accounts: [account], observations: [sample], bindings, now }))
+          .toEqual(available ? { kind: "available", accountId: "default" } : { kind: "unavailable", allowedAccountIds: ["default"] });
+        expect(accountManager.resolveProjectSpawn("claude", { project: ATLAS }))
+          .toMatchObject(available ? { kind: "available", account: { accountId: "default" } } : { kind: "unavailable" });
+        expect(accountManager.resolveHeadlessSpawn("claude", null, [], ATLAS))
+          .toMatchObject(available ? { kind: "available", account: { accountId: "default" } } : { kind: "unavailable" });
+      }
+    } finally {
+      read.mockRestore(); clock.mockRestore();
+    }
+  },
+);
+
+test("an automatic pick on a bound project is drawn from the pool, not the engine's routing", () => {
+  /* The engine is routed at the spare account and the project is bound to the
+     reserved one. Nothing names an account, so this is the Viewer choosing —
+     and what it may choose from is the pool, not what it happens to be
+     pointing at. */
+  registryWith(spare, []);
+  bind(reserved);
+
+  const project = accountManager.resolveProjectSpawn("codex", { project: ATLAS });
+  expect(project.kind).toBe("available");
+  expect(project.kind === "available" && project.account.accountId).toBe(reserved);
+
+  const headless = accountManager.resolveHeadlessSpawn("codex", null, [], ATLAS);
+  expect(headless.kind).toBe("available");
+  expect(headless.kind === "available" && headless.account.accountId).toBe(reserved);
+});
+
+test("every allowed account out of capacity is reported, never widened to the idle one next door", () => {
+  /* The reserved account has a fresh zero-capacity sample and the spare has
+     plenty. Widening here is the whole failure the pool exists to prevent, so
+     both automatic seams report a shortage and let the work wait. */
+  registryWith(spare, [observation(reserved, 100), observation(spare, 5)]);
+  bind(reserved);
+
+  const project = accountManager.resolveProjectSpawn("codex", { project: ATLAS });
+  expect(project.kind).toBe("exhausted");
+  expect(project.kind === "exhausted" && project.allowedAccountIds).toEqual([reserved]);
+
+  expect(accountManager.resolveHeadlessSpawn("codex", null, [], ATLAS).kind).toBe("exhausted");
+});
+
+test("a preference for an account outside the pool orders nothing and widens nothing", () => {
+  /* `resolveHeadlessSpawn` passes its requested id as a PREFERENCE. A
+     preference the project forbids must not become a selection. */
+  registryWith(spare, [observation(reserved, 5), observation(spare, 1)]);
+  bind(reserved);
+
+  const headless = accountManager.resolveHeadlessSpawn("codex", spare, [], ATLAS);
+  expect(headless.kind === "available" && headless.account.accountId).toBe(reserved);
+});
+
+test("a binding record that cannot be read refuses both automatic seams", () => {
+  /* Damaged, not absent. Answered as "unbound" this reads as "every account is
+     allowed", which is the fence disappearing in the one condition where it
+     matters most — so the pick is refused and the operator is named the record
+     to repair. */
+  registryWith(spare, []);
+  fs.mkdirSync(STATE, { recursive: true });
+  seedAccountSource(BINDINGS_SOURCE, { schemaVersion: 1, bindings: [{ engine: "codex" }] });
+
+  expect(() => accountManager.resolveProjectSpawn("codex", { project: ATLAS }))
+    .toThrow(AccountProjectBindingsUnreadableError);
+  expect(() => accountManager.resolveHeadlessSpawn("codex", null, [], ATLAS))
+    .toThrow(AccountProjectBindingsUnreadableError);
+});
+
+test("a project with no binding uses capacity on both launch paths", () => {
+  registryWith(spare, [observation(spare, 5)]);
+
+  const project = accountManager.resolveProjectSpawn("codex", { project: ATLAS });
+  expect(project.kind === "available" && project.account.accountId).toBe(spare);
+  expect(listCodexAccounts().some((account) => account.id === reserved)).toBe(true);
+
+  const headless = accountManager.resolveHeadlessSpawn("codex", null, [], ATLAS);
+  expect(headless.kind === "available" && headless.account.accountId).toBe(spare);
+});
+
+/**
+ * The third automatic seam, and the one no test reached: `/api/spawn` does not
+ * resolve through `resolveProjectSpawn`. A raw launch that names no account
+ * goes to `resolveHealthySpawnAccount`, and every spawn surface the Viewer has
+ * rides on it — the board's own button, the orchestrator seat and the scheduled
+ * report launcher among them. Each test below states what the seam answers on
+ * an UNBOUND project as well, so the pool is visibly what decided, rather than
+ * the routing agreeing by accident.
+ */
+test("the direct launch seam draws its automatic pick from the pool, not the engine's routing (#1279)", async () => {
+  registryWith(spare, []);
+
+  /* Routed at the spare account and the project bound to the reserved one. */
+  bind(reserved);
+  expect((await resolveHealthySpawnAccount("codex", undefined, ATLAS)).accountId).toBe(reserved);
+  /* Unbound, the same call answers with the routing, exactly as it always did
+     — so the line above is the pool overriding it, not a coincidence. */
+  clearAccountFixture(BINDINGS_SOURCE);
+  expect((await resolveHealthySpawnAccount("codex", undefined, ATLAS)).accountId).toBe(spare);
+});
+
+test("the direct launch seam refuses an allowed account that is out of capacity, rather than launching on it (#1279)", async () => {
+  /* Being IN the pool is not the same as having room in it. The reserved
+     account is the project's only allowed account and carries a fresh,
+     confirmed, zero-capacity sample; the spare is idle and outside the pool.
+     The seam used to take the first allowed id and resolve it on the spot,
+     consulting the pool and never the quota — so this launch went onto an
+     account that could not serve it, and the idle account next door was never
+     the answer either. */
+  registryWith(spare, [observation(reserved, 100), observation(spare, 5)]);
+  bind(reserved);
+
+  const refused = await resolveHealthySpawnAccount("codex", undefined, ATLAS)
+    .then(() => null, (error: unknown) => error);
+  expect((refused as Error).name).toBe("ProjectAccountRefusedError");
+  expect((refused as Error).message).toContain("no allowed codex account has capacity");
+  expect((refused as Error).message).toContain(reserved);
+  /* And the idle account outside the pool is not offered as a way around it. */
+  expect((refused as Error).message).not.toContain(spare);
+
+  /* The same shortage on an UNBOUND project changes nothing: no boundary was
+     drawn, so the routing account is resolved exactly as it always was. */
+  clearAccountFixture(BINDINGS_SOURCE);
+  expect((await resolveHealthySpawnAccount("codex", undefined, ATLAS)).accountId).toBe(spare);
+});
+
+test("the direct launch's health pass considers the pool's accounts and no others (#1279)", async () => {
+  registryWith(spare, [], claudeSpare);
+  /* None of these homes carries an OAuth credential, so the pass admits none
+     and refuses. Bound, that refusal is reported against the pool it drew
+     from, with the pass's own reason kept after it so the operator learns
+     which account to repair. */
+  bind(claudeReserved, ATLAS, "claude");
+  const fenced = await resolveHealthySpawnAccount("claude", undefined, ATLAS)
+    .then(() => null, (error: unknown) => error);
+  expect((fenced as Error).name).toBe("ProjectAccountRefusedError");
+  expect((fenced as Error).message).toContain(`allowed claude accounts: ${claudeReserved}`);
+  expect((fenced as Error).message).toContain("Re-login");
+  /* The candidate set the pass actually looked at, read out of its own
+     message rather than asserted about the seam's inputs. */
+  expect((fenced as Error).message).not.toContain(claudeSpare);
+
+  clearAccountFixture(BINDINGS_SOURCE);
+  const unbound = await resolveHealthySpawnAccount("claude", undefined, ATLAS)
+    .then(() => null, (error: unknown) => error);
+  /* Unbound, every Claude account in the catalogue is a candidate, and the
+     failure is the seam's own — unwrapped and unqualified by any pool, which
+     is both the historical behaviour and the width the pool removed above. */
+  expect((unbound as { accountIds?: string[] }).accountIds)
+    .toEqual(listClaudeAccounts().map((account) => account.id).sort());
+  expect((unbound as { accountIds?: string[] }).accountIds).toContain(claudeSpare);
+});
+
+/**
+ * THE RULE #1279 SHIPPED WITH, AND THE HALF OF IT THE OPERATOR OVERTURNED.
+ *
+ * As shipped, a launch that NAMED an account was checked against the pool and
+ * REFUSED when the pool did not contain it. That refusal is now gone, by
+ * explicit operator directive (2026-09-10): the binding is a default for what
+ * the Viewer picks BY ITSELF, and a control a person works is a capability. It
+ * is the rule `explicitAccountChoice` has stated in `projectBindings.ts` since
+ * #1279 — the two switch seams honoured it and the launch seam did not.
+ *
+ * Do not restore the refusal. What it actually produced in production: the
+ * orchestrator's rotate draft prefills the INCUMBENT's account, so a seat that
+ * was already running outside its project's pool could not be rotated at all,
+ * and the panel answered "the last designation failed" over a live incumbent.
+ *
+ * The other half stands and is asserted beside it in every test below: nothing
+ * the Viewer picks by itself may leave the pool.
+ */
+test("an explicitly named account outside the pool LAUNCHES at the direct seam, and capacity never speaks for it", async () => {
+  registryWith(spare, [observation(reserved, 100), observation(spare, 5)]);
+  bind(reserved);
+
+  /* In the pool and exhausted: naming it still resolves — nobody may quietly
+     substitute an account somebody asked for, which is unchanged. */
+  expect((await resolveHealthySpawnAccount("codex", reserved, ATLAS)).accountId).toBe(reserved);
+  /* Outside the pool: the choice is carried out, on the account named. */
+  expect((await resolveHealthySpawnAccount("codex", spare, ATLAS)).accountId).toBe(spare);
+});
+
+test("the AUTOMATIC pick still refuses the very account an explicit choice may have", async () => {
+  /* The same account, the same project, the same record — the difference is
+     only whether anybody named it. Both readings in one test on purpose: an
+     explicit choice widening the automatic pick is the failure mode this
+     change could have introduced. */
+  registryWith(spare, [observation(reserved, 5), observation(spare, 5)]);
+  bind(reserved);
+
+  expect((await resolveHealthySpawnAccount("codex", spare, ATLAS)).accountId).toBe(spare);
+  /* Nothing named: the pool decides, and the spare account is not in it. */
+  expect((await resolveHealthySpawnAccount("codex", undefined, ATLAS)).accountId).toBe(reserved);
+  /* And a PREFERENCE for it — the shape every automatic caller passes — is
+     still ordering only, so it cannot reach outside the pool either. */
+  const headless = accountManager.resolveHeadlessSpawn("codex", spare, [], ATLAS);
+  expect(headless.kind === "available" && headless.account.accountId).toBe(reserved);
+  const owned = accountManager.resolveProjectSpawn("codex", { project: ATLAS, requestedId: spare });
+  expect(owned.kind).toBe("not_allowed");
+});
+
+test("an explicitly named Claude account outside the pool goes THROUGH the health pass, not around it", async () => {
+  /* The named account must not be filtered out of the candidate set: filtered,
+     the pass reports "the request named nobody I have" and silently launches on
+     the automatic account instead — the substitution this seam refuses to make
+     everywhere else. Neither Claude home here carries a usable credential, so
+     the pass refuses BOTH; what this asserts is which account it was asked
+     about, read out of its own message. */
+  registryWith(spare, [], claudeReserved);
+  bind(claudeReserved, ATLAS, "claude");
+
+  const refused = await resolveHealthySpawnAccount("claude", claudeSpare, ATLAS)
+    .then(() => null, (error: unknown) => error);
+  expect(refused).not.toBeNull();
+  /* The failure is the health pass's own — an unauthenticated account is still
+     an unauthenticated account — and it names the account that was CHOSEN. */
+  expect((refused as Error).name).not.toBe("ProjectAccountRefusedError");
+  expect((refused as { accountIds?: string[] }).accountIds).toContain(claudeSpare);
+});
+
+test("a damaged binding record refuses the AUTOMATIC pick and stands out of an explicit choice's way", async () => {
+  registryWith(spare, []);
+  fs.mkdirSync(STATE, { recursive: true });
+  seedAccountSource(BINDINGS_SOURCE, { schemaVersion: 1, bindings: [{ engine: "codex" }] });
+
+  /* Nothing named: no pool can be seen, so nothing may be picked. */
+  expect(resolveHealthySpawnAccount("codex", undefined, ATLAS))
+    .rejects.toThrow(AccountProjectBindingsUnreadableError);
+  /* Named: a file this process cannot parse is not a decision anybody made,
+     and it does not get to veto a control the operator worked. */
+  expect((await resolveHealthySpawnAccount("codex", spare, ATLAS)).accountId).toBe(spare);
+});
+
+test("an unbound project with nothing routed keeps the engine-default fallback for a named account that is gone", async () => {
+  /* `available` with a NULL account id is a real answer, not a missing one: no
+     pool, no routing, and the fallback IS the engine's own default. Reading the
+     absent id as an absent ANSWER turns this into a throw — which is what the
+     record-unreadable guard beside it must not reach past. */
+  /* Its OWN registry file: the shared one carries routing written by the tests
+     above, and routing is exactly what must be absent here. */
+  const registry = new AgentRegistry(path.join(SANDBOX, "unrouted-registry.json"), undefined, undefined, { sqliteMode: "off" });
+  setAgentRegistryForTests(registry);
+  expect(registry.engineRouting("codex").activeAccountId).toBeNull();
+  clearAccountFixture(BINDINGS_SOURCE);
+
+  const resolved = await resolveHealthySpawnAccount("codex", "codex-account-that-was-deleted", ATLAS);
+  expect(listCodexAccounts().some((account) => account.id === resolved.accountId)).toBe(true);
+  /* And it says so: the account the request named was not the one it got. */
+  expect(resolved.requestedAdmission).toBeDefined();
+});
+
+test("a damaged record leaves a named CLAUDE account nowhere to degrade onto either", async () => {
+  /* The Codex branch's guard has a Claude twin, and it is easy to miss: there,
+     "no pool" arrives as `allowed === null`, which is also how an UNBOUND
+     project reads — so the candidate set would quietly become every Claude
+     account, and a named-but-inadmissible one would degrade onto whichever the
+     health pass picked. The record was never read; nothing may be picked from
+     it. Both homes here carry an unusable credential, so the pass refuses
+     either way; what this asserts is which account it was ASKED about. */
+  registryWith(spare, [], claudeSpare);
+  fs.mkdirSync(STATE, { recursive: true });
+  seedAccountSource(BINDINGS_SOURCE, { schemaVersion: 1, bindings: [{ engine: "codex" }] });
+
+  const refused = await resolveHealthySpawnAccount("claude", claudeReserved, ATLAS)
+    .then(() => null, (error: unknown) => error);
+  expect(refused).not.toBeNull();
+  expect((refused as { accountIds?: string[] }).accountIds).toEqual([claudeReserved]);
+  expect((refused as { accountIds?: string[] }).accountIds).not.toContain(claudeSpare);
+});
+
+test("a damaged record and a named account that is GONE answers about the record, not about logins", async () => {
+  /* The one corner where narrowing the candidate set could hand the operator
+     the wrong repair: with no pool readable and the named account deleted, the
+     set is empty and the health pass would refuse with "no healthy Claude
+     account is available. Re-login…" — a true sentence about a state nobody is
+     in. Both engines name the thing that is actually wrong. */
+  registryWith(spare, [], claudeSpare);
+  fs.mkdirSync(STATE, { recursive: true });
+  seedAccountSource(BINDINGS_SOURCE, { schemaVersion: 1, bindings: [{ engine: "codex" }] });
+
+  const claude = await resolveHealthySpawnAccount("claude", "claude-account-that-was-deleted", ATLAS)
+    .then(() => null, (error: unknown) => error);
+  expect(claude).toBeInstanceOf(AccountProjectBindingsUnreadableError);
+  expect((claude as Error).message).toContain("account-project-bindings.json");
+  expect((claude as Error).message).not.toContain("Re-login");
+
+  /* Codex says it its own way, naming the account the request asked for. */
+  const codex = await resolveHealthySpawnAccount("codex", "codex-account-that-was-deleted", ATLAS)
+    .then(() => null, (error: unknown) => error);
+  expect((codex as Error).message).toContain("codex-account-that-was-deleted");
+});
+
+test("a damaged record leaves a named account that does NOT exist with nowhere to fall back to", async () => {
+  /* The fallback below the named account is the AUTOMATIC pick, and on an
+     unreadable record there isn't one. Falling back here would be the machine
+     selecting with the fence unread — the exact inversion the refusal above
+     exists to prevent, arrived at through the explicit path. */
+  registryWith(spare, []);
+  fs.mkdirSync(STATE, { recursive: true });
+  seedAccountSource(BINDINGS_SOURCE, { schemaVersion: 1, bindings: [{ engine: "codex" }] });
+
+  expect(resolveHealthySpawnAccount("codex", "codex-account-that-was-deleted", ATLAS))
+    .rejects.toThrow();
+});
+
+/**
+ * The last seam that could still choose an account without being asked: the
+ * RESUME of an existing conversation. It resolved through `resolveSpawn`,
+ * whose second argument is nullable — and a null there silently answered with
+ * the engine's routing account, reading neither the pool nor any quota. The
+ * two halves are separated below because they are different questions.
+ */
+test("a resume of work that records an account continues on it, pool or no pool (#1279)", () => {
+  /* The conversation's session lives in that account's home. Nobody is
+     choosing here, so neither the pool nor a spent quota may re-seat it —
+     resuming anywhere else would resume nothing. */
+  registryWith(spare, [observation(spare, 100)]);
+  bind(reserved);
+
+  expect(resolveContinuityAccount("codex", spare, ATLAS).accountId).toBe(spare);
+});
+
+test("a resume of work that records no account draws from the pool, not the engine's routing (#1279)", () => {
+  /* Routed at the spare account, bound to the reserved one, and the
+     conversation names neither — an adopted thread whose account was never
+     recorded. That makes this resume a PICK, and a pick draws from the pool.
+     Both accounts carry room, so the pool is the only thing left deciding. */
+  registryWith(spare, [observation(reserved, 5), observation(spare, 5)]);
+  bind(reserved);
+  expect(resolveContinuityAccount("codex", null, ATLAS).accountId).toBe(reserved);
+
+  /* Unbound, the same call answers with the routing account exactly as it
+     always did, so the line above is the pool deciding rather than agreeing. */
+  clearAccountFixture(BINDINGS_SOURCE);
+  expect(resolveContinuityAccount("codex", null, ATLAS).accountId).toBe(spare);
+});
+
+test("a resume that has to pick reports an exhausted pool instead of the idle account beside it (#1279)", () => {
+  registryWith(spare, [observation(reserved, 100), observation(spare, 5)]);
+  bind(reserved);
+
+  const refused = (() => { try { resolveContinuityAccount("codex", null, ATLAS); return null; } catch (error) { return error; } })();
+  expect((refused as Error).name).toBe("ProjectAccountRefusedError");
+  expect((refused as Error).message).toContain("no allowed codex account has capacity");
+  expect((refused as Error).message).not.toContain(spare);
+});
+
+test("a damaged binding record refuses a resume that has to pick, and only that one (#1279)", () => {
+  registryWith(spare, []);
+  fs.mkdirSync(STATE, { recursive: true });
+  seedAccountSource(BINDINGS_SOURCE, { schemaVersion: 1, bindings: [{ engine: "codex" }] });
+
+  expect(() => resolveContinuityAccount("codex", null, ATLAS)).toThrow(AccountProjectBindingsUnreadableError);
+  /* A record nobody can read never vetoes continuity: the conversation is
+     already running there and no routing decision is being taken. */
+  expect(resolveContinuityAccount("codex", spare, ATLAS).accountId).toBe(spare);
+});
+
+/**
+ * The same two halves one layer lower, for the LEGACY resume-spec builder.
+ *
+ * `resumeSpecFor` is handed PROVENANCE rather than a decision — the registry's
+ * record of where the transcript ran — and provenance can be empty (an adopted
+ * conversation) or name an account that has since been deleted. Neither was a
+ * refusal: inside the shared transcript store, where every cut-over home
+ * resolves to one root and the path names no owner (#935), the ownership
+ * fallback answered from the engine's ACTIVE account. That is a pick, and it
+ * read neither the pool nor any quota to make it.
+ */
+test("a resume-spec account that provenance still names is continuity, pool and capacity both silent (#1279)", () => {
+  /* Bound elsewhere AND out of capacity, and it still wins: the session lives
+     in that home, so nothing here is choosing anything. */
+  registryWith(reserved, [observation(spare, 100)]);
+  bind(reserved);
+
+  expect(resolveResumeAccountId("codex", spare, ATLAS)).toBe(spare);
+});
+
+test("a resume-spec account provenance cannot supply is drawn from the pool, not the engine's routing (#1279)", () => {
+  registryWith(spare, [observation(reserved, 5), observation(spare, 5)]);
+  bind(reserved);
+
+  /* Nothing recorded — the adopted conversation, which is most of the live
+     ones — and an id naming an account the machine no longer has. Both are
+     "nobody chose", and the fallback answered both from the routed account. */
+  expect(resolveResumeAccountId("codex", null, ATLAS)).toBe(reserved);
+  expect(resolveResumeAccountId("codex", "codex-account-that-was-deleted", ATLAS)).toBe(reserved);
+});
+
+test("a resume-spec pick reports an exhausted pool rather than the idle account beside it (#1279)", () => {
+  registryWith(spare, [observation(reserved, 100), observation(spare, 5)]);
+  bind(reserved);
+
+  const refused = (() => {
+    try { resolveResumeAccountId("codex", null, ATLAS); return null; } catch (error) { return error; }
+  })();
+  expect((refused as Error).name).toBe("ProjectAccountRefusedError");
+  expect((refused as Error).message).toContain("no allowed codex account has capacity");
+  expect((refused as Error).message).not.toContain(spare);
+});
+
+test("a damaged binding record refuses a resume-spec pick before any spec is built (#1279)", () => {
+  registryWith(spare, []);
+  fs.mkdirSync(STATE, { recursive: true });
+  seedAccountSource(BINDINGS_SOURCE, { schemaVersion: 1, bindings: [{ engine: "codex" }] });
+
+  expect(() => resolveResumeAccountId("codex", null, ATLAS)).toThrow(AccountProjectBindingsUnreadableError);
+  /* Continuity is never vetoed by a record nobody can read. */
+  expect(resolveResumeAccountId("codex", spare, ATLAS)).toBe(spare);
+});
+
+test("an unbound resume with no recorded account uses the shared capacity choice", () => {
+  registryWith(spare, [observation(spare, 5)]);
+
+  expect(resolveResumeAccountId("codex", null, ATLAS)).toBe(spare);
+});
+
+/* Task 8feee404: after a redeemed reset the Viewer kept a transcript's 100%
+   for the account and refused every Codex launch on it, while the provider
+   answered 0%. These drive the launch seam with the production Codex reader
+   (`codexObservationFromProbe`, transcript reconciliation included) and a
+   stubbed app-server answer, so no real provider is ever asked. */
+const WEEK_S = 7 * 86_400;
+
+function exhaustedTranscript(accountId: string, resetsAt: number): void {
+  const account = listCodexAccounts().find((candidate) => candidate.id === accountId)!;
+  const session = path.join(account.sessionsDir, "2026", "09", "27", "exhausted.jsonl");
+  fs.mkdirSync(path.dirname(session), { recursive: true });
+  fs.writeFileSync(session, JSON.stringify({
+    timestamp: new Date(NOW - 3_600_000).toISOString(),
+    payload: { type: "token_count", rate_limits: { limit_id: "codex", primary: { used_percent: 100, window_minutes: 10_080, resets_at: resetsAt }, secondary: null, plan_type: "prolite" } },
+  }) + "\n");
+}
+
+/** The reading the controller recorded from that transcript: reconciled, not
+    live, and fresh enough that the capacity gate believes its 100%. */
+function transcriptExhaustion(accountId: string, resetsAt: number) {
+  return {
+    ...observation(accountId, 100),
+    limits: {
+      session: null,
+      weekly: { usedPercent: 100, resetsAt, windowMinutes: 10_080 },
+      plan: "prolite",
+      capturedAt: Math.floor((NOW - 3_600_000) / 1_000),
+    },
+    provenance: { source: "transcript" as const, reason: "transcript-reconciled", staleSince: null },
+  };
+}
+
+function providerStub(answer: () => { usedPercent: number; resetsAt: number } | Error) {
+  let reads = 0;
+  return {
+    get reads() { return reads; },
+    port: {
+      list: () => listCodexAccounts(),
+      active: () => reserved,
+      async probe(_engine: string, account: unknown, now: number) {
+        reads += 1;
+        const reading = answer();
+        if (reading instanceof Error) throw reading;
+        return await codexObservationFromProbe(account as ReturnType<typeof listCodexAccounts>[number], {
+          account: { account: { type: "chatgpt", planType: "prolite" }, requiresOpenaiAuth: true },
+          rateLimits: {
+            primary: { usedPercent: reading.usedPercent, resetsAt: reading.resetsAt, windowDurationMins: 10_080 },
+            secondary: null,
+            planType: "prolite",
+          },
+          resetCredits: null,
+          authenticated: true,
+          envelope: null,
+        }, now);
+      },
+    },
+  };
+}
+
+test("a stale exhausted Codex observation is read once and the launch lands when the provider says 0% (8feee404)", async () => {
+  const oldReset = Math.floor(NOW / 1_000) + 3 * 86_400;
+  exhaustedTranscript(reserved, oldReset);
+  registryWith(spare, [transcriptExhaustion(reserved, oldReset), observation(spare, 5)]);
+  bind(reserved);
+  expect(accountManager.resolveProjectSpawn("codex", { project: ATLAS }).kind).toBe("exhausted");
+
+  /* The redeemed reset opened a new weekly cycle just now. */
+  const provider = providerStub(() => ({ usedPercent: 0, resetsAt: Math.floor(Date.now() / 1_000) + WEEK_S }));
+  const resolution = await resolveProjectSpawnAfterLiveRead("codex", { project: ATLAS }, { probe: provider.port });
+
+  expect(resolution.kind).toBe("available");
+  expect(resolution.kind === "available" && resolution.account.accountId).toBe(reserved);
+  expect(provider.reads).toBe(1);
+  /* What the read recorded is the provider's live word, so the plain seam
+     agrees without reading again. */
+  expect(accountManager.resolveProjectSpawn("codex", { project: ATLAS }).kind).toBe("available");
+});
+
+test("a provider still at 100% refuses with its own reset, and a live 100% is not read again (8feee404)", async () => {
+  const oldReset = Math.floor(NOW / 1_000) + 3 * 86_400;
+  exhaustedTranscript(reserved, oldReset);
+  registryWith(spare, [transcriptExhaustion(reserved, oldReset), observation(spare, 5)]);
+  bind(reserved);
+
+  const provider = providerStub(() => ({ usedPercent: 100, resetsAt: oldReset }));
+  const refused = await resolveProjectSpawnAfterLiveRead("codex", { project: ATLAS }, { probe: provider.port });
+  expect(refused).toEqual({ kind: "exhausted", resetsAt: oldReset, allowedAccountIds: [reserved] });
+  expect(provider.reads).toBe(1);
+
+  /* The recorded 100% is now live with its reset ahead: the provider's answer,
+     refused as it stands with no second read even once the interval passes. */
+  resetAdmissionReadsForTests();
+  expect(await resolveProjectSpawnAfterLiveRead("codex", { project: ATLAS }, { probe: provider.port })).toEqual(refused);
+  expect(provider.reads).toBe(1);
+});
+
+test("launches racing on a stale exhaustion share one read per account and interval (8feee404)", async () => {
+  const oldReset = Math.floor(NOW / 1_000) + 3 * 86_400;
+  exhaustedTranscript(reserved, oldReset);
+  registryWith(spare, [transcriptExhaustion(reserved, oldReset), observation(spare, 5)]);
+  bind(reserved);
+
+  /* A provider that cannot answer leaves the stale reading in place, which is
+     exactly when an unbounded re-read would storm. */
+  const provider = providerStub(() => new Error("app-server unavailable"));
+  const launches = await Promise.all(Array.from({ length: 5 }, () =>
+    resolveProjectSpawnAfterLiveRead("codex", { project: ATLAS }, { probe: provider.port })));
+  const later = await resolveProjectSpawnAfterLiveRead("codex", { project: ATLAS }, { probe: provider.port });
+
+  expect([...launches, later].every((resolution) => resolution.kind === "exhausted")).toBe(true);
+  expect(provider.reads).toBe(1);
+});
+
+function tierCatalogs() {
+  const accounts = listCodexAccounts();
+  for (const account of accounts) { fs.mkdirSync(account.home, { recursive: true }); fs.writeFileSync(path.join(account.home, "models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-6-astra", service_tiers: [{ id: "priority" }, ...(account.id === spare ? [{ id: "ultrafast" }] : [])] }] })); }
+}
+
+test("a tier every account offers keeps the unbound pick capacity-aware", async () => {
+  tierCatalogs();
+  registryWith(reserved, [observation(reserved, 80), observation(spare, 0)]);
+  const tier = { id: "priority", model: "gpt-6-astra", required: true };
+  expect(await resolveHealthySpawnAccount("codex", undefined, ATLAS, tier.model, tier))
+    .toMatchObject({ accountId: spare, serviceTier: "priority" });
+});
+
+test("headless tier eligibility removes lacking accounts even after every offering account was attempted", () => {
+  tierCatalogs();
+  registryWith(reserved, [observation(reserved, 0), observation(spare, 20)]);
+  expect(accountManager.resolveHeadlessSpawn("codex", null, [spare], ATLAS, "gpt-6-astra", [reserved]))
+    .toMatchObject({ kind: "available", account: { accountId: spare } });
+  registryWith(reserved, [observation(reserved, 0), observation(spare, 100)]);
+  expect(accountManager.resolveHeadlessSpawn("codex", null, [spare], ATLAS, "gpt-6-astra", [reserved]))
+    .toMatchObject({ kind: "exhausted" });
+});
+
+test("required tier narrows an unbound pick and refuses a named account without it", async () => {
+  tierCatalogs();
+  registryWith(reserved, [observation(reserved, 0), observation(spare, 20)]);
+  const tier = { id: "ultrafast", model: "gpt-6-astra", required: true };
+  expect(await resolveHealthySpawnAccount("codex", undefined, ATLAS, tier.model, tier)).toMatchObject({ accountId: spare, serviceTier: "ultrafast" });
+  await expect(resolveHealthySpawnAccount("codex", reserved, ATLAS, tier.model, tier)).rejects.toThrow(`serviceTier ultrafast for model gpt-6-astra; evaluated pinned account "${reserved}"`);
+  expect(await resolveHealthySpawnAccount("codex", reserved, ATLAS, tier.model, { ...tier, required: false })).toMatchObject({ accountId: reserved, serviceTier: null });
+});
+
+test("required exhausted tier refuses while a role preference falls back visibly", async () => {
+  tierCatalogs();
+  registryWith(reserved, [observation(reserved, 0), observation(spare, 100)]);
+  const tier = { id: "ultrafast", model: "gpt-6-astra", required: true };
+  await expect(resolveHealthySpawnAccount("codex", undefined, ATLAS, tier.model, tier)).rejects.toThrow("serviceTier ultrafast is offered by");
+  expect(await resolveHealthySpawnAccount("codex", undefined, ATLAS, tier.model, { ...tier, required: false })).toMatchObject({ accountId: reserved, serviceTier: null });
+});
+
+test("a missing named account clears a preferred tier on its automatic fallback", async () => {
+  tierCatalogs();
+  registryWith(reserved, [observation(reserved, 0), observation(spare, 20)]);
+  const tier = { id: "ultrafast", model: "gpt-6-astra", required: false };
+  expect(await resolveHealthySpawnAccount("codex", "missing-account", ATLAS, tier.model, tier))
+    .toMatchObject({ accountId: reserved, serviceTier: null });
+});
+
+test("a required tier never widens a bound pool to its offering account", async () => {
+  tierCatalogs(); registryWith(spare, [observation(reserved, 0), observation(spare, 0)]); bind(reserved);
+  await expect(resolveHealthySpawnAccount("codex", undefined, ATLAS, "gpt-6-astra", { id: "ultrafast", model: "gpt-6-astra", required: true })).rejects.toThrow(`evaluated allowed accounts: account "Reserved carrier" (${reserved}): gpt-6-astra offered: priority`);
+});
+
+
+test.each(["claude", "codex"] as const)("automatic %s recovery admission checks its target's latest quota", async engine => {
+  const target = engine === "codex" ? reserved : claudeReserved;
+  const other = engine === "codex" ? spare : claudeSpare;
+  const registry = new AgentRegistry(path.join(SANDBOX, "recovery-registry.json"), undefined, undefined, { sqliteMode: "off" });
+  setAgentRegistryForTests(registry);
+  registry.recordQuotaObservation({ ...observation(target, 100), engine });
+  registry.recordQuotaObservation({ ...observation(other, 5), engine });
+  seedAccountSource(BINDINGS_SOURCE, { schemaVersion: 1,
+    bindings: [target, other].map(accountId => ({ engine, accountId, project: ATLAS, createdAt: new Date(NOW).toISOString() })) });
+  const request = { project: ATLAS, requestedId: target, requireCapacity: true };
+  const provider = providerStub(() => new Error("fresh exhaustion must not ask the provider"));
+  const refused = await resolveProjectSpawnAfterLiveRead(engine, request, { probe: provider.port });
+  expect(refused.kind).toBe("exhausted");
+  if (refused.kind !== "exhausted") return;
+  expect(refused.resetsAt).toBe(Math.floor(NOW / 1000) + 3600);
+  expect(refused.allowedAccountIds).toEqual([target]);
+  expect(provider.reads).toBe(0);
+  expect(accountManager.resolveProjectSpawn(engine, { ...request, requireCapacity: false }).kind).toBe("available");
+  registry.recordQuotaObservation({ ...observation(target, 25), engine, observedAt: new Date(NOW).toISOString() });
+  const recovered = await resolveProjectSpawnAfterLiveRead(engine, request, { probe: provider.port });
+  expect(recovered.kind === "available" && recovered.account.accountId).toBe(target);
+});
+
+/* Task d7759de2: routing a crash or a race left on an account the operator
+   removed (a hidden Main, a retired managed account) names nothing. A launch
+   that names no account, and a project launch on an unbound project, resolve
+   to a listed account instead of failing on the removed one. */
+for (const removal of ["hidden Main", "retired account"] as const) {
+  test(`routing left on a ${removal} is never what a launch resolves to`, async () => {
+    const { hideLegacyCodexAccount, removeManagedCodexAccount } = await import("./codex");
+    registryWith(reserved, []);
+    let removed = "default";
+    if (removal === "hidden Main") hideLegacyCodexAccount();
+    else {
+      const gone = createManagedCodexAccount("Gone carrier");
+      removeManagedCodexAccount(gone.id);
+      removed = gone.id;
+    }
+    const { agentRegistry } = await import("@/lib/agent/registry");
+    agentRegistry().setEngineRouting("codex", removed);
+    const listed = listCodexAccounts().map((account) => account.id);
+    expect(listed).not.toContain(removed);
+
+    expect(listed).toContain(accountManager.resolveSpawn("codex").accountId);
+    const project = accountManager.resolveProjectSpawn("codex", { project: ATLAS, preferredId: null });
+    expect(project.kind).toBe("available");
+    if (project.kind === "available") expect(listed).toContain(project.account.accountId);
+  });
+}

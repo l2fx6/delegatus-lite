@@ -1,0 +1,1498 @@
+{
+  "desktop": [
+    {
+      "label": "widths-1440-en",
+      "width": 1440,
+      "before": {
+        "t-nf-ask": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 537.65625,
+            "width": 454,
+            "height": 201.375
+          }
+        },
+        "t-nf-lane": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 207,
+            "width": 454,
+            "height": 318.65625
+          }
+        },
+        "t-nf-cleared": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 982.78125,
+            "width": 454,
+            "height": 294.65625
+          }
+        },
+        "t-nf-run": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 751.03125,
+            "width": 454,
+            "height": 190.8125
+          }
+        },
+        "t-nf-idle": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 1289.4375,
+            "width": 454,
+            "height": 189.375
+          }
+        },
+        "t-nf-wall": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 889,
+            "top": 207,
+            "width": 254,
+            "height": 138.78125
+          }
+        }
+      },
+      "after": {
+        "t-nf-ask": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 537.65625,
+            "width": 454,
+            "height": 201.375
+          }
+        },
+        "t-nf-lane": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 207,
+            "width": 454,
+            "height": 318.65625
+          }
+        },
+        "t-nf-cleared": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 337,
+            "top": 982.78125,
+            "width": 454,
+            "height": 294.65625
+          }
+        },
+        "t-nf-run": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 337,
+            "top": 751.03125,
+            "width": 454,
+            "height": 190.8125
+          }
+        },
+        "t-nf-idle": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 337,
+            "top": 1289.4375,
+            "width": 454,
+            "height": 189.375
+          }
+        },
+        "t-nf-wall": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 889,
+            "top": 207,
+            "width": 254,
+            "height": 138.78125
+          }
+        }
+      },
+      "overflowOff": 0,
+      "overflowOn": 0,
+      "funnel": {
+        "left": 908.09375,
+        "right": 940.09375,
+        "width": 32,
+        "viewport": 1440,
+        "pressed": "true"
+      },
+      "folded": {
+        "elsewhere": 12,
+        "rows": 0
+      },
+      "columnsBefore": {
+        "inbox": {
+          "wide": "0",
+          "width": 48
+        },
+        "assigned": {
+          "wide": "1",
+          "width": 480
+        },
+        "blocked": {
+          "wide": "0",
+          "width": 48
+        },
+        "done": {
+          "wide": "0",
+          "width": 280
+        }
+      },
+      "columnsAfter": {
+        "inbox": {
+          "wide": "0",
+          "width": 48
+        },
+        "assigned": {
+          "wide": "0",
+          "width": 280
+        },
+        "blocked": {
+          "wide": "0",
+          "width": 48
+        },
+        "done": {
+          "wide": "1",
+          "width": 480
+        }
+      },
+      "widened": {
+        "t-nf-ask": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 661.59375,
+            "width": 254,
+            "height": 233.375
+          }
+        },
+        "t-nf-lane": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 207,
+            "width": 254,
+            "height": 442.59375
+          }
+        },
+        "t-nf-cleared": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 337,
+            "top": 1170.65625,
+            "width": 254,
+            "height": 418.65625
+          }
+        },
+        "t-nf-run": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 337,
+            "top": 906.96875,
+            "width": 254,
+            "height": 222.75
+          }
+        },
+        "t-nf-idle": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 337,
+            "top": 1601.3125,
+            "width": 254,
+            "height": 221.3125
+          }
+        },
+        "t-nf-wall": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 689,
+            "top": 207,
+            "width": 454,
+            "height": 106.84375
+          }
+        }
+      },
+      "drag": {
+        "source": {
+          "opacity": 0.35,
+          "filter": "none"
+        },
+        "sourceId": "task:t-nf-run",
+        "ghost": {
+          "opacity": 1,
+          "filter": "none"
+        },
+        "filterOn": true,
+        "held": {
+          "focusWithin": true,
+          "opacity": 1
+        },
+        "settled": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 337,
+            "top": 521.03125,
+            "width": 454,
+            "height": 190.8125
+          }
+        },
+        "lit": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 307.65625,
+            "width": 454,
+            "height": 201.375
+          }
+        }
+      },
+      "token": 0.6,
+      "pageErrors": []
+    },
+    {
+      "label": "widths-1000-en",
+      "width": 1000,
+      "before": {
+        "t-nf-ask": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 521.65625,
+            "width": 702,
+            "height": 201.375
+          }
+        },
+        "t-nf-lane": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 215,
+            "width": 702,
+            "height": 294.65625
+          }
+        },
+        "t-nf-cleared": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 966.78125,
+            "width": 702,
+            "height": 294.65625
+          }
+        },
+        "t-nf-run": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 735.03125,
+            "width": 702,
+            "height": 190.8125
+          }
+        },
+        "t-nf-idle": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 1273.4375,
+            "width": 702,
+            "height": 189.375
+          }
+        },
+        "t-nf-wall": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 0,
+            "top": 0,
+            "width": 0,
+            "height": 0
+          }
+        }
+      },
+      "after": {
+        "t-nf-ask": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 521.65625,
+            "width": 702,
+            "height": 201.375
+          }
+        },
+        "t-nf-lane": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 215,
+            "width": 702,
+            "height": 294.65625
+          }
+        },
+        "t-nf-cleared": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 273,
+            "top": 966.78125,
+            "width": 702,
+            "height": 294.65625
+          }
+        },
+        "t-nf-run": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 273,
+            "top": 735.03125,
+            "width": 702,
+            "height": 190.8125
+          }
+        },
+        "t-nf-idle": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 273,
+            "top": 1273.4375,
+            "width": 702,
+            "height": 189.375
+          }
+        },
+        "t-nf-wall": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 0,
+            "top": 0,
+            "width": 0,
+            "height": 0
+          }
+        }
+      },
+      "overflowOff": 0,
+      "overflowOn": 0,
+      "funnel": {
+        "left": 605.9375,
+        "right": 637.9375,
+        "width": 32,
+        "viewport": 1000,
+        "pressed": "true"
+      },
+      "folded": {
+        "elsewhere": 12,
+        "rows": 0
+      },
+      "columnsBefore": {
+        "inbox": {
+          "wide": null,
+          "width": 0
+        },
+        "assigned": {
+          "wide": null,
+          "width": 728
+        },
+        "blocked": {
+          "wide": null,
+          "width": 0
+        },
+        "done": {
+          "wide": null,
+          "width": 0
+        }
+      },
+      "columnsAfter": {
+        "inbox": {
+          "wide": null,
+          "width": 0
+        },
+        "assigned": {
+          "wide": null,
+          "width": 728
+        },
+        "blocked": {
+          "wide": null,
+          "width": 0
+        },
+        "done": {
+          "wide": null,
+          "width": 0
+        }
+      },
+      "widened": null,
+      "drag": null,
+      "token": 0.6,
+      "pageErrors": []
+    },
+    {
+      "label": "widths-700-en",
+      "width": 700,
+      "before": {
+        "t-nf-ask": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 571.65625,
+            "width": 402,
+            "height": 201.375
+          }
+        },
+        "t-nf-lane": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 215,
+            "width": 402,
+            "height": 344.65625
+          }
+        },
+        "t-nf-cleared": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 1016.78125,
+            "width": 402,
+            "height": 344.65625
+          }
+        },
+        "t-nf-run": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 785.03125,
+            "width": 402,
+            "height": 190.8125
+          }
+        },
+        "t-nf-idle": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 1373.4375,
+            "width": 402,
+            "height": 189.375
+          }
+        },
+        "t-nf-wall": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 0,
+            "top": 0,
+            "width": 0,
+            "height": 0
+          }
+        }
+      },
+      "after": {
+        "t-nf-ask": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 571.65625,
+            "width": 402,
+            "height": 201.375
+          }
+        },
+        "t-nf-lane": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 215,
+            "width": 402,
+            "height": 344.65625
+          }
+        },
+        "t-nf-cleared": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 273,
+            "top": 1016.78125,
+            "width": 402,
+            "height": 344.65625
+          }
+        },
+        "t-nf-run": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 273,
+            "top": 785.03125,
+            "width": 402,
+            "height": 190.8125
+          }
+        },
+        "t-nf-idle": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 273,
+            "top": 1373.4375,
+            "width": 402,
+            "height": 189.375
+          }
+        },
+        "t-nf-wall": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 0,
+            "top": 0,
+            "width": 0,
+            "height": 0
+          }
+        }
+      },
+      "overflowOff": 0,
+      "overflowOn": 0,
+      "funnel": {
+        "left": 415.6875,
+        "right": 447.6875,
+        "width": 32,
+        "viewport": 700,
+        "pressed": "true"
+      },
+      "folded": {
+        "elsewhere": 12,
+        "rows": 0
+      },
+      "columnsBefore": {
+        "inbox": {
+          "wide": null,
+          "width": 0
+        },
+        "assigned": {
+          "wide": null,
+          "width": 428
+        },
+        "blocked": {
+          "wide": null,
+          "width": 0
+        },
+        "done": {
+          "wide": null,
+          "width": 0
+        }
+      },
+      "columnsAfter": {
+        "inbox": {
+          "wide": null,
+          "width": 0
+        },
+        "assigned": {
+          "wide": null,
+          "width": 428
+        },
+        "blocked": {
+          "wide": null,
+          "width": 0
+        },
+        "done": {
+          "wide": null,
+          "width": 0
+        }
+      },
+      "widened": null,
+      "drag": null,
+      "token": 0.6,
+      "pageErrors": []
+    },
+    {
+      "label": "widths-1440-uk",
+      "width": 1440,
+      "before": {
+        "t-nf-ask": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 565.65625,
+            "width": 454,
+            "height": 201.375
+          }
+        },
+        "t-nf-lane": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 207,
+            "width": 454,
+            "height": 346.65625
+          }
+        },
+        "t-nf-cleared": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 1010.78125,
+            "width": 454,
+            "height": 346.65625
+          }
+        },
+        "t-nf-run": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 779.03125,
+            "width": 454,
+            "height": 190.8125
+          }
+        },
+        "t-nf-idle": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 1369.4375,
+            "width": 454,
+            "height": 189.375
+          }
+        },
+        "t-nf-wall": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 889,
+            "top": 207,
+            "width": 254,
+            "height": 138.78125
+          }
+        }
+      },
+      "after": {
+        "t-nf-ask": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 565.65625,
+            "width": 454,
+            "height": 201.375
+          }
+        },
+        "t-nf-lane": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 207,
+            "width": 454,
+            "height": 346.65625
+          }
+        },
+        "t-nf-cleared": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 337,
+            "top": 1010.78125,
+            "width": 454,
+            "height": 346.65625
+          }
+        },
+        "t-nf-run": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 337,
+            "top": 779.03125,
+            "width": 454,
+            "height": 190.8125
+          }
+        },
+        "t-nf-idle": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 337,
+            "top": 1369.4375,
+            "width": 454,
+            "height": 189.375
+          }
+        },
+        "t-nf-wall": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 889,
+            "top": 207,
+            "width": 254,
+            "height": 138.78125
+          }
+        }
+      },
+      "overflowOff": 0,
+      "overflowOn": 0,
+      "funnel": {
+        "left": 891.734375,
+        "right": 923.734375,
+        "width": 32,
+        "viewport": 1440,
+        "pressed": "true"
+      },
+      "folded": {
+        "elsewhere": 12,
+        "rows": 0
+      },
+      "columnsBefore": {
+        "inbox": {
+          "wide": "0",
+          "width": 48
+        },
+        "assigned": {
+          "wide": "1",
+          "width": 480
+        },
+        "blocked": {
+          "wide": "0",
+          "width": 48
+        },
+        "done": {
+          "wide": "0",
+          "width": 280
+        }
+      },
+      "columnsAfter": {
+        "inbox": {
+          "wide": "0",
+          "width": 48
+        },
+        "assigned": {
+          "wide": "0",
+          "width": 280
+        },
+        "blocked": {
+          "wide": "0",
+          "width": 48
+        },
+        "done": {
+          "wide": "1",
+          "width": 480
+        }
+      },
+      "widened": {
+        "t-nf-ask": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 687.53125,
+            "width": 254,
+            "height": 245.375
+          }
+        },
+        "t-nf-lane": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 207,
+            "width": 254,
+            "height": 468.53125
+          }
+        },
+        "t-nf-cleared": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 337,
+            "top": 1208.59375,
+            "width": 254,
+            "height": 432.65625
+          }
+        },
+        "t-nf-run": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 337,
+            "top": 944.90625,
+            "width": 254,
+            "height": 222.75
+          }
+        },
+        "t-nf-idle": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 337,
+            "top": 1653.25,
+            "width": 254,
+            "height": 233.3125
+          }
+        },
+        "t-nf-wall": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 689,
+            "top": 207,
+            "width": 454,
+            "height": 106.84375
+          }
+        }
+      },
+      "drag": {
+        "source": {
+          "opacity": 0.35,
+          "filter": "none"
+        },
+        "sourceId": "task:t-nf-run",
+        "ghost": {
+          "opacity": 1,
+          "filter": "none"
+        },
+        "filterOn": true,
+        "held": {
+          "focusWithin": true,
+          "opacity": 1
+        },
+        "settled": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 337,
+            "top": 415.03125,
+            "width": 454,
+            "height": 190.8125
+          }
+        },
+        "lit": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 337,
+            "top": 201.65625,
+            "width": 454,
+            "height": 201.375
+          }
+        }
+      },
+      "token": 0.6,
+      "pageErrors": []
+    },
+    {
+      "label": "widths-1000-uk",
+      "width": 1000,
+      "before": {
+        "t-nf-ask": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 549.65625,
+            "width": 702,
+            "height": 201.375
+          }
+        },
+        "t-nf-lane": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 215,
+            "width": 702,
+            "height": 322.65625
+          }
+        },
+        "t-nf-cleared": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 994.78125,
+            "width": 702,
+            "height": 322.65625
+          }
+        },
+        "t-nf-run": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 763.03125,
+            "width": 702,
+            "height": 190.8125
+          }
+        },
+        "t-nf-idle": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 1329.4375,
+            "width": 702,
+            "height": 189.375
+          }
+        },
+        "t-nf-wall": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 0,
+            "top": 0,
+            "width": 0,
+            "height": 0
+          }
+        }
+      },
+      "after": {
+        "t-nf-ask": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 549.65625,
+            "width": 702,
+            "height": 201.375
+          }
+        },
+        "t-nf-lane": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 215,
+            "width": 702,
+            "height": 322.65625
+          }
+        },
+        "t-nf-cleared": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 273,
+            "top": 994.78125,
+            "width": 702,
+            "height": 322.65625
+          }
+        },
+        "t-nf-run": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 273,
+            "top": 763.03125,
+            "width": 702,
+            "height": 190.8125
+          }
+        },
+        "t-nf-idle": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 273,
+            "top": 1329.4375,
+            "width": 702,
+            "height": 189.375
+          }
+        },
+        "t-nf-wall": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 0,
+            "top": 0,
+            "width": 0,
+            "height": 0
+          }
+        }
+      },
+      "overflowOff": 0,
+      "overflowOn": 0,
+      "funnel": {
+        "left": 598.34375,
+        "right": 630.34375,
+        "width": 32,
+        "viewport": 1000,
+        "pressed": "true"
+      },
+      "folded": {
+        "elsewhere": 12,
+        "rows": 0
+      },
+      "columnsBefore": {
+        "inbox": {
+          "wide": null,
+          "width": 0
+        },
+        "assigned": {
+          "wide": null,
+          "width": 728
+        },
+        "blocked": {
+          "wide": null,
+          "width": 0
+        },
+        "done": {
+          "wide": null,
+          "width": 0
+        }
+      },
+      "columnsAfter": {
+        "inbox": {
+          "wide": null,
+          "width": 0
+        },
+        "assigned": {
+          "wide": null,
+          "width": 728
+        },
+        "blocked": {
+          "wide": null,
+          "width": 0
+        },
+        "done": {
+          "wide": null,
+          "width": 0
+        }
+      },
+      "widened": null,
+      "drag": null,
+      "token": 0.6,
+      "pageErrors": []
+    },
+    {
+      "label": "widths-700-uk",
+      "width": 700,
+      "before": {
+        "t-nf-ask": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 603.65625,
+            "width": 402,
+            "height": 201.375
+          }
+        },
+        "t-nf-lane": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 215,
+            "width": 402,
+            "height": 376.65625
+          }
+        },
+        "t-nf-cleared": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 1048.78125,
+            "width": 402,
+            "height": 376.65625
+          }
+        },
+        "t-nf-run": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 817.03125,
+            "width": 402,
+            "height": 190.8125
+          }
+        },
+        "t-nf-idle": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 1437.4375,
+            "width": 402,
+            "height": 189.375
+          }
+        },
+        "t-nf-wall": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 0,
+            "top": 0,
+            "width": 0,
+            "height": 0
+          }
+        }
+      },
+      "after": {
+        "t-nf-ask": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 603.65625,
+            "width": 402,
+            "height": 201.375
+          }
+        },
+        "t-nf-lane": {
+          "opacity": 1,
+          "filter": "none",
+          "box": {
+            "left": 273,
+            "top": 215,
+            "width": 402,
+            "height": 376.65625
+          }
+        },
+        "t-nf-cleared": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 273,
+            "top": 1048.78125,
+            "width": 402,
+            "height": 376.65625
+          }
+        },
+        "t-nf-run": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 273,
+            "top": 817.03125,
+            "width": 402,
+            "height": 190.8125
+          }
+        },
+        "t-nf-idle": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 273,
+            "top": 1437.4375,
+            "width": 402,
+            "height": 189.375
+          }
+        },
+        "t-nf-wall": {
+          "opacity": 0.6,
+          "filter": "saturate(0.35)",
+          "box": {
+            "left": 0,
+            "top": 0,
+            "width": 0,
+            "height": 0
+          }
+        }
+      },
+      "overflowOff": 0,
+      "overflowOn": 0,
+      "funnel": {
+        "left": 415.6875,
+        "right": 447.6875,
+        "width": 32,
+        "viewport": 700,
+        "pressed": "true"
+      },
+      "folded": {
+        "elsewhere": 12,
+        "rows": 0
+      },
+      "columnsBefore": {
+        "inbox": {
+          "wide": null,
+          "width": 0
+        },
+        "assigned": {
+          "wide": null,
+          "width": 428
+        },
+        "blocked": {
+          "wide": null,
+          "width": 0
+        },
+        "done": {
+          "wide": null,
+          "width": 0
+        }
+      },
+      "columnsAfter": {
+        "inbox": {
+          "wide": null,
+          "width": 0
+        },
+        "assigned": {
+          "wide": null,
+          "width": 428
+        },
+        "blocked": {
+          "wide": null,
+          "width": 0
+        },
+        "done": {
+          "wide": null,
+          "width": 0
+        }
+      },
+      "widened": null,
+      "drag": null,
+      "token": 0.6,
+      "pageErrors": []
+    }
+  ],
+  "phone": [
+    {
+      "label": "widths-390-en",
+      "before": [
+        {
+          "waits": true,
+          "opacity": 1,
+          "left": 12,
+          "top": 175,
+          "width": 366,
+          "height": 84.625
+        },
+        {
+          "waits": true,
+          "opacity": 1,
+          "left": 12,
+          "top": 267.625,
+          "width": 366,
+          "height": 120.125
+        },
+        {
+          "waits": false,
+          "opacity": 1,
+          "left": 12,
+          "top": 395.75,
+          "width": 366,
+          "height": 79.875
+        },
+        {
+          "waits": false,
+          "opacity": 1,
+          "left": 12,
+          "top": 483.625,
+          "width": 366,
+          "height": 126.375
+        },
+        {
+          "waits": false,
+          "opacity": 1,
+          "left": 12,
+          "top": 618,
+          "width": 366,
+          "height": 79.875
+        },
+        {
+          "waits": false,
+          "opacity": 1,
+          "left": 792,
+          "top": 175,
+          "width": 366,
+          "height": 58.75
+        }
+      ],
+      "after": [
+        {
+          "waits": true,
+          "opacity": 1,
+          "left": 12,
+          "top": 175,
+          "width": 366,
+          "height": 84.625
+        },
+        {
+          "waits": true,
+          "opacity": 1,
+          "left": 12,
+          "top": 267.625,
+          "width": 366,
+          "height": 120.125
+        },
+        {
+          "waits": false,
+          "opacity": 0.6,
+          "left": 12,
+          "top": 395.75,
+          "width": 366,
+          "height": 79.875
+        },
+        {
+          "waits": false,
+          "opacity": 0.6,
+          "left": 12,
+          "top": 483.625,
+          "width": 366,
+          "height": 126.375
+        },
+        {
+          "waits": false,
+          "opacity": 0.6,
+          "left": 12,
+          "top": 618,
+          "width": 366,
+          "height": 79.875
+        },
+        {
+          "waits": false,
+          "opacity": 0.6,
+          "left": 792,
+          "top": 175,
+          "width": 366,
+          "height": 58.75
+        }
+      ],
+      "overflowOff": 0,
+      "overflowOn": 0,
+      "token": 0.6,
+      "pageErrors": []
+    },
+    {
+      "label": "widths-390-uk",
+      "before": [
+        {
+          "waits": true,
+          "opacity": 1,
+          "left": 12,
+          "top": 175,
+          "width": 366,
+          "height": 84.625
+        },
+        {
+          "waits": true,
+          "opacity": 1,
+          "left": 12,
+          "top": 267.625,
+          "width": 366,
+          "height": 120.125
+        },
+        {
+          "waits": false,
+          "opacity": 1,
+          "left": 12,
+          "top": 395.75,
+          "width": 366,
+          "height": 79.875
+        },
+        {
+          "waits": false,
+          "opacity": 1,
+          "left": 12,
+          "top": 483.625,
+          "width": 366,
+          "height": 126.375
+        },
+        {
+          "waits": false,
+          "opacity": 1,
+          "left": 12,
+          "top": 618,
+          "width": 366,
+          "height": 79.875
+        },
+        {
+          "waits": false,
+          "opacity": 1,
+          "left": 792,
+          "top": 175,
+          "width": 366,
+          "height": 58.75
+        }
+      ],
+      "after": [
+        {
+          "waits": true,
+          "opacity": 1,
+          "left": 12,
+          "top": 175,
+          "width": 366,
+          "height": 84.625
+        },
+        {
+          "waits": true,
+          "opacity": 1,
+          "left": 12,
+          "top": 267.625,
+          "width": 366,
+          "height": 120.125
+        },
+        {
+          "waits": false,
+          "opacity": 0.6,
+          "left": 12,
+          "top": 395.75,
+          "width": 366,
+          "height": 79.875
+        },
+        {
+          "waits": false,
+          "opacity": 0.6,
+          "left": 12,
+          "top": 483.625,
+          "width": 366,
+          "height": 126.375
+        },
+        {
+          "waits": false,
+          "opacity": 0.6,
+          "left": 12,
+          "top": 618,
+          "width": 366,
+          "height": 79.875
+        },
+        {
+          "waits": false,
+          "opacity": 0.6,
+          "left": 792,
+          "top": 175,
+          "width": 366,
+          "height": 58.75
+        }
+      ],
+      "overflowOff": 0,
+      "overflowOn": 0,
+      "token": 0.6,
+      "pageErrors": []
+    }
+  ]
+}

@@ -1,0 +1,393 @@
+{
+  "driver": "src/components/kanban/kanbanBoard.browser.test.tsx",
+  "holdMs": 60000,
+  "fadeMs": 1600,
+  "burstLimit": 6,
+  "frames": [
+    {
+      "form": "desktop",
+      "frame": "rest",
+      "layer": false,
+      "paused": false,
+      "wires": [],
+      "stubs": [],
+      "seatPort": 0,
+      "dots": 0,
+      "overflow": false,
+      "stats": null
+    },
+    {
+      "form": "desktop",
+      "frame": "action",
+      "layer": true,
+      "paused": true,
+      "wires": [
+        {
+          "taskId": "t-upload",
+          "tone": "live",
+          "flows": true,
+          "opacity": 1,
+          "crossed": 0,
+          "corners": 2
+        },
+        {
+          "taskId": "t-onboarding",
+          "tone": "live",
+          "flows": true,
+          "opacity": 1,
+          "crossed": 0,
+          "corners": 0
+        },
+        {
+          "taskId": "t-rounds",
+          "tone": "live",
+          "flows": true,
+          "opacity": 1,
+          "crossed": 0,
+          "corners": 2
+        }
+      ],
+      "stubs": [],
+      "seatPort": 2,
+      "dots": 3,
+      "overflow": false,
+      "stats": {
+        "updates": 8,
+        "totalMs": 86.10000014305115,
+        "maxMs": 34.60000002384186,
+        "rectReads": 111,
+        "wires": 3,
+        "stubs": 0,
+        "elements": 71
+      }
+    },
+    {
+      "form": "desktop",
+      "frame": "mid-fade",
+      "layer": true,
+      "paused": true,
+      "wires": [
+        {
+          "taskId": "t-upload",
+          "tone": "live",
+          "flows": true,
+          "opacity": 1,
+          "crossed": 0,
+          "corners": 2
+        },
+        {
+          "taskId": "t-onboarding",
+          "tone": "live",
+          "flows": true,
+          "opacity": 0.676551,
+          "crossed": 0,
+          "corners": 0
+        },
+        {
+          "taskId": "t-rounds",
+          "tone": "live",
+          "flows": true,
+          "opacity": 0.668386,
+          "crossed": 0,
+          "corners": 2
+        }
+      ],
+      "stubs": [],
+      "seatPort": 2,
+      "dots": 1,
+      "overflow": false,
+      "stats": {
+        "updates": 13,
+        "totalMs": 116.80000007152557,
+        "maxMs": 34.60000002384186,
+        "rectReads": 201,
+        "wires": 3,
+        "stubs": 0,
+        "elements": 68
+      }
+    },
+    {
+      "form": "desktop",
+      "frame": "restarted-only",
+      "layer": true,
+      "paused": false,
+      "wires": [
+        {
+          "taskId": "t-upload",
+          "tone": "live",
+          "flows": true,
+          "opacity": 1,
+          "crossed": 0,
+          "corners": 2
+        }
+      ],
+      "stubs": [],
+      "seatPort": 1,
+      "dots": 0,
+      "overflow": false,
+      "stats": {
+        "updates": 15,
+        "totalMs": 128.90000009536743,
+        "maxMs": 34.60000002384186,
+        "rectReads": 230,
+        "wires": 1,
+        "stubs": 0,
+        "elements": 30
+      }
+    },
+    {
+      "form": "desktop",
+      "frame": "after",
+      "layer": false,
+      "paused": false,
+      "wires": [],
+      "stubs": [],
+      "seatPort": 0,
+      "dots": 0,
+      "overflow": false,
+      "stats": {
+        "updates": 16,
+        "totalMs": 129.200000166893,
+        "maxMs": 34.60000002384186,
+        "rectReads": 241,
+        "wires": 0,
+        "stubs": 0,
+        "elements": 0
+      }
+    },
+    {
+      "form": "phone",
+      "frame": "rest",
+      "layer": false,
+      "paused": false,
+      "wires": [],
+      "stubs": [],
+      "seatPort": 0,
+      "dots": 0,
+      "overflow": false,
+      "stats": null
+    },
+    {
+      "form": "phone",
+      "frame": "action",
+      "layer": true,
+      "paused": true,
+      "wires": [
+        {
+          "taskId": "t-upload",
+          "tone": "live",
+          "flows": true,
+          "opacity": 1,
+          "crossed": 0,
+          "corners": 2
+        }
+      ],
+      "stubs": [],
+      "seatPort": 0,
+      "dots": 1,
+      "overflow": false,
+      "stats": {
+        "updates": 8,
+        "totalMs": 11.99999988079071,
+        "maxMs": 5.200000047683716,
+        "rectReads": 104,
+        "wires": 1,
+        "stubs": 0,
+        "elements": 31
+      }
+    },
+    {
+      "form": "phone",
+      "frame": "action-other-tab",
+      "layer": true,
+      "paused": true,
+      "wires": [
+        {
+          "taskId": "t-rounds",
+          "tone": "live",
+          "flows": true,
+          "opacity": 1,
+          "crossed": 0,
+          "corners": 2
+        }
+      ],
+      "stubs": [],
+      "seatPort": 0,
+      "dots": 0,
+      "overflow": false,
+      "stats": {
+        "updates": 29,
+        "totalMs": 25.299999594688416,
+        "maxMs": 5.200000047683716,
+        "rectReads": 420,
+        "wires": 1,
+        "stubs": 0,
+        "elements": 28
+      }
+    },
+    {
+      "form": "phone",
+      "frame": "mid-fade",
+      "layer": true,
+      "paused": true,
+      "wires": [
+        {
+          "taskId": "t-rounds",
+          "tone": "live",
+          "flows": true,
+          "opacity": 0.679257,
+          "crossed": 0,
+          "corners": 2
+        }
+      ],
+      "stubs": [],
+      "seatPort": 0,
+      "dots": 0,
+      "overflow": false,
+      "stats": {
+        "updates": 73,
+        "totalMs": 45.89999961853027,
+        "maxMs": 5.200000047683716,
+        "rectReads": 1085,
+        "wires": 1,
+        "stubs": 0,
+        "elements": 28
+      }
+    },
+    {
+      "form": "phone",
+      "frame": "restarted-only",
+      "layer": true,
+      "paused": false,
+      "wires": [
+        {
+          "taskId": "t-upload",
+          "tone": "live",
+          "flows": true,
+          "opacity": 1,
+          "crossed": 0,
+          "corners": 2
+        }
+      ],
+      "stubs": [],
+      "seatPort": 0,
+      "dots": 0,
+      "overflow": false,
+      "stats": {
+        "updates": 95,
+        "totalMs": 56.99999964237213,
+        "maxMs": 5.200000047683716,
+        "rectReads": 1411,
+        "wires": 1,
+        "stubs": 0,
+        "elements": 29
+      }
+    },
+    {
+      "form": "phone",
+      "frame": "after",
+      "layer": false,
+      "paused": false,
+      "wires": [],
+      "stubs": [],
+      "seatPort": 0,
+      "dots": 0,
+      "overflow": false,
+      "stats": {
+        "updates": 96,
+        "totalMs": 57.299999594688416,
+        "maxMs": 5.200000047683716,
+        "rectReads": 1422,
+        "wires": 0,
+        "stubs": 0,
+        "elements": 0
+      }
+    },
+    {
+      "form": "desktop-seat-top",
+      "frame": "action",
+      "layer": true,
+      "paused": true,
+      "wires": [
+        {
+          "taskId": "t-onboarding",
+          "tone": "live",
+          "flows": true,
+          "opacity": 1,
+          "crossed": 0,
+          "corners": 2
+        },
+        {
+          "taskId": "t-upload",
+          "tone": "live",
+          "flows": true,
+          "opacity": 1,
+          "crossed": 0,
+          "corners": 4
+        }
+      ],
+      "stubs": [],
+      "seatPort": 2,
+      "dots": 2,
+      "overflow": false,
+      "stats": {
+        "updates": 5,
+        "totalMs": 60.700000166893005,
+        "maxMs": 30.90000009536743,
+        "rectReads": 98,
+        "wires": 2,
+        "stubs": 0,
+        "elements": 53
+      }
+    },
+    {
+      "form": "desktop-reduced",
+      "frame": "action",
+      "layer": true,
+      "paused": false,
+      "wires": [
+        {
+          "taskId": "t-onboarding",
+          "tone": "live",
+          "flows": true,
+          "opacity": 1,
+          "crossed": 0,
+          "corners": 0
+        }
+      ],
+      "stubs": [],
+      "seatPort": 1,
+      "dots": 0,
+      "overflow": false,
+      "stats": {
+        "updates": 3,
+        "totalMs": 14.699999928474426,
+        "maxMs": 14,
+        "rectReads": 33,
+        "wires": 1,
+        "stubs": 0,
+        "elements": 29
+      }
+    },
+    {
+      "form": "desktop-reduced",
+      "frame": "after",
+      "layer": false,
+      "paused": false,
+      "wires": [],
+      "stubs": [],
+      "seatPort": 0,
+      "dots": 0,
+      "overflow": false,
+      "stats": {
+        "updates": 3,
+        "totalMs": 14.699999928474426,
+        "maxMs": 14,
+        "rectReads": 33,
+        "wires": 0,
+        "stubs": 0,
+        "elements": 0
+      }
+    }
+  ]
+}

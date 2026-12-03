@@ -1,0 +1,20 @@
+/* A mouse or trackpad window keeps the desktop shell down to 560 px, so the board's tabs mode gets 340 px on a laptop-sized split.
+   Tab labels stay on one line and the column head's counters shorten to a sign and a number (their full text is the title) before they are cut. */
+@media (pointer: fine) {
+  .kb[data-mode="tabs"] .tabs-nav:not(.jump) { gap: 3px; }
+  .kb[data-mode="tabs"] .tabs-nav:not(.jump) button { flex: 1 1 auto; min-width: 0; padding: 0 6px; white-space: nowrap; }
+  .kb[data-mode="tabs"] .tabs-nav:not(.jump) .n { margin-left: 3px; }
+  @container col-head (max-width: 379.98px) {
+    .kb[data-mode="tabs"] .col-head > .spacer { margin-left: -8px; }
+    .kb[data-mode="tabs"] .col-head > :is(.live, .needs, [data-column-stopped], [data-column-no-reason]) { flex-shrink: 0; }
+    .kb[data-mode="tabs"] .col-head > h2 { flex-shrink: 1; }
+    .kb[data-mode="tabs"] .col-head :is(.live, .needs) > .ct { display: none; }
+    .kb[data-mode="tabs"] .col-head :is(.live, .needs)::after { content: attr(data-count); }
+    .kb[data-mode="tabs"] .col-head .needs::before { content: "⚠"; }
+    .kb[data-mode="tabs"] .col-head :is([data-column-stopped], [data-column-no-reason]) { font-size: 0; }
+    .kb[data-mode="tabs"] .col-head [data-column-stopped]::before { content: "■"; }
+    .kb[data-mode="tabs"] .col-head [data-column-no-reason]::before { content: "⏸"; }
+    .kb[data-mode="tabs"] .col-head :is([data-column-stopped], [data-column-no-reason])::before { font-size: var(--text-label); }
+    .kb[data-mode="tabs"] .col-head :is([data-column-stopped], [data-column-no-reason])::after { content: attr(data-count); font-size: var(--text-label); margin-left: 2px; }
+  }
+}
