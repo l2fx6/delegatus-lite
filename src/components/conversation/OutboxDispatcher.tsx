@@ -21,7 +21,7 @@ export function OutboxDispatcher({
   onDispatch,
 }: {
   entries: readonly OutboxEntry[];
-  /** False while the composer cannot start a delivery (busy, dictating, or
+  /** False while the composer cannot start a delivery (busy, or
       reconciling an uncertain admission). The queue simply waits. */
   ready: boolean;
   onDispatch: (entry: OutboxEntry) => void;

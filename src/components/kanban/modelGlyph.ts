@@ -1,5 +1,5 @@
 import { ENGINE_MODELS, modelDisplayName, normalizeClaudeLaunchModel } from "@/lib/agent/models";
-import type { StageChipState } from "@/components/pipelines/pipelineModel";
+import type { StageChipState } from "@/lib/pipelines/stageChip";
 
 /*
  * Which drawn glyph stands for the model a stage runs on

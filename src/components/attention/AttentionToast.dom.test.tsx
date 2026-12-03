@@ -108,7 +108,7 @@ test("the title is the decision plus the role, and the body stays the conversati
         pendingQuestion: question,
         durableLineage: { kind: "spawn", role: "builder", parentConversationId: null, reviewsConversationId: null, memberships: [] },
       } as Partial<FileEntry>)}
-      mobile={false}
+     
       onOpen={() => {}}
       onDismiss={() => {}}
     />,
@@ -145,7 +145,7 @@ const WAITS: Array<[string, Partial<FileEntry>, string]> = [
 test("a plan, a terminal prompt and an owed message each name themselves", async () => {
   for (const [, overrides, expected] of WAITS) {
     const host = await render(
-      <AttentionToast file={file(overrides as Partial<FileEntry>)} mobile={false} onOpen={() => {}} onDismiss={() => {}} />,
+      <AttentionToast file={file(overrides as Partial<FileEntry>)} onOpen={() => {}} onDismiss={() => {}} />,
     );
     expect(title(host)).toBe(expected);
     await unmount();
@@ -157,7 +157,7 @@ test("the toast title and the needs-you panel's row are the SAME line, for every
     const entry = file(overrides as Partial<FileEntry>);
     const item = buildAttentionQueue([entry], NOW)[0]!;
 
-    let host = await render(<AttentionToast file={entry} mobile={false} onOpen={() => {}} onDismiss={() => {}} />);
+    let host = await render(<AttentionToast file={entry} onOpen={() => {}} onDismiss={() => {}} />);
     const toastLine = title(host);
     await unmount();
 
@@ -184,7 +184,7 @@ test("the toast title and the needs-you panel's row are the SAME line, for every
 });
 
 test("a toast still up after its question was answered elsewhere falls back rather than inventing a decision", async () => {
-  const host = await render(<AttentionToast file={file()} mobile={false} onOpen={() => {}} onDismiss={() => {}} />);
+  const host = await render(<AttentionToast file={file()} onOpen={() => {}} onDismiss={() => {}} />);
   expect(title(host)).toBe("Agent is waiting for a reply");
 });
 
@@ -205,44 +205,10 @@ test("an interrupted turn nobody is behind names no decision, on the toast or in
     const entry = file(overrides as Partial<FileEntry>);
     expect(buildAttentionQueue([entry], NOW)).toHaveLength(0);
 
-    const host = await render(<AttentionToast file={entry} mobile={false} onOpen={() => {}} onDismiss={() => {}} />);
+    const host = await render(<AttentionToast file={entry} onOpen={() => {}} onDismiss={() => {}} />);
     expect(title(host)).toBe("Agent is waiting for a reply");
     await unmount();
   }
-});
-
-/* On the phone the toast is the ARRIVAL BANNER (mobile v2 lane 8, #1439): the
-   shell's one banner slot reads «Needs you · <decision>» over the title, the
-   body opens, × dismisses, both at 44 px. The collapse timer and the
-   own-conversation rule are in AttentionToast.arrival.dom.test.tsx, under fake
-   timers. */
-test("the phone banner names the decision under «Needs you», and open and dismiss stay separate 44 px targets", async () => {
-  const events: string[] = [];
-  const host = await render(
-    <AttentionToast
-      file={file({ pendingQuestion: question } as Partial<FileEntry>)}
-      mobile
-      onOpen={() => events.push("open")}
-      onDismiss={() => events.push("dismiss")}
-    />,
-  );
-
-  expect(title(host)).toBe("Needs you · Rollout window");
-  expect(host.textContent).toContain("Ship the rollout");
-  /* The phone root is the arrival hook, never `data-attention-toast`: the
-     shell's banner slot is the one receipt the capture gate measures. */
-  expect(host.querySelector("[data-attention-toast]")).toBeNull();
-  const banner = host.querySelector("[data-mobile2-arrival]")!;
-  expect(banner.getAttribute("data-mobile2-arrival")).toBe("/transcripts/worker.jsonl");
-  expect(banner.className).toContain("min-h-11");
-  const open = host.querySelector("[data-attention-toast-open]")!;
-  const dismiss = host.querySelector("[data-attention-toast-dismiss]")!;
-  expect(open.className).toContain("min-h-11");
-  expect(dismiss.className).toContain("h-11");
-  expect(dismiss.className).toContain("w-11");
-  await click(open);
-  await click(dismiss);
-  expect(events).toEqual(["open", "dismiss"]);
 });
 
 /* docs/design/needs-attention.md §3, reasons 4 and 7: a wall and a quiet turn
@@ -252,7 +218,7 @@ test("a wall and an interrupted turn are not decisions: the toast keeps its gene
     { rateLimit: { source: "account", accountId: "primary", window: "session", resetAt: null } },
     { activity: "stalled", mtime: NOW - 60 },
   ] as Array<Partial<FileEntry>>) {
-    const host = await render(<AttentionToast file={file(overrides)} mobile={false} onOpen={() => {}} onDismiss={() => {}} />);
+    const host = await render(<AttentionToast file={file(overrides)} onOpen={() => {}} onDismiss={() => {}} />);
     expect(title(host)).toBe("Agent is waiting for a reply");
     await unmount();
   }

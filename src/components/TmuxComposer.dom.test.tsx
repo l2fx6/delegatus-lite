@@ -970,7 +970,7 @@ test("interrupt automatic retry shows visible busy feedback in Ukrainian", async
   await act(async () => root.unmount());
 });
 
-test("a dead host leaves the mic and send inert and never POSTs (§5, finding 5)", async () => {
+test("a dead host leaves send inert and never POSTs (§5, finding 5)", async () => {
   const posts: string[] = [];
   globalThis.fetch = (async (input: string) => {
     posts.push(String(input));
@@ -983,11 +983,7 @@ test("a dead host leaves the mic and send inert and never POSTs (§5, finding 5)
   } as FileEntry;
   const { host, root } = await renderInto(<TmuxComposer file={file} deadHost />);
 
-  const buttons = [...host.querySelectorAll("button")];
-  const mic = buttons.find((b) => (b.getAttribute("aria-label") ?? "").includes("Dictate")) as HTMLButtonElement;
   const send = host.querySelector('button[type="submit"]') as HTMLButtonElement | null;
-  // dictation is disabled — a spoken message could never be delivered
-  expect(mic.disabled).toBe(true);
   // send stays present as a draft surface but is inert (aria-disabled), no POST
   expect(send?.getAttribute("aria-disabled")).toBe("true");
   await settle(() => host.querySelector("form")!.dispatchEvent(new dom.Event("submit", { bubbles: true, cancelable: true }) as unknown as Event));

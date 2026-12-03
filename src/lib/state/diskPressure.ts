@@ -287,19 +287,11 @@ export async function readDiskPressureInHelper(ports: {
   }
   if (now() - cached.observedAt < OBSERVATION_TTL_MS) return structuredClone(cached.pressure);
   cached.observedAt = now();
-  /* Loaded here: the pipeline engine imports this module for its admission check. */
-  const [{ loadPipelinesForList }, { allocatedBytes, readWorktreeSweepReport }] = await Promise.all([
-    import("@/lib/pipelines/store"),
-    import("@/lib/pipelines/worktreeSweep"),
-  ]);
-  const pipelines = ports.roots || ports.worktrees ? [] : loadPipelinesForList();
-  const sweep = ports.roots || ports.worktrees ? null : readWorktreeSweepReport();
-  const worktrees = ports.worktrees ?? [...new Set([...pipelines.map(row => row.worktreeDir), ...(sweep?.kept ?? []).map(row => row.path)].filter(Boolean))];
+  const worktrees = ports.worktrees ?? [];
   const tempRoots = includeIdleHostViews(ports.tempRoots ?? (ports.roots ? [] : sweepRoots(scanProcesses(), [...ownTempRoots(), statePath("scratch")])));
   const worktreeView = (directory: string) => tempViewFor(directory, tempRoots);
   const accessible = (directory: string) => (worktreeView(directory)?.via ?? "") + directory;
-  const usesClaude = pipelines.some(pipeline => pipeline.stages.some(stage => stage.effectiveRole.engine === "claude"));
-  const roots: DiskRoot[] = ports.roots ?? [{ role: "state", directory }, ...stageDiskRoots(process.env, tempRoots, usesClaude),
+  const roots: DiskRoot[] = ports.roots ?? [{ role: "state", directory }, ...stageDiskRoots(process.env, tempRoots, false),
     ...worktrees.map(directory => ({ role: "worktrees", directory: accessible(directory), view: worktreeView(directory) })),
     ...tempRoots.map(root => ({ role: "temp", directory: root.via + root.path, view: root }))];
   const previousEpisode = cached.pressure.episode;
@@ -358,9 +350,6 @@ export async function readDiskPressureInHelper(ports: {
           const attempt = JSON.parse(fs.readFileSync(statePath("attempt-temp-report.json"), "utf8"));
           ledgerBytes = attempt.bytes || 0; liveHeldBytes = attempt.liveHeldBytes || 0; overCapBytes = attempt.overCapBytes || 0;
         } catch { /* No measured ledger yet. */ }
-        const kept = readWorktreeSweepReport()?.kept ?? [];
-        const worktreeKinds = new Map<string, number>();
-        for (const row of kept) worktreeKinds.set(row.reason, (worktreeKinds.get(row.reason) ?? 0) + (row.bytes ?? 0));
         let releaseBytes = 0;
         try { releaseBytes = JSON.parse(fs.readFileSync(statePath("self-update/retention.json"), "utf8")).kept.reduce((total: number, row: { bytes?: number }) => total + (row.bytes ?? 0), 0); } catch { /* No release measurement yet. */ }
         const used = target.pressure.volumes.reduce((total, row) => total + (row.totalBytes !== undefined && row.freeBytes !== null ? Math.max(0, row.totalBytes - row.freeBytes) : 0), 0);
@@ -369,7 +358,6 @@ export async function readDiskPressureInHelper(ports: {
           { name: `Тимчасові дані агентів (утримує активність, перевірена частина: ${formatDiskBytes(liveHeldBytes)}; понад ліміт: ${formatDiskBytes(overCapBytes)})`, bytes: ledgerBytes },
           { name: "Scratch поза обліком розміру", bytes: Math.max(0, scratchBytes - ledgerBytes) },
           { name: "Збережені зображення та звіти", bytes: evidenceBytes },
-          ...[...worktreeKinds].map(([reason, bytes]) => ({ name: `Робочі дерева (${reason})`, bytes })),
           { name: "Обліковані тимчасові дані поза scratch", bytes: tempBytes },
           { name: "Необліковані тимчасові дані", bytes: unmanagedTempBytes },
           { name: "Збережені релізи", bytes: releaseBytes },
@@ -389,11 +377,34 @@ export async function readDiskPressureInHelper(ports: {
   return structuredClone(cached.pressure);
 }
 
+/** Allocated bytes under a directory. Excluded subtrees are skipped, and a
+    directory or multiply linked file already counted in `seen` is counted once;
+    unreadable entries count as zero. */
+async function allocatedBytes(directory: string, exclude: readonly string[] = [], seen = new Set<string>()): Promise<number> {
+  let total = 0;
+  const stack = [directory];
+  while (stack.length) {
+    const current = stack.pop()!;
+    if (exclude.some(entry => current === entry || current.startsWith(entry + path.sep))) continue;
+    let stat: fs.Stats;
+    try { stat = await fs.promises.lstat(current); } catch { continue; }
+    if (stat.isDirectory() || stat.nlink > 1) {
+      const key = `${stat.dev}:${stat.ino}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    total += stat.blocks * 512;
+    if (!stat.isDirectory()) continue;
+    try { for (const name of await fs.promises.readdir(current)) stack.push(path.join(current, name)); }
+    catch { /* An unreadable directory contributes only its own allocation. */ }
+  }
+  return total;
+}
+
 /** The helper owns the 30 s observation cache, process inventory, probes and
  * consumer walks. Only the compact pressure report crosses back to readers. */
 export async function readDiskPressure(ports: Parameters<typeof readDiskPressureInHelper>[0] = {}): Promise<DiskPressure> {
   if (Object.keys(ports).length || process.env.LLV_STATE_OWNER === "mcp") return readDiskPressureInHelper(ports);
   if (process.env.LLV_STATE_OWNER === "viewer" && !viewerReleaseOwnsTraffic()) return readDiskPressureInHelper({ readOnly: true });
-  const { readDiskPressureOffThread } = await import("@/lib/pipelines/worktreeSweepWorker");
-  return readDiskPressureOffThread();
+  return readDiskPressureInHelper();
 }

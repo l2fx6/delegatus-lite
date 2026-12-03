@@ -68,7 +68,6 @@ function Harness({ onRecover }: { onRecover?: () => void } = {}) {
     imageAriaLabel="Add images"
     leftSlot={null}
     sendLabelIdle="Send"
-    sendLabelRecording="Stop"
     sendIdleClassName="bg-accent"
     imageDisabled
     imageDisabledReason="Capability unavailable"
@@ -88,23 +87,6 @@ test("the agent composer does not invoke native spelling on pasted transcripts",
     flushSync(() => root.unmount());
   }
 });
-
-function AdditiveVoiceHarness() {
-  const composer = useComposer({ initialText: () => "", persistText: () => {}, submit: () => {} });
-  return (
-    <ComposerBar
-      composer={composer}
-      placeholder="Prompt"
-      textareaAriaLabel="Prompt"
-      imageAriaLabel="Add images"
-      leftSlot={null}
-      sendLabelIdle="Send"
-      sendLabelRecording="Stop"
-      sendIdleClassName="bg-accent"
-      voiceControl={<button type="button" data-testid="voice-call-button">Voice call</button>}
-    />
-  );
-}
 
 function MobileAttachmentHarness() {
   const composer = useComposer({ initialText: () => "", persistText: () => {}, submit: () => {} });
@@ -127,7 +109,6 @@ function MobileAttachmentHarness() {
         imageAriaLabel="Add images"
         leftSlot={null}
         sendLabelIdle="Send"
-        sendLabelRecording="Stop"
         sendIdleClassName="bg-accent"
       />
     </form>
@@ -221,19 +202,6 @@ test("an unavailable image capability leaves paste, drop and the picker agreeing
   flushSync(() => root.unmount());
 });
 
-test("continuous voice is additive and preserves the original dictation input", () => {
-  const host = document.createElement("div");
-  document.body.append(host);
-  const root = createRoot(host);
-  flushSync(() => root.render(<AdditiveVoiceHarness />));
-
-  expect(host.querySelector('[data-testid="voice-call-button"]')).toBeTruthy();
-  const dictation = host.querySelector('button[aria-label="Dictate"]') as HTMLButtonElement | null;
-  expect(dictation).toBeTruthy();
-  expect(dictation?.disabled).toBe(false);
-  flushSync(() => root.unmount());
-});
-
 test("an enabled image dragover is claimed so the drop delivers the files exactly once", () => {
   const host = document.createElement("div");
   document.body.append(host);
@@ -249,7 +217,6 @@ test("an enabled image dragover is claimed so the drop delivers the files exactl
         imageAriaLabel="Add images"
         leftSlot={null}
         sendLabelIdle="Send"
-        sendLabelRecording="Stop"
         sendIdleClassName="bg-accent"
         onAttachFiles={(files) => { delivered.push(files); }}
       />;
@@ -362,7 +329,6 @@ function LimitHarness({
       imageAriaLabel="Add images"
       leftSlot={null}
       sendLabelIdle="Send"
-      sendLabelRecording="Stop"
       sendIdleClassName="bg-accent"
     />
   </form>;
@@ -535,7 +501,7 @@ test("Send options has a visible keyboard and pointer opener without submitting"
   function MenuHarness() {
     const composer = useComposer({ initialText: () => "context", persistText: () => {}, submit: () => { throw new Error("unexpected send"); } });
     return <ComposerBar composer={composer} placeholder="Prompt" textareaAriaLabel="Prompt"
-      imageAriaLabel="Attach" leftSlot={null} sendLabelIdle="Send" sendLabelRecording="Stop"
+      imageAriaLabel="Attach" leftSlot={null} sendLabelIdle="Send"
       sendIdleClassName="bg-accent" sendMenuLabel="Send options"
       sendMenuActions={[{ id: "inject", label: "Add to context", onSelect: () => { selected++; } }]} />;
   }
@@ -563,7 +529,7 @@ test("Send with nothing to send swallows its click, and its hint still closes on
     const composer = useComposer({ initialText: () => "", persistText: () => {}, submit: () => { throw new Error("unexpected send"); } });
     return <div onClick={() => { reachedAbove = true; }}>
       <ComposerBar composer={composer} placeholder="Prompt" textareaAriaLabel="Prompt"
-        imageAriaLabel="Attach" leftSlot={null} sendLabelIdle="Send" sendLabelRecording="Stop"
+        imageAriaLabel="Attach" leftSlot={null} sendLabelIdle="Send"
         sendIdleClassName="bg-accent" sendMenuLabel="Send options"
         sendMenuActions={[{ id: "inject", label: "Add to context", onSelect: () => {} }]} />
     </div>;
@@ -603,7 +569,7 @@ test("a checked send-menu action is a checkbox that leaves the menu open, and a 
   function MenuHarness() {
     const composer = useComposer({ initialText: () => "context", persistText: () => {}, submit: () => {} });
     return <ComposerBar composer={composer} placeholder="Prompt" textareaAriaLabel="Prompt"
-      imageAriaLabel="Attach" leftSlot={null} sendLabelIdle="Send" sendLabelRecording="Stop"
+      imageAriaLabel="Attach" leftSlot={null} sendLabelIdle="Send"
       sendIdleClassName="bg-accent" sendMenuLabel="Send options"
       sendMenuActions={[
         { id: "auto", label: "Switch with the agent's turn", checked: auto, onSelect: () => { auto = !auto; } },
@@ -636,7 +602,7 @@ test("the send control takes its glyph from sendIcon, and the input box carries 
   function ModeHarness({ mode }: { mode?: "context" }) {
     const composer = useComposer({ initialText: () => "", persistText: () => {}, submit: () => {} });
     return <ComposerBar composer={composer} placeholder="Prompt" textareaAriaLabel="Prompt"
-      imageAriaLabel="Attach" leftSlot={null} sendLabelIdle="Send" sendLabelRecording="Stop"
+      imageAriaLabel="Attach" leftSlot={null} sendLabelIdle="Send"
       sendIdleClassName="bg-accent" sendMenuLabel="Send options" mode={mode}
       sendIcon={mode === "context" ? CustomGlyph : undefined} />;
   }

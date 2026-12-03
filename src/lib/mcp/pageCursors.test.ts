@@ -18,7 +18,7 @@ test("search page state round-trips through a short caller-bound handle", async 
       items: [{ text: args.cursor ? "second" : "first" }], nextCursor: args.cursor ? null : upstream };
   } };
   const paged = withMcpPageCursors(service);
-  const call = (args: Record<string, unknown>) => runAsMcpHttpCaller({ capability: "caller-a" }, () => paged.callTool("search_transcripts", args).then(payload));
+  const call = (args: Record<string, unknown>) => runAsMcpHttpCaller({ capability: "caller-a" }, () => paged.callTool("list_conversations", args).then(payload));
   const first = await call({ query: "quartz" });
   expect(first.nextCursor).toBeString();
   expect(String(first.nextCursor).length).toBeLessThanOrEqual(24);
@@ -36,7 +36,7 @@ test("unidentified HTTP adapters can page while handles remain isolated by conne
       items: [args.cursor ?? "first"], nextCursor: args.cursor ? null : "private-adapter-state" };
   } }, new McpPageCursorStore({ token: () => String(++serial).padStart(22, "0") }));
   const call = (caller: Parameters<typeof runAsMcpHttpCaller>[0], cursor?: unknown) =>
-    runAsMcpHttpCaller(caller, () => service.callTool("search_transcripts", { query: "quartz", cursor }).then(payload));
+    runAsMcpHttpCaller(caller, () => service.callTool("list_conversations", { query: "quartz", cursor }).then(payload));
 
   const first = await call({});
   // Missing connection identities receive distinct caller scopes, never one shared compatibility scope.
@@ -62,7 +62,7 @@ test("a real serving-process restart resets handles", async () => {
   const modulePath = fileURLToPath(new URL("./pageCursors.ts", import.meta.url));
   const childCode = `import { withMcpPageCursors } from ${JSON.stringify(modulePath)};
     const service = withMcpPageCursors({ async callTool(toolName, args) { return { ok: true, toolName, clientRequestId: null, replayed: false, nextCursor: "saved-state" }; } });
-    console.log(JSON.stringify(await service.callTool("search_transcripts", { query: "quartz", ...(process.env.CURSOR_TEST_HANDLE ? {cursor: process.env.CURSOR_TEST_HANDLE} : {}) })));`;
+    console.log(JSON.stringify(await service.callTool("list_conversations", { query: "quartz", ...(process.env.CURSOR_TEST_HANDLE ? {cursor: process.env.CURSOR_TEST_HANDLE} : {}) })));`;
   const child = async (handle?: string) => {
     const processHandle = Bun.spawn([process.execPath, "-e", childCode], {
       env: { ...process.env, CURSOR_TEST_HANDLE: handle }, stdout: "pipe", stderr: "pipe",
@@ -98,7 +98,7 @@ test("a caller change while awaiting a page cannot issue a handle", async () => 
     await Promise.resolve(); caller.capability = "after";
     return { ok: true, toolName: toolName as McpToolName, clientRequestId: null, replayed: false, nextCursor: "private-state" };
   } });
-  expect(await runAsMcpHttpCaller(caller, () => service.callTool("search_transcripts", { query: "quartz" }))).toMatchObject({ cursorReset: true });
+  expect(await runAsMcpHttpCaller(caller, () => service.callTool("list_conversations", { query: "quartz" }))).toMatchObject({ cursorReset: true });
 });
 
 test("the common service shortens cursor state on fresh calls and receipt replays", async () => {
@@ -107,7 +107,7 @@ test("the common service shortens cursor state on fresh calls and receipt replay
   const binding = async () => ({ nextCursor: upstream, hasMore: true });
   const bindings = Object.fromEntries(MCP_TOOL_NAMES.map(name => [name, binding])) as unknown as Parameters<typeof createMcpToolService>[0];
   const service = createMcpToolService(bindings, new MemoryMcpReceiptStore());
-  const call = () => runAsMcpHttpCaller({ capability: "service-caller" }, () => service.callTool("search_transcripts", { query: "quartz", clientRequestId: "same-page" }).then(payload));
+  const call = () => runAsMcpHttpCaller({ capability: "service-caller" }, () => service.callTool("list_conversations", { query: "quartz", clientRequestId: "same-page" }).then(payload));
   const first = await call(), replay = await call();
   expect(String(first.nextCursor).length).toBeLessThanOrEqual(24);
   expect(replay).toMatchObject({ replayed: true, nextCursor: first.nextCursor });
@@ -119,7 +119,7 @@ test("another caller cannot mint a handle from a foreign receipt with the same r
   let calls = 0;
   const binding = async () => { calls++; return { nextCursor: `state-${currentMcpHttpCaller()?.capability}` }; };
   const service = createMcpToolService(Object.fromEntries(MCP_TOOL_NAMES.map(name => [name, binding])) as unknown as Parameters<typeof createMcpToolService>[0], new MemoryMcpReceiptStore());
-  const call = (capability: string) => runAsMcpHttpCaller({ capability }, () => service.callTool("search_transcripts", { query: "quartz", clientRequestId: "shared-request" }).then(payload));
+  const call = (capability: string) => runAsMcpHttpCaller({ capability }, () => service.callTool("list_conversations", { query: "quartz", clientRequestId: "shared-request" }).then(payload));
   const first = await call("one"), second = await call("two");
   expect(calls).toBe(1);
   expect(second).toMatchObject({ ok: false, cursorReset: true });
@@ -143,7 +143,7 @@ test("upstream cursor state that looks like a commit hash round-trips byte for b
     return { nextCursor: args.cursor ? null : upstream };
   };
   const service = createMcpToolService(Object.fromEntries(MCP_TOOL_NAMES.map(name => [name, binding])) as unknown as Parameters<typeof createMcpToolService>[0], new MemoryMcpReceiptStore());
-  const call = (args: Record<string, unknown>) => runAsMcpHttpCaller({ capability: "hash-caller" }, () => service.callTool("search_transcripts", args).then(payload));
+  const call = (args: Record<string, unknown>) => runAsMcpHttpCaller({ capability: "hash-caller" }, () => service.callTool("list_conversations", args).then(payload));
   const first = await call({ query: "quartz" });
   await call({ query: "quartz", cursor: first.nextCursor });
   expect(received).toBe(upstream);
@@ -153,17 +153,15 @@ test("the declared cursor families cover every public cursor input", async () =>
   const { TOOL_INPUT_SCHEMAS } = await import("./server");
   const { MCP_PAGE_CURSOR_TOOLS } = await import("./pageCursors");
   const discovered = Object.entries(TOOL_INPUT_SCHEMAS).filter(([, schema]) => "cursor" in schema.shape).map(([name]) => name);
-  expect([...MCP_PAGE_CURSOR_TOOLS].sort()).toEqual([...discovered, "relay_service_tools"].sort());
+  expect([...MCP_PAGE_CURSOR_TOOLS].sort()).toEqual([...discovered].sort());
 });
 
 const families = [
-  ["list_conversations", "nextCursor"], ["search_transcripts", "nextCursor"],
-  ["conversation_messages", "cursor"], ["list_flows", "nextCursor"],
-  ["list_pipelines", "nextCursor"], ["list_tasks", "nextCursor"],
+  ["list_conversations", "nextCursor"],
+  ["conversation_messages", "cursor"], ["list_tasks", "nextCursor"],
   ["deployment_status", "nextCursor"], ["deployment_status", "cursor"],
   ["agent_fleet", "nextCursor"], ["agent_activity", "nextCursor"],
   ["dismiss_attention", "nextCursor"], ["curate_rules", "cursor"],
-  ["telegram_bot_messages", "nextCursor"], ["relay_owner_history", "nextCursor"],
 ] as const;
 
 for (const [tool, field] of families) test(`${tool}/${field}: round-trip, caller/tool/filter refusal, expiry and FIFO eviction`, async () => {
@@ -187,7 +185,7 @@ for (const [tool, field] of families) test(`${tool}/${field}: round-trip, caller
   for (const refused of [
     await call({ query: "one", cursor }, "caller-b"),
     await call({ query: "changed", cursor }),
-    await call({ query: "one", cursor }, "caller-a", tool === "list_tasks" ? "list_flows" : "list_tasks"),
+    await call({ query: "one", cursor }, "caller-a", tool === "list_tasks" ? "list_conversations" : "list_tasks"),
     await call({ query: "one", cursor: "private-state-one" }),
   ]) {
     expect(refused).toMatchObject({ ok: true, cursorReset: true });
@@ -218,93 +216,4 @@ for (const [tool, field] of families) test(`${tool}/${field}: round-trip, caller
   const newest = await call({ query: "four" });
   expect(await call({ query: "two", cursor: held[field] })).toMatchObject({ ok: true, cursorReset: true, rows: ["first"] });
   expect((await call({ query: "four", cursor: newest[field] })).rows).toEqual(["private-state-four"]);
-});
-
-test("owner history retains its cursor-only continuation contract", async () => {
-  let latest: Record<string, unknown> = {};
-  const service = withMcpPageCursors({ async callTool(toolName, args) {
-    latest = args;
-    return { ok: true, toolName: toolName as McpToolName, clientRequestId: null, replayed: false, nextCursor: args.cursor ? null : "history-state" };
-  } });
-  const call = (args: Record<string, unknown>) => runAsMcpHttpCaller({ capability: "history-caller" }, () => service.callTool("relay_owner_history", args).then(payload));
-  const page = await call({ action: "messages", chat: "fixture-chat", from: "2026-10-10", to: "2026-10-12" });
-  expect(await call({ action: "messages", cursor: page.nextCursor })).toMatchObject({ ok: true, nextCursor: null });
-  expect(latest).toMatchObject({ chat: "fixture-chat", from: "2026-10-10", to: "2026-10-12", cursor: "history-state" });
-  expect(await call({ action: "messages", chat: "other-chat", cursor: page.nextCursor })).toMatchObject({ cursorReset: true });
-});
-
-test("nested relay tool cursors bind caller and subtool, retain empty continuation arguments, expire and evict", async () => {
-  const now = 0;
-  let serial = 0, calls = 0;
-  const service = withMcpPageCursors({ async callTool(toolName, args) {
-    calls++;
-    const requested = args.calls as Array<{ tool: string; arguments: Record<string, unknown>; cursor?: string }>;
-    return { ok: true, toolName: toolName as McpToolName, clientRequestId: null, replayed: false,
-      results: requested.map(call => ({ tool: call.tool, ...(call.cursor ? { page_of: call.cursor } : { arguments: call.arguments }),
-        next_cursor: call.cursor ? null : `relay-state-${call.tool}`, output: call.cursor ?? "first" })) };
-  } }, new McpPageCursorStore({ now: () => now, maxEntries: 2, token: () => String(++serial).padStart(22, "0") }));
-  const call = (tool: string, argumentsValue: Record<string, unknown>, cursor?: unknown, caller = "relay-caller") => runAsMcpHttpCaller({ capability: caller }, () => service.callTool("relay_service_tools", {
-    op: "call", calls: [{ tool, arguments: argumentsValue, ...(cursor ? { cursor } : {}) }],
-  }).then(payload));
-  const first = await call("read", { query: "one" });
-  const handle = (first.results as Array<Record<string, unknown>>)[0]!.next_cursor;
-  expect(String(handle).length).toBeLessThanOrEqual(24);
-  const second = await call("read", {}, handle);
-  expect(second.results).toEqual([{ tool: "read", page_of: handle, next_cursor: null, output: "relay-state-read" }]);
-  const before = calls;
-  for (const reply of [await call("read", {}, handle, "foreign"), await call("other", {}, handle), await call("read", { query: "changed" }, handle)]) {
-    expect(reply).toMatchObject({ ok: true, cursorReset: true, results: [{ output: "first" }] });
-    expect(JSON.stringify(reply)).not.toContain("relay-state-read");
-  }
-  expect(calls).toBe(before + 3);
-  let expiryNow = 0;
-  let expirySerial = 0;
-  const expiryStore = new McpPageCursorStore({ now: () => expiryNow, maxEntries: 2,
-    token: () => `expiry${String(++expirySerial).padStart(16, "0")}` });
-  const expiryService = withMcpPageCursors({ async callTool(toolName, args) {
-    const requested = args.calls as Array<{ tool: string; arguments: Record<string, unknown>; cursor?: string }>;
-    return { ok: true, toolName: toolName as McpToolName, clientRequestId: null, replayed: false,
-      results: requested.map(call => ({ tool: call.tool, ...(call.cursor ? { page_of: call.cursor } : { arguments: call.arguments }),
-        next_cursor: call.cursor ? null : `relay-state-${call.tool}`, output: call.cursor ? `relay-state-${call.tool}` : "first" })) };
-  } }, expiryStore);
-  const expiryCall = (tool: string, argumentsValue: Record<string, unknown>, cursor?: unknown) => runAsMcpHttpCaller({ capability: "relay-expiry-caller" },
-    () => expiryService.callTool("relay_service_tools", { op: "call", calls: [{ tool, arguments: argumentsValue, ...(cursor ? { cursor } : {}) }] }).then(payload));
-  const expiryFirst = await expiryCall("read", { query: "one" });
-  const expiryHandle = ((expiryFirst.results as Array<Record<string, unknown>>)[0]!).next_cursor;
-  expect((await expiryCall("read", {}, expiryHandle)).results).toEqual([
-    { tool: "read", page_of: expiryHandle, next_cursor: null, output: "relay-state-read" },
-  ]);
-  expiryNow = MCP_CURSOR_TTL_MS;
-  const expired = await expiryCall("read", {}, expiryHandle);
-  expect(expired).toMatchObject({ cursorReset: true, results: [{ output: "first" }] });
-  expect(JSON.stringify(expired)).not.toContain("relay-state-read");
-  const held = await call("one", {});
-  await call("two", {}); await call("three", {});
-  expect(await call("one", {}, (held.results as Array<Record<string, unknown>>)[0]!.next_cursor)).toMatchObject({ cursorReset: true });
-});
-
-test("relay pages correlate full original arguments before displayed ids are shortened", async () => {
-  const { createMcpToolService, MemoryMcpReceiptStore, MCP_TOOL_NAMES } = await import("./server");
-  const ids = ["a".repeat(64), "a".repeat(8) + "b".repeat(56)];
-  const received: Array<Record<string, unknown>> = [];
-  const binding = async (args: Record<string, unknown>) => {
-    const calls = args.calls as Array<{ tool: string; arguments: Record<string, unknown>; cursor?: string }>;
-    received.push(...calls.map(call => ({ ...call.arguments, cursor: call.cursor })));
-    return { status: "completed", results: calls.map(call => ({ tool: call.tool, arguments: call.arguments,
-      ...(call.cursor ? { page_of: call.cursor } : {}), next_cursor: call.cursor ? null : `state-${call.arguments.id}` })) };
-  };
-  const service = createMcpToolService(Object.fromEntries(MCP_TOOL_NAMES.map(name => [name, binding])) as never, new MemoryMcpReceiptStore());
-  const call = (calls: Array<{ tool: string; arguments: Record<string, unknown>; cursor?: string }>) =>
-    runAsMcpHttpCaller({ capability: "relay-correspondence-caller" }, () => service.callTool("relay_service_tools", { op: "call", calls }).then(payload));
-
-  const first = await call(ids.map(id => ({ tool: "read", arguments: { id } })));
-  const rows = first.results as Array<Record<string, unknown>>;
-  expect(rows.map(row => row.next_cursor)).toEqual([expect.any(String), expect.any(String)]);
-  expect(rows[0]!.arguments).toMatchObject({ id: "aaaaaaaa" });
-  expect(rows[1]!.arguments).toMatchObject({ id: "aaaaaaaa" });
-  expect((rows[0]!.arguments as Record<string, unknown>).id).toBe((rows[1]!.arguments as Record<string, unknown>).id);
-  const next = await call(rows.map((row, index) => ({ tool: "read", arguments: { id: ids[index]! }, cursor: row.next_cursor as string })));
-  expect(next.results).toHaveLength(2);
-  expect((next.results as Array<Record<string, unknown>>).map(row => row.page_of)).toEqual(rows.map(row => row.next_cursor));
-  expect(received.slice(2).map(row => row.id)).toEqual(ids);
 });

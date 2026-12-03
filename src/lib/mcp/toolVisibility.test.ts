@@ -5,20 +5,20 @@ import { mcpToolsVisibleToRole } from "./toolVisibility";
 
 const STAGE_ROLES = ["builder", "cleaner", "architect", "reviewer", "verifier", "visual-critic", "prod-auditor", "merger"];
 
-test("every stage role lists a duplicate-free subset of the catalog that can report", () => {
+test("every stage role lists a duplicate-free subset of the catalog that can read its task", () => {
   for (const role of STAGE_ROLES) {
     const tools = mcpToolsVisibleToRole(role)!;
     expect(tools, role).toBeDefined();
     expect(new Set(tools).size, role).toBe(tools.length);
     for (const tool of tools) expect(MCP_TOOL_NAMES, `${role}: ${tool}`).toContain(tool);
-    expect(tools, role).toContain("stage_report");
+    expect(tools, role).toContain("get_task");
     expect(tools.length, role).toBeLessThan(MCP_TOOL_NAMES.length / 3);
   }
 });
 
 test("the builder and reviewer sets keep their working tools", () => {
-  expect(mcpToolsVisibleToRole("builder")).toEqual(expect.arrayContaining(["stage_report", "get_task", "search_memory", "leave_lesson", "recorded_check"]));
-  expect(mcpToolsVisibleToRole("reviewer")).toEqual(expect.arrayContaining(["stage_report", "get_task", "leave_lesson"]));
+  expect(mcpToolsVisibleToRole("builder")).toEqual(expect.arrayContaining(["get_task", "search_memory", "leave_lesson", "update_task"]));
+  expect(mcpToolsVisibleToRole("reviewer")).toEqual(expect.arrayContaining(["get_task", "leave_lesson"]));
 });
 
 test("the orchestrator, roles with their own tools, unknown and unrecorded roles list the full catalog", () => {

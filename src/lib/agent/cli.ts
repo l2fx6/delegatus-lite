@@ -18,8 +18,6 @@ import { readCodexShellPolicy } from "@/lib/git/codexShellPolicy";
 import { mcpHttpAccessToken, MCP_HTTP_ACCESS_ENV } from "@/lib/mcp/httpAccess";
 import { codexMemoryHookArgs, installCodexMemoryHook } from "@/lib/memory/hook";
 import { isUnderClaudeSubagentsDir } from "@/lib/scanner/claudeNative";
-import { telegramSessionReaderPath } from "@/lib/telegram/packaging";
-import { TELEGRAM_CONNECTOR_TOKEN_ENV, telegramSessionPath } from "@/lib/telegram/sessionStore";
 
 import { claudeTranscriptPath, headCwd } from "./transcript";
 import { normalizedClaudePermissionMode, readClaudePermissionModeSync } from "./claudePermissionMode";
@@ -179,7 +177,7 @@ export async function prepareAgentPublicationSpec(spec: ResumeSpec): Promise<Res
   source.CODEX_HOME = input.home;
   const policy = await readCodexShellPolicy(resolveCodexBinary(), spec.cwd, source);
   const args = agentCodexPublicationArgs(policy, source).map(shellQuote).join(" ");
-  return { ...spec, command: telegramScopedCommand(`${codexEnvPrefix(input.home, input.mcpServers)} ${input.command} ${args}${input.subcommand ?? ""}`, input.mcpServers) };
+  return { ...spec, command: scopedCommand(`${codexEnvPrefix(input.home, input.mcpServers)} ${input.command} ${args}${input.subcommand ?? ""}`, input.mcpServers) };
 }
 
 export function withSpawnCapability(spec: ResumeSpec, capability: string, source: NodeJS.ProcessEnv = process.env): ResumeSpec {
@@ -255,27 +253,14 @@ export interface FreshSpecOptions {
 
 const CLAUDE_SHADOWED_ENV = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "ANTHROPIC_BASE_URL", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS", "VERTEXAI_PROJECT", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", ...OPERATOR_CREDENTIAL_ENV];
 
-function telegramTokenAssignment(mcpServers: readonly string[]): string {
-  if (!mcpServers.includes("telegram")) return "";
-  const command = [process.execPath, telegramSessionReaderPath(), path.dirname(telegramSessionPath())].map(shellQuote).join(" ");
-  return `unset ${TELEGRAM_CONNECTOR_TOKEN_ENV}; `
-    + `if ${TELEGRAM_CONNECTOR_TOKEN_ENV}="$(${command} 2>/dev/null)" `
-    + `&& [ "\${#${TELEGRAM_CONNECTOR_TOKEN_ENV}}" -eq 43 ]; then export ${TELEGRAM_CONNECTOR_TOKEN_ENV}; `
-    + `else unset ${TELEGRAM_CONNECTOR_TOKEN_ENV}; fi; `;
-}
-
-function telegramScopedCommand(command: string, mcpServers: readonly string[]): string {
-  const tokenPrelude = mcpServers.includes("telegram")
-    ? telegramTokenAssignment(mcpServers)
-    : `unset ${TELEGRAM_CONNECTOR_TOKEN_ENV}; `;
-  return `( ${tokenPrelude}${command} )`;
+function scopedCommand(command: string, _mcpServers: readonly string[]): string {
+  return `( ${command} )`;
 }
 
 export function claudeEnvPrefix(home: string, mcpServers: readonly string[] = []): string {
   const provider = claudeProviderForHome(home);
   const unsets = [
     ...CLAUDE_SHADOWED_ENV,
-    ...(mcpServers.includes("telegram") ? [] : [TELEGRAM_CONNECTOR_TOKEN_ENV]),
     ...(provider ? ["ANTHROPIC_MODEL", "ANTHROPIC_SMALL_FAST_MODEL", "ANTHROPIC_CUSTOM_HEADERS"] : []),
   ];
   const providerEnv = provider
@@ -290,7 +275,7 @@ function providerLaunchModel(home: string, requested: string | null | undefined)
 }
 
 function codexEnvPrefix(home: string, mcpServers: readonly string[]): string {
-  const unsets = [OPERATOR_CREDENTIAL_ENV[0], ...(mcpServers.includes("telegram") ? [] : [TELEGRAM_CONNECTOR_TOKEN_ENV]), ...OPERATOR_CREDENTIAL_ENV.slice(1)];
+  const unsets = [...OPERATOR_CREDENTIAL_ENV];
   return `env ${unsets.map(name => `-u ${name}`).join(" ")} CODEX_HOME=${shellQuote(home)}`;
 }
 
@@ -476,7 +461,7 @@ export function freshSpecFor(engine: AgentEngine, cwd: string, options: FreshSpe
     else args.push("--settings", JSON.stringify(publicationSettings), "--strict-mcp-config");
     const command = args.map(shellQuote).join(" ");
     return {
-      command: telegramScopedCommand(`${claudeEnvPrefix(options.claudeConfigDir ?? legacyClaudeHome(), mcpServers)} ${command}`, mcpServers),
+      command: scopedCommand(`${claudeEnvPrefix(options.claudeConfigDir ?? legacyClaudeHome(), mcpServers)} ${command}`, mcpServers),
       cwd,
       windowName: "claude-new",
       engine: "claude",
@@ -563,7 +548,7 @@ export function freshSpecFor(engine: AgentEngine, cwd: string, options: FreshSpe
   if (options.operatorDecisionForms) args.push(...codexOperatorQuestionPolicy(home).args);
   const command = args.map(shellQuote).join(" ") + (mcp.viewerMcpArgs ? ` ${mcp.viewerMcpArgs}` : "");
   return {
-    command: telegramScopedCommand(`${codexEnvPrefix(home, mcpServers)} ${command}`, mcpServers),
+    command: scopedCommand(`${codexEnvPrefix(home, mcpServers)} ${command}`, mcpServers),
     codexPublication: { home, command, mcpServers, operatorDecisionForms: options.operatorDecisionForms, viewerMcpArgs: mcp.viewerMcpArgs },
     cwd,
     windowName: "codex-new",
@@ -695,7 +680,7 @@ export function resumeSpecForSession(
     args.push("--resume", sessionId);
     const command = args.map(shellQuote).join(" ");
     return {
-      command: telegramScopedCommand(`${claudeEnvPrefix(home, mcpServers)} ${command}`, mcpServers),
+      command: scopedCommand(`${claudeEnvPrefix(home, mcpServers)} ${command}`, mcpServers),
       cwd,
       windowName: "claude-resume",
       engine: "claude",
@@ -731,7 +716,7 @@ export function resumeSpecForSession(
   // Publication must stay with the other global options before resume.
   const subcommand = ` resume ${sessionId}`;
   return {
-    command: telegramScopedCommand(`${codexEnvPrefix(home, mcpServers)} ${command}${subcommand}`, mcpServers),
+    command: scopedCommand(`${codexEnvPrefix(home, mcpServers)} ${command}${subcommand}`, mcpServers),
     codexPublication: { home, command, mcpServers, subcommand, operatorDecisionForms: options.operatorDecisionForms, viewerMcpArgs: mcp.viewerMcpArgs },
     cwd,
     windowName: "codex-resume",

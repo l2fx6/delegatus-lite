@@ -1,9 +1,7 @@
 import type { FocusFrameIndex } from "@/lib/attention/resolve";
 import type { FocusRect } from "@/lib/attention/types";
 import { conversationIdentity } from "@/lib/accounts/identity";
-import type { Pipeline, PipelineStage } from "@/lib/pipelines/types";
 import type { FileEntry } from "@/lib/types";
-import { stageAttempts } from "@/components/pipelines/pipelineModel";
 
 import { KANBAN_STATUSES, type KanbanCard, type KanbanModel } from "./kanbanModel";
 
@@ -28,36 +26,15 @@ export const ARRIVAL_MIN_VISIBLE_PX = 48;
 export interface ConversationOwner {
   cardId: string;
   file: FileEntry;
-  /** The pipeline stage this conversation runs, shown under the card's pipeline. */
-  stage: { pipeline: Pipeline; stage: PipelineStage } | null;
 }
 
-/**
- * Conversation identity → the card that shows it. A card's own conversations
- * come first; then every loaded attempt of a stage in a pipeline the card
- * carries, so an older attempt opens under the same card as its stage.
- */
-export function conversationOwners(cards: readonly KanbanCard[], files: readonly FileEntry[]): Map<string, ConversationOwner> {
+/** Conversation identity → the card that shows it. */
+export function conversationOwners(cards: readonly KanbanCard[]): Map<string, ConversationOwner> {
   const owners = new Map<string, ConversationOwner>();
   for (const card of cards) {
     for (const member of card.members) {
       const key = conversationIdentity(member.file);
-      if (!owners.has(key)) owners.set(key, { cardId: card.id, file: member.file, stage: member.stage });
-    }
-  }
-  const byPath = new Map(files.map((file) => [file.path, file] as const));
-  const byConversation = new Map(files.filter((file) => file.conversationId).map((file) => [file.conversationId!, file] as const));
-  for (const card of cards) {
-    for (const { pipeline } of card.pipelines) {
-      for (const stage of pipeline.stages) {
-        for (const attempt of stageAttempts(pipeline, stage.id)) {
-          const file = (attempt.agentPath ? byPath.get(attempt.agentPath) : undefined)
-            ?? (attempt.conversationId ? byConversation.get(attempt.conversationId) : undefined);
-          if (!file) continue;
-          const key = conversationIdentity(file);
-          if (!owners.has(key)) owners.set(key, { cardId: card.id, file, stage: { pipeline, stage } });
-        }
-      }
+      if (!owners.has(key)) owners.set(key, { cardId: card.id, file: member.file });
     }
   }
   return owners;
@@ -75,13 +52,6 @@ export function cardAnchors(cards: readonly KanbanCard[], owners: ReadonlyMap<st
   }
   for (const card of cards) {
     if (card.task) anchors.set(`task::${card.task.id}`, card.id);
-    for (const { pipeline } of card.pipelines) {
-      if (!anchors.has(`group::pipeline::${pipeline.id}`)) anchors.set(`group::pipeline::${pipeline.id}`, card.id);
-      for (const stage of pipeline.stages) {
-        const key = `slot::${pipeline.id}::${stage.id}`;
-        if (!anchors.has(key)) anchors.set(key, card.id);
-      }
-    }
   }
   return anchors;
 }
@@ -109,7 +79,7 @@ export function kanbanFocusIndex(model: KanbanModel, anchors: ReadonlyMap<string
     rectFor: rectOf,
     concreteAnchorKey: (key) => (rectOf(key) ? key : null),
     /* What this board DREW for the anchor, which is what the arrival marks.
-       A task band, a lane and a stage slot all land on the same card, so the
+       A task band and its conversations all land on the same card, so the
        card is the answer for every anchor a card holds. A conversation no card
        holds lands somewhere else entirely — its own reader, opened in the
        window — and that pane answers for its own path (#1836 item 4): without

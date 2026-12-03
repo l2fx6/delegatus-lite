@@ -1,7 +1,6 @@
 "use client";
 
 import type { PatchPipelineRequest, Pipeline } from "@/lib/pipelines/types";
-import { PIPELINES_CHANGED_EVENT } from "@/components/pipelines/pipelineEvents";
 import { applyPipelineSnapshot, revertPipelineSnapshot } from "@/hooks/useFiles";
 
 /**
@@ -44,9 +43,6 @@ export interface PipelinePorts {
   refresh(): void;
 }
 
-/** Actions whose effects reach past the record: the catalog is read again after them. */
-const REFRESH_ACTIONS = new Set(["retry-stage", "skip-stage", "resume", "pause", "close", "continue-review", "accept-head"]);
-
 export const browserPipelinePorts: PipelinePorts = {
   async read(id) {
     try {
@@ -66,9 +62,8 @@ export const browserPipelinePorts: PipelinePorts = {
     if (predicted && !result.ok) revertPipelineSnapshot(id);
     return result;
   },
-  refresh() {
-    window.dispatchEvent(new Event(PIPELINES_CHANGED_EVENT));
-  },
+  /* No pipeline list to refetch in this build. */
+  refresh() {},
 };
 
 async function patchPipelineRecord(id: string, body: PatchPipelineRequest): Promise<PipelineWriteResult> {
@@ -81,7 +76,6 @@ async function patchPipelineRecord(id: string, body: PatchPipelineRequest): Prom
     const json = (await response.json().catch(() => null)) as { pipeline?: Pipeline; error?: string; code?: string; field?: string } | null;
     if (response.ok && json?.pipeline) {
       applyPipelineSnapshot(json.pipeline, true);
-      if (REFRESH_ACTIONS.has(body.action)) window.dispatchEvent(new Event(PIPELINES_CHANGED_EVENT));
       return { ok: true, pipeline: json.pipeline };
     }
     if (response.ok || typeof json?.error !== "string") return { ok: false, status: response.status, error: `HTTP ${response.status}`, unknown: true };

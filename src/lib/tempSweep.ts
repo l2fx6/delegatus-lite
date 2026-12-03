@@ -863,19 +863,20 @@ function megabytes(bytes: number): string {
   return `${(bytes / 1_048_576).toFixed(1)} MB`;
 }
 
+/** Hosted conversations whose working directory must survive the sweep even
+    while no process holds it (a structured agent between turns). */
+const HOLDING_STATUSES = new Set(["starting", "live", "idle", "handoff"]);
+
 async function cleanupWorktrees() {
-  const [{ loadPipelinesForList }, { readWorktreeSweepReport, liveOrWaitingConversationCwds }, { agentRegistry }] = await Promise.all([
-    import("@/lib/pipelines/store"), import("@/lib/pipelines/worktreeSweep"), import("@/lib/agent/registry"),
-  ]);
+  const { agentRegistry } = await import("@/lib/agent/registry");
   return {
-    conversationCwds: () => liveOrWaitingConversationCwds(agentRegistry().readOnlySnapshot()),
-    worktrees: loadPipelinesForList().map(pipeline => pipeline.worktreeDir).filter((dir): dir is string => !!dir),
-    currentWorktrees: () => loadPipelinesForList().map(pipeline => pipeline.worktreeDir).filter((dir): dir is string => !!dir),
-    accountedWorktrees: (readWorktreeSweepReport()?.kept ?? []).map(row => row.path),
+    conversationCwds: () => Object.values(agentRegistry().readOnlySnapshot().entries)
+      .filter(entry => HOLDING_STATUSES.has(entry.status) && !!entry.cwd)
+      .map(entry => entry.cwd),
   };
 }
 
-/** The production sweep: threshold from the environment, worktrees from the pipelines store. */
+/** The production sweep: threshold from the environment, holds from the agent registry. */
 export async function runTempSweepInHelper(env: NodeJS.ProcessEnv = process.env, ports: Pick<TempSweepOptions, "roots" | "scan" | "now" | "inspect" | "mountPoints"> = {}): Promise<TempSweepReport | null> {
   const maxAgeMs = tempSweepMaxAgeMs(env);
   const mode = tempSweepMode(env);
@@ -885,7 +886,7 @@ export async function runTempSweepInHelper(env: NodeJS.ProcessEnv = process.env,
     checkouts = await cleanupWorktrees();
   } catch (error) {
     /* Without the worktree list nothing can be proven safe to remove. */
-    console.error("[temp sweep] skipped: the pipeline worktrees could not be read", error instanceof Error ? error.message : String(error));
+    console.error("[temp sweep] skipped: the agent registry could not be read", error instanceof Error ? error.message : String(error));
     return null;
   }
   const scratch = realDirectory(statePath("scratch"));
@@ -914,12 +915,10 @@ export async function runTempSweepInHelper(env: NodeJS.ProcessEnv = process.env,
   return report;
 }
 
-/** Production calls share the leased sweep helper. Explicit inspection ports
- * keep the policy tests local without changing any removal decision. */
+/** Runs the sweep in this process; explicit inspection ports keep the policy
+ * tests local without changing any removal decision. */
 export async function runTempSweep(env: NodeJS.ProcessEnv = process.env, ports: Pick<TempSweepOptions, "roots" | "scan" | "now" | "inspect" | "mountPoints"> = {}): Promise<TempSweepReport | null> {
-  if (Object.keys(ports).length) return runTempSweepInHelper(env, ports);
-  const { runTempSweepOffThread } = await import("@/lib/pipelines/worktreeSweepWorker");
-  return runTempSweepOffThread(env);
+  return runTempSweepInHelper(env, ports);
 }
 
 const sweepHost = globalThis as typeof globalThis & {
@@ -965,8 +964,8 @@ export function startTempSweep(ports: {
     const attemptArm = (delayMs = 60_000) => {
       const timer = setTimeout(() => {
         attemptRunning = true;
-        void import("@/lib/pipelines/worktreeSweepWorker")
-          .then(({ runAttemptTempSweepOffThread }) => runAttemptTempSweepOffThread())
+        void import("@/lib/runtime/attemptTempProduction")
+          .then(({ runAttemptTempSweep }) => runAttemptTempSweep({ scan: directories => scanProcesses("/proc", directories) }))
           .catch(error => console.error("[attempt temp] tick failed", error instanceof Error ? error.name : "unknown"))
           .finally(() => { attemptRunning = false; if (sweepHost.__llvAttemptTempTimer === timer) attemptArm(); });
       }, delayMs);

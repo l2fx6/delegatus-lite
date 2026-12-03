@@ -8,7 +8,6 @@ import { GlyphIcon, Loader2, X } from "@/components/icons";
 import { ImageGalleryProvider, Lightbox, type GalleryImage } from "@/components/feed/Lightbox";
 import { Z } from "@/components/layers";
 import { attemptOrdinal } from "@/components/kanban/pipelineGraph";
-import { stageDisplayName } from "@/components/pipelines/pipelineModel";
 import { fmtAge } from "@/components/utils";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { useOverlayEscape } from "@/hooks/useOverlayEscape";
@@ -54,7 +53,7 @@ export function albumSourceLabel(t: TFunction, source: AlbumSource, pipelines: r
   if (source.stage) {
     const pipeline = pipelines.find((entry) => entry.id === source.stage!.pipelineId);
     const stage = pipeline?.stages.find((entry) => entry.id === source.stage!.stageId);
-    const name = stage ? stageDisplayName(t, stage) : source.stage.stageId;
+    const name = stage?.id ?? source.stage.stageId;
     /* The attempt the graph shows, counted among the stage's own attempts. */
     const n = pipeline ? attemptOrdinal(pipeline, source.stage.stageId, source.stage.attempt) : source.stage.attempt;
     /* Beside a group of pictures a bare «· 2» reads as how many there are, so

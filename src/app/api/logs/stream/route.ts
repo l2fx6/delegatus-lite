@@ -1,7 +1,7 @@
 import { workspaceRoute, requestWorkspaceScope, workspaceConversationResolver } from "@/lib/team/workspaceRoute";
 import { NextRequest } from "next/server";
 
-import { feedPathAllowed } from "@/lib/externalRelay/feedAccess";
+import { pathAllowed } from "@/lib/scanner/roots";
 import { createLogTailEventStream, parseLogStreamSubs } from "@/lib/logTailStream";
 import { sessionBoundStream } from "@/lib/team";
 
@@ -12,7 +12,7 @@ async function memberGET(req: NextRequest): Promise<Response> {
   const subs = parseLogStreamSubs(req.nextUrl.searchParams.get("subs"));
   const initial = requestWorkspaceScope(req);
   const resolve = await workspaceConversationResolver();
-  const feedAllowed = feedPathAllowed(req);
+  const feedAllowed = pathAllowed;
   const allowed = (path: string) => feedAllowed(path) && (!initial || initial.access(resolve(path)) !== "none");
   const authorizeBatch = () => {
     const scope = initial ? requestWorkspaceScope(req) : null;

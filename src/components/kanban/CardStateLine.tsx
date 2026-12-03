@@ -3,7 +3,6 @@
 import { ArrowDown, ArrowUp } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { browserZone, clockText } from "@/components/activity/format";
 import { TooltipBubble, type BubblePosition } from "@/components/TooltipBubble";
 import { humanizeDuration } from "@/components/turnDuration";
 import { fmtAgeSeconds } from "@/components/utils";
@@ -114,7 +113,7 @@ export function besideStateLine(dot: Element, bubble: HTMLElement): BubblePositi
 }
 
 /** The dot and its popover. On the phone's card face, which is one button, it is passive. */
-export function CardStateDot({ state, nowMs, title, interactive, estimate, ready = false }: { state: CardState; nowMs: number; title: string; interactive: boolean; estimate?: CardProgress; ready?: boolean }) {
+export function CardStateDot({ state, nowMs, title, interactive, estimate }: { state: CardState; nowMs: number; title: string; interactive: boolean; estimate?: CardProgress }) {
   const { t } = useLocale();
   const ref = useRef<HTMLSpanElement>(null);
   const pressed = useRef(false);
@@ -122,7 +121,7 @@ export function CardStateDot({ state, nowMs, title, interactive, estimate, ready
   const placeBeside = useCallback((bubble: HTMLElement) => ref.current ? besideStateLine(ref.current, bubble) : null, []);
   const within = useCallback(() => withinCard(ref.current), []);
   const age = state.sinceMs === null ? "" : humanizeDuration(Math.max(0, (nowMs - state.sinceMs) / 1000));
-  const words = (ready && state.owner === "done" ? t("fork.board.cardReadyPopover", { age }) : cardStatePopover(t, state, age)).replace(/\s+$/, "");
+  const words = cardStatePopover(t, state, age).replace(/\s+$/, "");
   /* The bar beside the dot prints no number: its value, age and author are the popover's second line. */
   const estimateWords = estimate ? progressLine(t, estimate.progress, nowMs) : null;
   useEffect(() => {
@@ -178,7 +177,7 @@ export function PriorityMark({ priority }: { priority: TaskPriority }) {
   );
 }
 
-export function CardStateLine({ state, nowMs, title, motion, priority, spend, onToggle, expanded, phone = false, progress, ready }: {
+export function CardStateLine({ state, nowMs, title, motion, priority, onToggle, expanded, phone = false, progress }: {
   state: CardState;
   nowMs: number;
   /** The card's title, for the dot's and the toggle's labels. */
@@ -186,8 +185,6 @@ export function CardStateLine({ state, nowMs, title, motion, priority, spend, on
   /** The card's motion line, drawn when the state has no sentence of its own. */
   motion: ReactNode;
   priority?: TaskPriority;
-  /** The task's limit spend marks (TaskSpendMarks), at the line's end before the priority mark. */
-  spend?: ReactNode;
   /** Desktop: the line opens and closes the card. */
   onToggle?: () => void;
   expanded?: boolean;
@@ -195,16 +192,10 @@ export function CardStateLine({ state, nowMs, title, motion, priority, spend, on
   phone?: boolean;
   /** The agent's estimate for the task, drawn as a short bar beside the dot; absent when nobody reported one. */
   progress?: CardProgress;
-  /** Set on a Ready To Merge card: its finished state reads as ready, not as the Done column's word. */
-  ready?: { draft: boolean };
 }) {
-  const { t, locale } = useLocale();
-  const clock = (ms: number) => clockText(ms, locale, browserZone());
-  /* The footer badge of a Ready or finished card names its PR, so the line does not repeat the number. */
-  const stateText = cardStateText(t, state, clock, !ready && state.owner !== "done");
-  const text = ready && state.owner === "done" && stateText !== null ? t(ready.draft ? "fork.board.cardDraft" : "fork.board.cardReady") : stateText;
-  const timed = state.subject.kind === "lane" && state.subject.lane.retryAtMs !== null;
-  const age = text && !timed && state.sinceMs !== null ? fmtAgeSeconds(Math.max(0, (nowMs - state.sinceMs) / 1000)) : "";
+  const { t } = useLocale();
+  const text = cardStateText(t, state);
+  const age = text && state.sinceMs !== null ? fmtAgeSeconds(Math.max(0, (nowMs - state.sinceMs) / 1000)) : "";
   const prio = priority ? <PriorityMark priority={priority} /> : null;
   const sentence = text ? (
     <span className="card-state-words" data-card-state-text="">
@@ -214,7 +205,7 @@ export function CardStateLine({ state, nowMs, title, motion, priority, spend, on
   ) : <span className="card-state-words motion" data-card-state-text="">{motion}</span>;
   return (
     <div className={`card-state${phone ? " phone" : ""}`} data-card-state={state.owner} data-card-state-subject={state.subject.kind}>
-      <CardStateDot state={state} nowMs={nowMs} title={title} interactive={!phone} estimate={progress} ready={Boolean(ready)} />
+      <CardStateDot state={state} nowMs={nowMs} title={title} interactive={!phone} estimate={progress} />
       {progress ? <TaskProgressBar info={progress} title={title} nowMs={nowMs} /> : null}
       {onToggle && !phone ? (
         <button
@@ -228,7 +219,6 @@ export function CardStateLine({ state, nowMs, title, motion, priority, spend, on
           {sentence}
         </button>
       ) : sentence}
-      {spend}
       {prio}
     </div>
   );

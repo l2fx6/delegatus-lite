@@ -38,19 +38,9 @@ test("recognizedFragment knows every fragment key the app speaks — and refuses
   }
 });
 
-test("a task's and a pipeline's address opens on the desktop; the phone's other screens stay the phone's (#2105, F14)", () => {
-  for (const address of ["#task=t-1", "#pipeline=lane-1", "#task=t%2F1"]) {
-    expect(recognizedFragment(address, { phone: true })).toBeTrue();
-    expect(recognizedFragment(address)).toBeTrue();
-  }
-  for (const screen of ["#pipelines", "#accounts"]) {
-    expect(recognizedFragment(screen, { phone: true })).toBeTrue();
-    expect(recognizedFragment(screen)).toBeFalse();
-  }
-  for (const unknown of ["#task=", "#pipeline=", "#pipelinesx", "#garbage"]) {
-    expect(recognizedFragment(unknown, { phone: true })).toBeFalse();
-    expect(recognizedFragment(unknown)).toBeFalse();
-  }
+test("a task's and a pipeline's address opens; the retired phone screens do not (#2105, F14)", () => {
+  for (const address of ["#task=t-1", "#pipeline=lane-1", "#task=t%2F1"]) expect(recognizedFragment(address)).toBeTrue();
+  for (const unknown of ["#pipelines", "#accounts", "#task=", "#pipeline=", "#pipelinesx", "#garbage"]) expect(recognizedFragment(unknown)).toBeFalse();
 });
 
 test("a resolved capped-out catalog open remains pinned after its hash intent clears", () => {

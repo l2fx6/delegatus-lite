@@ -10,7 +10,7 @@ import type { FileEntry, PendingQuestion } from "@/lib/types";
 
 import { POST } from "./route";
 
-test("a pending answer records one direct operator gesture and excludes internal service traffic", async () => {
+test("a pending answer is delivered for a direct operator and for internal service traffic", async () => {
   const entry = {
     path: "/sessions/operator-answer-fixture.jsonl",
     root: "claude-projects",
@@ -31,7 +31,6 @@ test("a pending answer records one direct operator gesture and excludes internal
     pendingQuestion: null,
     waitingInput: null,
   } as FileEntry;
-  const recorded: unknown[] = [];
   const dependencies = {
     knownState: async (_transcriptPath: string, toolUseId: string) => ({
       entry,
@@ -39,7 +38,6 @@ test("a pending answer records one direct operator gesture and excludes internal
       result: null,
     }),
     resolveTarget: async () => "agents:2.0",
-    recordOperatorRequest: (_request: unknown, input: unknown) => { recorded.push(input); return null; },
     deliverAnswer: async () => "Continue",
     confirmAnswered: async () => "Continue",
     paneScreen: async () => "",
@@ -69,10 +67,6 @@ test("a pending answer records one direct operator gesture and excludes internal
   const synthetic = await post("tool-answer-synthetic-one", internalServiceHeaders("mcp"));
 
   expect([direct.status, synthetic.status]).toEqual([200, 200]);
-  expect(recorded).toEqual([expect.objectContaining({
-    path: entry.path,
-    idempotencyKey: "question:tool-answer-direct-one",
-  })]);
 });
 
 
@@ -108,7 +102,6 @@ for (const writeFails of [false, true]) test(`legacy member answers require dura
       knownState: async () => ({ entry: { path: transcriptPath, conversationId: launch.conversationId, pid: 43 } as FileEntry,
         pending: { toolUseId: "question" } as PendingQuestion, result: null }),
       resolveTarget: async () => "fixture-pane",
-      recordOperatorRequest: () => null,
       deliverAnswer: async () => {
         calls++;
         expect(store.latestConversationMember(launch.conversationId)).toBe(member.member.id);

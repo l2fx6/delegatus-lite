@@ -2,7 +2,13 @@ import { canonicalizeConversationId, withoutArchivedPredecessors } from "@/lib/a
 import type { BoardTask } from "@/lib/tasks/types";
 import type { FileEntry } from "@/lib/types";
 
-import type { Flow } from "@/lib/reviewHistory/types";
+/** The part of a legacy review flow this projection reads. Flows are removed
+    in lite, so callers pass none; the shape stays for stored history. */
+export type Flow = {
+  implementerPath: string;
+  implementerConversationId?: string | null;
+  rounds: readonly { n: number; reviewerPath: string | null; reviewerConversationId?: string | null }[];
+};
 
 /*
  * The shared grouping core of issue #325: which direct one-shot reviewers

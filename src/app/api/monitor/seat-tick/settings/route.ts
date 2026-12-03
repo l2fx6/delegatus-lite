@@ -1,4 +1,3 @@
-import { releaseControlChange } from "@/lib/release/store";
 import { NextRequest, NextResponse } from "next/server";
 
 import { agentRegistry } from "@/lib/agent/registry";
@@ -127,7 +126,6 @@ export async function PUT(req: NextRequest): Promise<NextResponse<SeatTickSettin
   const change: SeatTickSettingsChange = {};
   if (body.autonomy !== undefined) change.autonomy = body.autonomy as SeatTickSettingsChange["autonomy"];
   if (body.turbo !== undefined) change.turbo = body.turbo as SeatTickSettingsChange["turbo"];
-  if (body.release !== undefined) change.release = body.release as SeatTickSettingsChange["release"];
   if (body.autoRotate !== undefined) change.autoRotate = body.autoRotate as SeatTickSettingsChange["autoRotate"];
   if (body.maintenance !== undefined) change.maintenance = body.maintenance as SeatTickSettingsChange["maintenance"];
   if (body.curation !== undefined) change.curation = body.curation as SeatTickSettingsChange["curation"];
@@ -202,7 +200,6 @@ export async function PUT(req: NextRequest): Promise<NextResponse<SeatTickSettin
     }
     const applied = changeSeatTickSettings(project, change, { at: new Date().toISOString(), actor, instructionActor, ...(turbo ? { turbo } : {}) });
     if (!applied.ok) return NextResponse.json({ error: applied.error }, { status: 400 });
-    if (change.release) releaseControlChange(project, change.release, actor, applied.settings.updatedAt!);
     /* The switch runs off the request path; the answer returns at once. */
     if (change.turbo !== undefined) void kickTurbo(project);
     return NextResponse.json({ ...await withTurbo(await seatTickSettingsAnswerCooperatively(project, true, actor, req.signal), false), ...(applied.notes ? { notes: applied.notes } : {}) }, { headers: NO_STORE });

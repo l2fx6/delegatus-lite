@@ -28,15 +28,14 @@ export type PaletteRun =
   | { type: "entry"; entry: MobileAttentionEntry }
   | { type: "command"; id: PaletteCommand }
   | { type: "settings"; page: "settings" | "target"; target?: SettingsTarget }
-  | { type: "search" }
   /** Opens a registered page (./pages.ts); the palette stays open. */
   | { type: "openPage"; page: string }
   /** A row of a registered page: the page decides what choosing and running it do. */
   | { type: "page"; page: string; payload: unknown };
 
 export type PaletteCommand =
-  | "newPipeline" | "newTask" | "newAgent" | "rail" | "seat" | "panel" | "oldestDecision" | "focus" | "language" | "activity" | "team" | "update" | "guide" | "walk" | "keys"
-  | "mapping" | "dictation" | "voice" | "linked" | "relay" | "ping";
+  | "newPipeline" | "newTask" | "newAgent" | "rail" | "seat" | "panel" | "oldestDecision" | "focus" | "language" | "team" | "update" | "guide" | "walk" | "keys"
+  | "mapping" | "linked" | "ping";
 
 /** The row of the settings panel a dialog opens on (and what it does there). */
 export interface SettingsTarget {
@@ -126,10 +125,7 @@ const SETTING_LABEL: Partial<Record<HeaderItem, MessageKey>> = {
   key: "keys.title",
   mapping: "headerMenu.mapping",
   workers: "fork.palette.settings.workers",
-  dictation: "onboarding.menu.voice",
-  voice: "voiceCompanion.settings.label",
   linked: "links.title",
-  relay: "headerMenu.relay",
   ping: "headerMenu.ping",
 };
 
@@ -140,10 +136,7 @@ const SETTING_RUN: Partial<Record<HeaderItem, PaletteRun>> = {
   key: target("click", "[data-rail-menu-keys]"),
   workers: target("focus", "[data-header-menu-workers]"),
   mapping: { type: "command", id: "mapping" },
-  dictation: { type: "command", id: "dictation" },
-  voice: { type: "command", id: "voice" },
   linked: { type: "command", id: "linked" },
-  relay: { type: "command", id: "relay" },
   ping: { type: "command", id: "ping" },
 };
 
@@ -202,7 +195,6 @@ function actionItems(input: PaletteInput, t: TFunction): PaletteItem[] {
     haystacks: [...both("rail.menuLanguage"), "English", "Українська", "language", "мова"],
     run: { type: "command", id: "language" },
   });
-  rows.push(action("activity", "activity", t("activity.menu"), ["activity.menu"]));
   rows.push(action("team", "team", t("team.menu"), ["team.menu"]));
   rows.push(action("update", "update", t("selfUpdate.menu"), ["selfUpdate.menu"]));
   rows.push(action("guide", "guide", t("onboarding.menu.guide"), ["onboarding.menu.guide"]));
@@ -311,18 +303,6 @@ export function paletteItems(input: PaletteInput, t: TFunction, mode: "all" | "s
     ...settingItems(input, t),
     ...taskItems(input, t, label),
   ];
-}
-
-/** The last row of the list: it hands the query to the message search. */
-export function searchItem(query: string, t: TFunction): PaletteItem {
-  const trimmed = query.trim();
-  return {
-    id: "search",
-    kind: "action",
-    label: trimmed ? t("fork.palette.search.query", { query: trimmed }) : t("fork.palette.search.empty"),
-    haystacks: [],
-    run: { type: "search" },
-  };
 }
 
 /** The rows for a query: every kind's word counts, so «task» or «задача» lists tasks; a page's rows turn that off, as its chips do not show the word. */

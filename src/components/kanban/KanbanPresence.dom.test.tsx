@@ -139,9 +139,6 @@ function mount(tasks: BoardTask[], files: FileEntry[]) {
       groups={[]}
       manual={files}
       files={files}
-      flows={[]}
-      pipelines={[]}
-      tasks={[]}
       allTasks={tasks}
       drafts={[]}
       now={NOW}

@@ -17,19 +17,15 @@ import type { McpToolName } from "./server";
 
 /** Every stage reads its task, looks for earlier answers and leaves lessons. */
 const COMMON: readonly McpToolName[] = [
-  "stage_report",
   "get_task",
   "leave_lesson",
   "search_memory",
-  "search_transcripts",
   "conversation_messages",
 ];
 
 const BUILDER: readonly McpToolName[] = [
   ...COMMON,
   "update_task",
-  "recorded_check",
-  "get_pipeline",
   "list_tasks",
   "get_conversation",
   "publish_prototype_review",
@@ -39,12 +35,12 @@ const BUILDER: readonly McpToolName[] = [
 const ROLE_TOOLS: Readonly<Record<string, readonly McpToolName[]>> = {
   builder: BUILDER,
   cleaner: BUILDER,
-  architect: [...COMMON, "update_task", "get_pipeline", "list_tasks", "get_conversation"],
+  architect: [...COMMON, "update_task", "list_tasks", "get_conversation"],
   reviewer: COMMON,
   verifier: COMMON,
-  "visual-critic": [...COMMON, "get_pipeline", "read_prototype_review"],
-  "prod-auditor": [...COMMON, "get_pipeline", "board_snapshot", "deployment_status", "agent_activity", "lifecycle_events"],
-  merger: [...COMMON, "get_pipeline", "pipeline_checks"],
+  "visual-critic": [...COMMON, "read_prototype_review"],
+  "prod-auditor": [...COMMON, "board_snapshot", "deployment_status", "agent_activity", "lifecycle_events"],
+  merger: COMMON,
 };
 
 /** The tools to list for a conversation's recorded role, or `undefined` for

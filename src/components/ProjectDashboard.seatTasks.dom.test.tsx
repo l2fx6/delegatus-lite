@@ -228,9 +228,6 @@ function mount(withDock = false): HTMLElement {
         ) : null}
         <ProjectDashboard
           files={[file("/alpha", "Alpha", "conversation_worker")]}
-          flows={[]}
-          pipelines={[]}
-          workflows={[]}
           tasks={TASKS()}
           project={PROJECT}
           projectCwd="/repos/atlas"

@@ -13,12 +13,10 @@ import type { NativeQueueInput } from "./nativeCodexQueue";
 import { StructuredAnswerError, StructuredSendRefusedError } from "./engineHost";
 import type { DeliveryTimingMark, DeliveryTimingObserver, FirstDispatchEvidence } from "./engineHost";
 import { basename } from "node:path";
-import os from "node:os";
 import { isNonblockingCodexQuestion } from "./codexAttention";
 import { CodexPinnedProtocol, installedCodexVersion, resolveCodexProtocol, type CodexSchemaGenerator } from "@/lib/accounts/codexPinnedProtocol";
 import { parseAppServerMessage } from "@/lib/accounts/codexAppServerProtocol";
 import { decodeCodexServerRequest, encodeCodexServerResponse, resolveCodexAttentionResponse } from "./codexServerRequests";
-import { bindGateCheckRoot, gateCheckTool, GATE_CHECK_ROOT_IDENTITY_ENV, runGateCheckTool, socketGateCheckRoot, type GateCheckRoot } from "./gateCheckTool";
 import { codexAnswerMatchesDispatch, codexRequestDigest, codexRequestIdentity, sameCodexRequest, type CodexRequestReceipt } from "./codexRequestReceipt";
 import { normalizeCodexProtocolReceipt } from "./codexProtocolReceipt";
 import { assertCatalogOffersTier, codexTurnProfile } from "./codexTurnProfile";
@@ -30,8 +28,6 @@ import type { NativeQueueRecord } from "./nativeQueueContracts";
 import type { ChildProcessWithoutNullStreams, SpawnOptionsWithoutStdio } from "node:child_process";
 import { createHash, randomUUID, type Hash } from "node:crypto";
 import fs from "node:fs";
-import { recordedOwnerHeld } from "@/lib/recordedChecks/store";
-import { withRecordedHostFence } from "@/lib/recordedChecks/hostFence";
 
 import type { ProcessIdentity } from "@/lib/agent/registry";
 import { procBackend } from "@/lib/proc";
@@ -1285,9 +1281,6 @@ function threadStatus(value: unknown): ThreadStatus | null {
 /** One app-server connection with durable callbacks and event replay. */
 export class CodexAppServerHost implements EngineHost, TierCapableHost {
   readonly identity: CodexThreadIdentity;
-  private gateCheckRoot: GateCheckRoot | null = null;
-  private readonly gateCheckAbort = new AbortController();
-  private readonly gateCheckRequests = new Map<string | number, { turnId: unknown; abort: AbortController }>();
 
   private readonly child: CodexTransport;
   private readonly requestTimeoutMs: number;
@@ -1519,19 +1512,7 @@ export class CodexAppServerHost implements EngineHost, TierCapableHost {
   }
 
   private static async open(options: CodexAppServerHostOptions, threadId: string | null): Promise<CodexAppServerHost> {
-    const { withCodexCliLaunch } = await import("@/lib/codexUpdate/installation");
-    const launchBinary = options.launchBinary
-      ?? (options.spawnProcess && process.env.NODE_ENV === "test" ? "/fixture/codex" : options.binary ?? process.env.LLV_CODEX_BINARY ?? "codex");
-    let entered = false;
-    try {
-      return await withCodexCliLaunch(launchBinary, () => {
-        entered = true;
-        return this.openWithCliGuard(options, threadId);
-      });
-    } catch (error) {
-      if (!entered) options.releaseCleanup?.();
-      throw error;
-    }
+    return this.openWithCliGuard(options, threadId);
   }
 
   private static async openWithCliGuard(options: CodexAppServerHostOptions, threadId: string | null): Promise<CodexAppServerHost> {
@@ -1594,10 +1575,6 @@ export class CodexAppServerHost implements EngineHost, TierCapableHost {
       throw error;
     }
     const childEnv = { ...telegram.env };
-    const gateCheckLaunchRoot = childEnv.TMPDIR ?? os.tmpdir();
-    const gateCheckLaunchBinding = bindGateCheckRoot(gateCheckLaunchRoot);
-    if (gateCheckLaunchBinding) childEnv[GATE_CHECK_ROOT_IDENTITY_ENV] = gateCheckLaunchBinding.rootDirectoryIdentity;
-    else delete childEnv[GATE_CHECK_ROOT_IDENTITY_ENV];
     let child: CodexTransport;
     try {
       const spawnOptions = { cwd: options.cwd, env: childEnv, detached: true };
@@ -1614,10 +1591,6 @@ export class CodexAppServerHost implements EngineHost, TierCapableHost {
       throw error;
     }
     const provisional = new CodexAppServerHost(child, { threadId: threadId ?? "pending", path: null }, options);
-    provisional.gateCheckRoot = child instanceof CodexSocketTransport
-      ? socketGateCheckRoot({ endpoint: child.endpoint, process: { pid: child.pid,
-        startIdentity: child.startIdentity, bootEpoch: child.bootEpoch } }, options.socketOwner ? undefined : gateCheckLaunchBinding)
-      : gateCheckLaunchBinding;
     provisional.nativeQueueRequiresCanonicalValidation = threadId !== null;
     provisional.protocol = protocol;
     provisional.protocolVersion = protocol.version;
@@ -1718,7 +1691,6 @@ export class CodexAppServerHost implements EngineHost, TierCapableHost {
         })
         : await provisional.rpc("thread/start", {
           cwd: options.cwd,
-          ...(protocol.hasRequestField("thread/start", "dynamicTools") ? { dynamicTools: [gateCheckTool] } : {}),
           ...(options.serviceTier ? { serviceTier: options.serviceTier } : {}),
           ...(options.model ? { model: options.model } : {}),
           ...launchAccess,
@@ -3519,18 +3491,7 @@ export class CodexAppServerHost implements EngineHost, TierCapableHost {
   }
 
   private async releaseTransport(): Promise<void> {
-    const owner = this.exitProcess;
-    if (!owner) return this.releaseTransportFenced();
-    return withRecordedHostFence(owner, async () => {
-      if (!this.released && !this.reconnecting && recordedOwnerHeld(owner))
-        throw new Error("recorded check custody still requires this native host");
-      return this.releaseTransportFenced();
-    });
-  }
-
-  private async releaseTransportFenced(): Promise<void> {
     if (this.released) return;
-    this.gateCheckAbort.abort();
     this.settleArmedTierCut("host-gone");
     if (this.reconnecting) {
       this.disconnectSocketConnection();
@@ -4514,30 +4475,6 @@ export class CodexAppServerHost implements EngineHost, TierCapableHost {
     if (!method) return this.fail(new Error("Codex app-server message has no method"));
     const params = record(message.params) ?? {};
     if (typeof id === "number" || typeof id === "string") {
-      if (method === "item/tool/call" && params.tool === gateCheckTool.name) {
-        if (this.gateCheckRequests.has(id)) return;
-        const waitAbort = new AbortController();
-        this.gateCheckRequests.set(id, { turnId: params.turnId, abort: waitAbort });
-        const current = () => !this.dead && !this.released && !this.releasing
-          && params.threadId === this.identity.threadId && params.turnId === this.activeTurnId && this.writerFenceAllowsActuation();
-        const answer = async () => {
-          let result;
-          try {
-            decodeCodexServerRequest(this.protocol, id, method, params);
-            if (!current() || this.gateCheckRequests.size > 1) throw new Error("gate wait does not belong to the current native turn or another wait is active");
-            result = await runGateCheckTool(params.arguments, this.gateCheckRoot, AbortSignal.any([this.gateCheckAbort.signal, waitAbort.signal]));
-          } catch (error) {
-            result = { success: false, contentItems: [{ type: "inputText", text: safeError(error) }] };
-          }
-          if (!this.dead && !this.released && !this.releasing && this.writerFenceAllowsActuation()) {
-            if (!current()) result = { success: false, contentItems: [{ type: "inputText", text: "gate wait owner changed; result unknown" }] };
-            encodeCodexServerResponse(this.protocol, method, result, params);
-            this.write({ jsonrpc: "2.0", id, result });
-          }
-        };
-        void answer().catch(error => this.fail(new Error(safeError(error)))).finally(() => this.gateCheckRequests.delete(id));
-        return;
-      }
       const identity = codexRequestIdentity(this.callbackGeneration, method, id, params);
       const existing = [...this.callbackReceipts].find(([, receipt]) => sameCodexRequest(receipt.identity, identity));
       const requestDigest = codexRequestDigest(params);
@@ -4810,7 +4747,6 @@ export class CodexAppServerHost implements EngineHost, TierCapableHost {
       return;
     }
     if (method === "turn/completed" && turnId) {
-      for (const wait of this.gateCheckRequests.values()) if (wait.turnId === turnId) wait.abort.abort();
       const turn = record(params.turn);
       const status = terminalStatus(turn?.status);
       if (reconcileBufferedLifecycle) this.bufferedTerminalTurnIds.add(turnId);
@@ -4860,7 +4796,6 @@ export class CodexAppServerHost implements EngineHost, TierCapableHost {
   }
 
   private fail(error: Error, activeFlags: string[] = []): void {
-    this.gateCheckAbort.abort();
     if (this.dead || this.released) return;
     this.clearVoiceStreamTimers();
     this.dead = true;

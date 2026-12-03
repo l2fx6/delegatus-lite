@@ -203,10 +203,8 @@ function mount(files: FileEntry[], tasks: BoardTask[], archivedProjects: Readonl
       projectCatalog={[]}
       projectDisplayNames={NAMES}
       pipelines={[]}
-      workflows={[]}
       archivedProjects={archivedProjects}
       tasks={tasks}
-      flows={[]}
       loaded
       now={NOW}
       needsYouCounts={needsYouCounts}
@@ -230,9 +228,6 @@ function mountProjectBoard(): HTMLElement {
       groups={[]}
       manual={[]}
       files={[]}
-      flows={[]}
-      pipelines={[]}
-      tasks={[task("t-own", LEDGER, "inbox", "Reconcile the ledger export", null)]}
       allTasks={[task("t-own", LEDGER, "inbox", "Reconcile the ledger export", null)]}
       drafts={[]}
       now={NOW}

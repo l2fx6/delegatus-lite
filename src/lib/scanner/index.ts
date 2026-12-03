@@ -9,7 +9,6 @@ import { agentRegistry, RegistryReadError, resolveConversationAlias } from "../a
 import { registryRowProjection, type RegistryRowProjector } from "../agent/sqliteRegistryStore";
 import type { ViewerConversationId } from "../accounts/migration/contracts";
 import { forEachCooperatively, yieldToRuntime } from "../cooperative";
-import { tickPipelines } from "../pipelines/engine";
 import { notifyQuestion } from "../push";
 import { overlayControllerSessionTitles, sessionProjectProjection } from "../session/titleProjection";
 import { deputyConversationRefs } from "../orchestrator/deputies";
@@ -516,28 +515,6 @@ export async function reconcileFileControllers(
   await forEachCooperatively(entries, (entry) => {
     if ((entry.pendingQuestion || entry.waitingInput) && !routedToOthers(entry)) void notifyQuestion(entry);
   });
-  // A pass that finishes may still own a FIFO head a held pass needs.
-  // Keep pipeline admission polling until the shared scanner pass settles.
-  const controllers = [tickPipelines] as const;
-  const polling: (Promise<void> | null)[] = controllers.map(() => null);
-  const watch = setInterval(() => {
-    for (const [index, tick] of controllers.entries()) {
-      if (polling[index]) continue;
-      polling[index] = tick(entries).then(() => {})
-        .catch(error => { console.error("[scanner] work controller polling failed", error); })
-        .finally(() => { polling[index] = null; });
-    }
-  }, machineCpuPressurePollMs());
-  watch.unref();
-  try {
-    const results = await Promise.allSettled(controllers.map(tick => tick(entries)));
-    for (const result of results) if (result.status === "rejected") throw result.reason;
-  } finally {
-    // A timer may have started another pass; retain admission until it too
-    // settles, then leave no controller work behind this scanner pass.
-    while (polling.some(Boolean)) await Promise.all(polling);
-    clearInterval(watch);
-  }
   await yieldToRuntime();
   /* Canonical task membership (#1586): every root conversation the board draws
      belongs to a task. Placeholders are minted here, on the durable controller

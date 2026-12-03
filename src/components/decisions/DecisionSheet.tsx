@@ -1,25 +1,21 @@
 "use client";
 
 import { MessageCircleQuestionMark } from "lucide-react";
-import { useRef, useState } from "react";
+import { useRef } from "react";
 import { createPortal } from "react-dom";
 
 import { X } from "@/components/icons";
 import { Z } from "@/components/layers";
-import { MobileSheet } from "@/components/mobile/MobileSheet";
 import { useModalLayer } from "@/components/modalLayer";
-import { ReportLog } from "@/components/orchestrator/reportLog/ReportLog";
-import { useIsMobile } from "@/hooks/useIsMobile";
 import { useLocale } from "@/lib/i18n";
 
-import { DecisionList, DecisionTabs, useOpenDecisionCount, type DecisionTab } from "./DecisionColumn";
+import { DecisionList } from "./DecisionColumn";
 import { closeDecisionSheet, useDecisionSheet, type DecisionRequest } from "./decisionSurface";
 
 /*
  * Where a project's decisions open when no seat column of the project stands
- * on screen (docs/design/operator-decision-forms.md, variant 3): on the phone
- * a sheet with the column's two tabs, «Рішення» and «Звіти»; on the desktop a
- * dialog with the decisions alone. Mounted once, by the prototype review host.
+ * on screen (docs/design/operator-decision-forms.md, variant 3): a dialog with
+ * the decisions alone. Mounted once, by the prototype review host.
  */
 export function DecisionSheet() {
   const request = useDecisionSheet();
@@ -28,23 +24,7 @@ export function DecisionSheet() {
 }
 
 function OpenDecisionSheet({ request }: { request: DecisionRequest }) {
-  const { t } = useLocale();
-  const phone = useIsMobile();
-  const [tab, setTab] = useState<DecisionTab>("decisions");
-  const count = useOpenDecisionCount(request.project);
   const focus = request.reviewId ? { reviewId: request.reviewId, nonce: 1 } : null;
-  if (phone) {
-    return (
-      <MobileSheet name="decisions" title={t("decisions.listAria")} titleHidden onClose={closeDecisionSheet}>
-        <div data-decision-sheet={request.project} className="flex min-h-0 flex-col">
-          <DecisionTabs tab={tab} onTab={setTab} count={count} touch />
-          {tab === "decisions"
-            ? <DecisionList project={request.project} focus={focus} touch />
-            : <ReportLog key={request.project} project={request.project} variant="screen" />}
-        </div>
-      </MobileSheet>
-    );
-  }
   return <DecisionDialog request={request} focus={focus} />;
 }
 

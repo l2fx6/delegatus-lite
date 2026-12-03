@@ -82,26 +82,10 @@ export const LEGACY_COLLECTIONS: readonly LegacyCollectionEntry[] = [
     importAtActivation: async () => (await import("@/lib/push")).pushSentStore.importLegacy(statePath("push-sent.json"), { reconcile: true }),
     checkpointMirrorForDemotion: async () => (await import("@/lib/push")).pushSentStore.checkpointRollbackMirror(statePath("push-sent.json")),
   },
-  // Born in state.sqlite: its legacy file never existed, so the import reads empty.
-  {
-    collection: "voice_timers",
-    importAtActivation: async () => (await import("@/lib/voiceCompanion/voiceTimers")).voiceTimerStore.importLegacy(statePath("voice-timers.json"), { reconcile: true }),
-    checkpointMirrorForDemotion: async () => (await import("@/lib/voiceCompanion/voiceTimers")).voiceTimerStore.checkpointRollbackMirror(statePath("voice-timers.json")),
-  },
   {
     collection: "voice_timer_push",
     importAtActivation: async () => (await import("@/lib/push")).voiceTimerPushStore.importLegacy(statePath("voice-timer-push.json"), { reconcile: true }),
     checkpointMirrorForDemotion: async () => (await import("@/lib/push")).voiceTimerPushStore.checkpointRollbackMirror(statePath("voice-timer-push.json")),
-  },
-  {
-    collection: "review_loop_presets",
-    importAtActivation: async () => (await import("@/lib/flows/store")).presetStore.importLegacy(statePath("review-loop-presets.json"), { reconcile: true }),
-    checkpointMirrorForDemotion: async () => (await import("@/lib/flows/store")).presetStore.checkpointRollbackMirror(statePath("review-loop-presets.json")),
-  },
-  {
-    collection: "workflow_templates",
-    importAtActivation: async () => (await import("@/lib/workflows/store")).templateStore.importLegacy(statePath("workflow-templates.json"), { reconcile: true }),
-    checkpointMirrorForDemotion: async () => (await import("@/lib/workflows/store")).templateStore.checkpointRollbackMirror(statePath("workflow-templates.json")),
   },
   {
     collection: "role_presets",
@@ -117,16 +101,6 @@ export const LEGACY_COLLECTIONS: readonly LegacyCollectionEntry[] = [
     collection: "root_lineage",
     importAtActivation: async () => (await import("@/lib/root/store")).rootLineageStore.importLegacy(statePath("root-lineage.json"), { reconcile: true }),
     checkpointMirrorForDemotion: async () => (await import("@/lib/root/store")).rootLineageStore.checkpointRollbackMirror(statePath("root-lineage.json")),
-  },
-  {
-    collection: "telegram_reports",
-    importAtActivation: async () => (await import("@/lib/telegram/reportStore")).telegramReportStore.importLegacy(statePath("telegram/reports.json"), { reconcile: true }),
-    checkpointMirrorForDemotion: async () => (await import("@/lib/telegram/reportStore")).telegramReportStore.checkpointRollbackMirror(statePath("telegram/reports.json")),
-  },
-  {
-    collection: "telegram_registrations",
-    importAtActivation: async () => (await import("@/lib/telegram/hostRegistration")).telegramRegistrationStore.importLegacy(statePath("telegram/registrations.json"), { reconcile: true }),
-    checkpointMirrorForDemotion: async () => (await import("@/lib/telegram/hostRegistration")).telegramRegistrationStore.checkpointRollbackMirror(statePath("telegram/registrations.json")),
   },
   // Slice 6; inventory: docs/design/state-sqlite-slice-6.md.
   {

@@ -1,9 +1,8 @@
 import { workspaceRoute } from "@/lib/team/workspaceRoute";
 import { NextRequest, NextResponse } from "next/server";
 
-import { feedPathAllowed } from "@/lib/externalRelay/feedAccess";
 import { readTailChunk } from "@/lib/logRead";
-import { MAX_CHUNK } from "@/lib/scanner/roots";
+import { MAX_CHUNK, pathAllowed } from "@/lib/scanner/roots";
 import type { ApiError, LogChunk } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -51,7 +50,7 @@ async function workspacePOST(req: NextRequest): Promise<NextResponse<{ chunks: R
   }
   const chunks: Record<string, LogChunk | ApiError> = {};
   let budget = BATCH_BUDGET;
-  const allowed = feedPathAllowed(req);
+  const allowed = pathAllowed;
   /* Sequential on purpose: the byte budget is spent in request order, and a
      dozen warm stat+read pairs cost far less than the parallelism would win. */
   for (const { id, path, offset } of parseReqs(body)) {

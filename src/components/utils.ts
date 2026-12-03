@@ -220,3 +220,10 @@ export function engineBadgeFor(engine: string) {
 export function engineBadge(file: FileEntry) {
   return engineBadgeFor(file.engine);
 }
+
+/** Deterministic hue [0,360) from an id: a stable tint per account or group. */
+export function hueFromId(id: string): number {
+  let hash = 0;
+  for (let i = 0; i < id.length; i += 1) hash = (hash * 31 + id.charCodeAt(i)) % 360;
+  return ((hash % 360) + 360) % 360;
+}

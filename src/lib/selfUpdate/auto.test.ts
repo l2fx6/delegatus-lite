@@ -1402,7 +1402,6 @@ test("cold recovery renews an expired drain before autonomous controllers start"
   try {
     await startCurrentReleaseControllers({ LLV_ACCOUNT_CONTROLLER_DISABLED: "1" }, {
       loadSelfUpdateAuto: async () => ({ startSelfUpdateAuto: () => service.startAuto() }),
-      loadFlowPipelineController: async () => ({ startFlowPipelineController: () => { heldAtAdmission.push(!!activeDrain(file, h.deps.now())); } }),
       loadSeatTick: async () => ({ startSeatTick: () => { heldAtAdmission.push(!!activeDrain(file, h.deps.now())); return true; } }),
       loadAccountMigrationController: async () => ({ startAccountMigrationController: async () => {} }),
     });

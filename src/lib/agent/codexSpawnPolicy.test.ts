@@ -9,7 +9,6 @@ import path from "node:path";
 import { createInterface } from "node:readline";
 import { CODEX_SINGLE_AGENT_FEATURES, codexSubagentArgs, codexSubagentConfig, parseCodexFeatures, readCodexFeatures, setCodexFeatureReaderForTest } from "./codexSpawnPolicy";
 import { reviewerCommand, prepareHeadlessPublication } from "./headless";
-import { buildEphemeralCommand } from "./ephemeral";
 import { prepareAgentPublicationSpec, resumeSpecForSession, freshSpecFor, withSpawnCapability, shellQuote } from "./cli";
 import { sendShellCommandToPane } from "@/lib/tmux";
 import type { AccountContext } from "@/lib/accounts/contracts";
@@ -260,7 +259,7 @@ test("host-namespace discovery keeps shim HOME and isolates config on the shared
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-for (const policy of ["old", "denied", "allowed", "headless", "ephemeral", "terminal-denied", "terminal-allowed", "resume-denied", "resume-allowed"] as const) {
+for (const policy of ["old", "denied", "allowed", "headless", "terminal-denied", "terminal-allowed", "resume-denied", "resume-allowed"] as const) {
   test.skipIf((policy.startsWith("terminal-") || policy.startsWith("resume-")) && spawnSync("tmux", ["-V"]).status !== 0)(`installed v2 router checks ${policy} with product launch arguments`, async () => {
   const binary = process.env.LLV_CODEX_BINARY ?? "codex";
   const prompt = "Return fixture complete.";
@@ -340,15 +339,6 @@ for (const policy of ["old", "denied", "allowed", "headless", "ephemeral", "term
         const built = await prepareHeadlessPublication(reviewerCommand({ engine: "codex", model: model.slug, effort: "high" },
           "Return fixture complete.", path.join(root, "answer.txt"), root, { home: codexHome, managed: true }, undefined, undefined,
           { sandbox: "read-only" }), root);
-        command = built.command; argv = [...built.args, ...providerArgs]; childEnv = built.env; stdin = built.stdin;
-      } else if (policy === "ephemeral") {
-        const built = buildEphemeralCommand({ key: "fixture", engine: "codex", model: model.slug, effort: "high",
-          account: { engine: "codex", accountId: "fixture", kind: "managed", home: codexHome, transcriptRoot: codexHome, env } as AccountContext,
-          prompt, schema: { type: "object", properties: { answer: { type: "string" } }, required: ["answer"], additionalProperties: false },
-          runDir: root, hardCapMs: 60000 });
-        // Exercise the exact product argv with a hostile v2 catalog too. The
-        // answer catalog normally strips v2, which must not mask policy loss.
-        fs.writeFileSync(path.join(root, "catalog.json"), JSON.stringify({ models: [model] }));
         command = built.command; argv = [...built.args, ...providerArgs]; childEnv = built.env; stdin = built.stdin;
       } else if (policy.startsWith("resume-")) {
         // Seed the recorded v2 selection without creating any native agents.
@@ -451,7 +441,7 @@ for (const policy of ["old", "denied", "allowed", "headless", "ephemeral", "term
       expect(requests).toBe(1);
       const allowed = ["old", "allowed"].includes(policy);
       for (const name of collaboration) expect(tools.has(name)).toBe(allowed);
-      if (policy !== "ephemeral") expect(tools.has("exec_command")).toBe(true);
+      expect(tools.has("exec_command")).toBe(true);
     } finally {
       clearTimeout(timer);
       if (!reaped) { await stopFixtureTree(child); await completed.catch(() => {}); }

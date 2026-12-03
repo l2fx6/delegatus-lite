@@ -207,9 +207,6 @@ function mount(files: FileEntry[] = [alphaOf(), betaOf()], manual?: string[], ex
     root.render(
       <ProjectDashboard
         files={files}
-        flows={[]}
-        pipelines={[]}
-        workflows={[]}
         tasks={[]}
         project={PROJECT}
         loaded

@@ -93,8 +93,7 @@ function bindings(
     completedFileScan: async () => ({ snapshot: { files: [], projectCatalog: [], complete: true } }),
     listFiles: async () => [reviewerFile],
     loadTasks: () => [task],
-    getPipelines: () => ({ pipelines: [{ id: "pipeline_1", project: "pipeline-project" }] }),
-    getFlowsWithPresets: () => ({ flows: [{ id: "flow_1", project: "flow-project" }] }),
+    listPipelineRecords: () => [{ id: "pipeline_1", project: "pipeline-project" }],
     adoptRootSession,
     attentionAuthority,
     /* The real one: it resolves the state path per call, so the sandbox set in
@@ -263,7 +262,6 @@ test("every target kind the server can attribute resolves its own project", asyn
     for (const [key, target, project] of [
       ["pipeline", { kind: "pipeline", pipelineId: "pipeline_1" }, "pipeline-project"],
       ["stage", { kind: "stage", pipelineId: "pipeline_1", stageId: "review" }, "pipeline-project"],
-      ["flow", { kind: "flowRound", flowId: "flow_1", round: 2 }, "flow-project"],
       ["task", { kind: "task", taskId: "task_1" }, "other-project"],
       ["point", { kind: "point", project: "geometric", x: 10, y: 20 }, "geometric"],
     ] as const) {

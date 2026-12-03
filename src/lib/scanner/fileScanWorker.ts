@@ -6,10 +6,9 @@ import { performanceSpans } from "@/lib/performanceSpans";
 import { deadlineSignal, systemScheduler, type DeadlineScheduler } from "@/lib/deadline";
 import { withViewerOperation } from "@/lib/viewerLoopMonitor";
 import { endLeasedHelper, leasedHelperInput, spawnLeasedHelper } from "@/lib/helperLease";
-import { scheduleTranscriptIndex, type TranscriptIndexFeed } from "@/lib/search/transcriptFeed";
 
 import type { FileCatalogScan, FileScanOptions } from "./index";
-import { transcriptIndexFeed } from "./discover";
+import { transcriptIndexFeed, type TranscriptIndexFeed } from "./discover";
 import { conversationSearchProjection } from "./conversationSearchProjection";
 import {
   beginProjectCatalogScan,
@@ -298,7 +297,7 @@ function collectFileScanAttempt(
           publishConversationCatalogForScan(completedConversationCatalog!, catalogScanToken, completed!.complete));
         if (currentScan) {
           if (completed!.complete) void conversationSearchProjection().prepare(completedConversationCatalog!).catch(() => undefined);
-          (runtime.transcriptIndexScheduler ?? scheduleTranscriptIndex)(
+          runtime.transcriptIndexScheduler?.(
             performanceSpans.sync("transcript.feed", () =>
               transcriptIndexFeed(completedConversationCatalog!, completed!.complete, undefined, listedAt)),
           );

@@ -10,8 +10,6 @@ import type { RegistryFile } from "@/lib/agent/registry";
 import { admittedRecords } from "../../../bin/self-update-supervisor.mjs";
 import { pipelineRegistryHealth } from "@/lib/pipelines/store";
 import type { RegistryRecordIssue } from "@/lib/state/registryRecords";
-import type { Flow, Round } from "@/lib/flows/types";
-import { flowAwaitingAdmission } from "./drain";
 import type { StoredViewSession } from "@/lib/view/types";
 import type { Snapshot } from "./types";
 
@@ -134,7 +132,7 @@ export interface OwnerlessReading extends OwnerPlace {
   tail?: TailReading | null;
 }
 
-/** One probe's census of owners, and the lookups a stage, a flow and a
+/** One probe's census of owners, and the lookups a stage and a
     journal row are judged through. */
 export interface OwnerCensusReading {
   /** Every owner the turn pass judges. */
@@ -164,15 +162,11 @@ export interface QuietPorts {
       further. A reading that throws holds admission through `unreadable`. */
   owners?(sessions: readonly RuntimeOwnerSession[], probe: object, read?: OwnerRead): Promise<OwnerCensusReading>;
   pipelines(): readonly Pipeline[];
-  flows?(): readonly Flow[];
   presence(now: number): readonly StoredViewSession[];
   memoryAvailableMb?(): number | Promise<number>;
   controllerIdle?(): Promise<boolean>;
   registryHealth?(): RegistryRecordIssue[];
   controllerBusyReason?(): Promise<BusyReason | null>;
-  /** The process a headless review round records, for a round that names no
-      conversation: `gone` only on proof, as `headlessRoundProcess` gives it. */
-  reviewerProcess?(round: Pick<Round, "reviewerPid" | "reviewerIdentity">): "alive" | "gone" | "unproven";
   seats?(): readonly { conversationId: string; project: string }[];
 }
 
@@ -210,65 +204,7 @@ function displayId(item: OwnerPlace): string {
 
 const isOwner = (item: OwnerReading | OwnerlessReading): item is OwnerReading => "process" in item;
 
-/**
- * A reviewer a review stage's flow has launched, when the attempt may not name
- * it. Findings and a new round do not prove that a previous reviewer exited.
- * Bound historical owners are read through the common evidence reader, and
- * unbound recorded processes retain custody until proof of death or reuse.
- *
- * `dispatching` is a round whose launch has started and has no conversation to
- * ask about yet, so it holds the stage. The one thing that ends that hold is
- * the process the round itself records: once that process is proven gone the
- * round has no owner, and the launch markers left beside it say nothing more.
- */
-function reviewRoundOwner(flow: Flow, round: Round, attemptConversationId: string | null, reviewerProcess: QuietPorts["reviewerProcess"]): { conversationId: string; artifactPath: string | null; historical: boolean } | "dispatching" | "gone" | null {
-  const historical = round !== flow.rounds.at(-1);
-  // A bound host can still be running after findings arrive, including a
-  // reviewer whose process is recorded only by the registry.
-  if (round.reviewerConversationId) {
-    return round.reviewerConversationId === attemptConversationId ? null
-      : { conversationId: round.reviewerConversationId, artifactPath: round.reviewerPath ?? null, historical };
-  }
-  const recordedProcess = Number.isInteger(round.reviewerPid) && (round.reviewerPid ?? 0) > 0;
-  // A materialized path can outlive both its binding and recorded process.
-  // The common reader lets a replacement host retain its ownership.
-  if (round.reviewerPath) {
-    return { conversationId: `flow:${flow.id}:round:${round.n}:reviewer`, artifactPath: round.reviewerPath, historical };
-  }
-  // A parked flow can still own a reviewer. Only active dispatch phases
-  // receive protection from launch markers without a recorded process.
-  if (!recordedProcess && (historical || round.verdict || (flow.state !== "spawning" && flow.state !== "reviewing"))) return null;
-  if (reviewerProcess?.(round) === "gone") return "gone";
-  return round.spawnStartedAt || round.launchId || round.sessionId || round.reviewerPath || round.reviewerPane || round.reviewerPid != null
-    ? "dispatching" : null;
-}
-
 type StageOwner = { conversationId: string; artifactPath: string | null; historical?: boolean };
-
-/** Flow custody survives a parent cursor parking, completing or disappearing. */
-function flowCustody(flow: Flow | undefined, attemptConversationId: string | null, reviewerProcess: QuietPorts["reviewerProcess"]) {
-  const owners: StageOwner[] = [];
-  let dispatching = false;
-  let currentRoundGone = false;
-  if (flow) for (const round of flow.rounds) {
-    const owner = reviewRoundOwner(flow, round, attemptConversationId, reviewerProcess);
-    if (owner === "dispatching") dispatching = true;
-    else if (owner === "gone") currentRoundGone ||= round === flow.rounds.at(-1);
-    else if (owner) owners.push(owner);
-  }
-  // The review attempt can still name its reviewer while the implementer fixes.
-  const phase = flow?.pausedState ?? flow?.state;
-  const review = flow?.rounds.at(-1);
-  const fixingDecision = phase === "needs_decision" && review?.verdict === "REQUEST_CHANGES" && review.relayedAt;
-  if (flow && (flow.implementerConversationId || flow.implementerPath)
-    && (["waiting_ready", "fixing", "relaying"].includes(phase ?? "") || fixingDecision)) {
-    owners.push({ conversationId: flow.implementerConversationId ?? `flow:${flow.id}:implementer`, artifactPath: flow.implementerPath });
-  }
-  // Accepted delivery retains custody until its controller settles it.
-  const relayInFlight = Boolean(review?.relayPendingSettlement
-    || (phase === "relaying" && review?.relayStartedAt && !review.relayedAt));
-  return { owners, dispatching, currentRoundGone, relayInFlight };
-}
 
 /* When each unresolved id or settled stage owner was first seen, per set of
    ports: one for the life of the Viewer in production, a fresh one for each
@@ -307,7 +243,6 @@ export async function probeQuiet(snapshot: Snapshot, ports: QuietPorts, now: num
   try {
     blockers.registryIssues = (ports.registryHealth ?? pipelineRegistryHealth)();
     const pipelines = ports.pipelines();
-    const flows = ports.flows?.() ?? [];
     // A stage can predate its transcript binding. Read the journal before
     // judging owners so its path protects the stage in this probe; an earlier
     // pathless reading must not hide that evidence. The first row wins.
@@ -318,7 +253,6 @@ export async function probeQuiet(snapshot: Snapshot, ports: QuietPorts, now: num
       if (session.artifactPath && !journalPaths.has(session.conversationId)) journalPaths.set(session.conversationId, session.artifactPath);
     }
     const stages: BlockingStage[] = [];
-    const checkedFlows = new Set<string>();
     const unresolved = new Set<string>();
     const settled = new Set<string>();
     const held = new Set<string>();
@@ -405,62 +339,30 @@ export async function probeQuiet(snapshot: Snapshot, ports: QuietPorts, now: num
       if (pipeline.state !== "running" || !cursor || !["spawning", "running", "reviewing", "committing"].includes(cursor.state)) continue;
       const attempt = pipeline.runs?.find((run) => run.stageId === cursor.stageId)?.attempts.findLast((attempt) => !attempt.historical);
       const conversationId = attempt?.conversationId ?? null;
-      const flow = cursor.state === "reviewing" && attempt?.flowId
-        ? flows.find((flow) => flow.id === attempt.flowId) : undefined;
-      const awaitingAdmission = draining && !!flow && flowAwaitingAdmission(flow);
       // Reserved custody has no engine yet. The drain holds it before claiming
       // an owner; a claimed/reserving/dispatching launch still blocks admission.
       const heldReservation = draining && cursor.state === "spawning" && attempt?.activation?.phase === "reserved"
         && !attempt.activation.owner && !attempt.launchId && !conversationId;
       if (heldReservation && !attempt?.agentPath) continue;
       if (["running", "reviewing"].includes(cursor.state) || heldReservation) {
-        const { owners, dispatching, currentRoundGone, relayInFlight } = flowCustody(flow, conversationId, ports.reviewerProcess);
-        if (flow) checkedFlows.add(flow.id);
+        const owners: StageOwner[] = [];
         const attemptOwnerId = conversationId ?? `stage:${pipeline.id}:${cursor.stageId}:attempt:${attempt?.n ?? 0}`;
         if (conversationId || attempt?.agentPath) owners.push({ conversationId: attemptOwnerId, artifactPath: attempt?.agentPath ?? null });
         // A stage without a binding or readable transcript is an unresolved
         // owner too. Keep its identity stable across probes so its bound ages.
-        if (!owners.length && !dispatching && !currentRoundGone && !awaitingAdmission) {
+        if (!owners.length) {
           owners.push({ conversationId: attemptOwnerId, artifactPath: null });
         }
         // Every owner is asked, so each unresolved one starts its bound now.
-        // The first review attempt may have no binding yet. A proven-gone
-        // round releases it; absence of any owner evidence proves nothing.
-        // A held next action owns no work, but the reviewer can still be
-        // running after its findings moved the flow to relaying. Read every
-        // existing owner before discounting the held action. A settled owner
-        // needs no verdict-collection grace here: that action is already held.
-        let released = !relayInFlight && !dispatching && (awaitingAdmission || owners.length > 0 || currentRoundGone);
+        let released = owners.length > 0;
         for (const owner of owners) {
           const { verdict, since } = await judgeStageOwner(owner);
-          if (verdict === "blocks" || verdict === "pending" || (verdict !== "released" && !((awaitingAdmission || owner.historical) && verdict === "settled")
+          if (verdict === "blocks" || verdict === "pending" || (verdict !== "released" && !(owner.historical && verdict === "settled")
             && !pastBound(owner.conversationId, verdict, verdict === "unresolved" ? since : null))) released = false;
         }
         if (released) continue;
       }
       stages.push({ pipelineId: pipeline.id, stageId: cursor.stageId, cursor: cursor.state, task: (pipeline.task ?? "").split("\n")[0]!.slice(0, 80), conversationId, ...stageNames(pipeline, cursor.stageId) });
-    }
-    for (const flow of flows) {
-      if (checkedFlows.has(flow.id)) continue;
-      const { owners, dispatching, relayInFlight } = flowCustody(flow, null, ports.reviewerProcess);
-      let blocks = dispatching || relayInFlight;
-      for (const owner of owners) {
-        const { verdict, since } = await judgeStageOwner(owner);
-        // Parked/finished flows have no verdict collection to wait for. Unknown
-        // ownership keeps the same diagnostic bound as an active stage.
-        const collecting = flow.state === "reviewing" && !owner.historical;
-        if (verdict === "blocks" || verdict === "pending" || (verdict === "unresolved" && !pastBound(owner.conversationId, "unresolved", since))
-          || (verdict === "settled" && collecting && !pastBound(owner.conversationId, "settled"))) blocks = true;
-      }
-      if (!blocks) continue;
-      const parent = pipelines.find((pipeline) => pipeline.runs?.some((run) => run.attempts.some((attempt) => attempt.flowId === flow.id)));
-      const run = parent?.runs?.find((run) => run.attempts.some((attempt) => attempt.flowId === flow.id));
-      const pipelineId = parent?.id ?? `flow:${flow.id}`;
-      const stageId = run?.stageId ?? "review";
-      if (!stages.some((stage) => stage.pipelineId === pipelineId && stage.stageId === stageId)) {
-        stages.push({ pipelineId, stageId, cursor: flow.state, task: (parent?.task ?? flow.stateDetail ?? "").split("\n")[0]!.slice(0, 80),
-          conversationId: owners[0]?.conversationId ?? null, ...(parent ? stageNames(parent, stageId) : { project: null, roleId: null, taskId: null }) });
-      }
     }
     blockers.stages = stages.length;
     work.push(...stages.map((stage) => `stage:${stage.pipelineId}:${stage.stageId}:${stage.conversationId ?? ""}`));
@@ -589,18 +491,11 @@ export function quietStartEvidence(ports: QuietPorts): string[] | null {
     for (const pipeline of ports.pipelines()) for (const run of pipeline.runs ?? []) for (const attempt of run.attempts) {
       add(["pipeline", pipeline.id, run.stageId, attempt.n], [attempt.launchId, attempt.conversationId, attempt.agentPath, attempt.flowId]);
     }
-    for (const flow of ports.flows?.() ?? []) {
-      add(["flow", flow.id], [flow.implementerConversationId, flow.implementerPath]);
-      for (const round of flow.rounds ?? []) add(["round", flow.id, round.n],
-        [round.launchId, round.sessionId, round.spawnStartedAt, round.reviewerConversationId, round.reviewerPath,
-          round.reviewerPid, round.reviewerIdentity, round.relayStartedAt]);
-    }
     return starts;
   } catch { return null; }
 }
 
-/** What a synchronous fence compares across an awaited read: the stages and
-    flow rounds that are filed, by launch, and the operator's last interaction.
+/** What a synchronous fence compares across an awaited read: the stages that are filed, by launch, and the operator's last interaction.
     A stage's progress notes and a tab's heartbeat are traffic of work already
     admitted, so neither is part of it. */
 export function quietDispatchVersion(ports: QuietPorts | undefined, now: number): string | null {
@@ -610,13 +505,6 @@ export function quietDispatchVersion(ports: QuietPorts | undefined, now: number)
       const attempt = pipeline.runs?.find((run) => run.stageId === pipeline.cursor?.stageId)?.attempts.findLast((attempt) => !attempt.historical);
       return [pipeline.id, pipeline.state, pipeline.cursor?.stageId, pipeline.cursor?.state, attempt?.conversationId, attempt?.agentPath, attempt?.launchId, attempt?.flowId, attempt?.activation?.phase];
     });
-    const rounds = ports.flows?.().map((flow) => {
-      const round = flow.rounds?.at(-1);
-      return [flow.id, flow.state, flow.pausedState, flow.implementerConversationId, flow.implementerPath,
-        flow.rounds?.map((owner) => [owner.reviewerConversationId, owner.reviewerPath, owner.reviewerPid, owner.reviewerIdentity]),
-        flow.rounds?.length, round?.launchId, round?.sessionId, round?.spawnStartedAt,
-        round?.relayStartedAt, round?.relayPendingSettlement, round?.relayedAt];
-    });
-    return JSON.stringify([ports.dispatchVersion?.(), stages, rounds, ports.presence(now).map((session) => [session.viewSessionId, session.lastInteractionAt])]);
+    return JSON.stringify([ports.dispatchVersion?.(), stages, ports.presence(now).map((session) => [session.viewSessionId, session.lastInteractionAt])]);
   } catch { return null; }
 }

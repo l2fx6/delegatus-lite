@@ -81,8 +81,6 @@ function snapshot(
     attentions: [],
     recentOperations: [],
     edges: [],
-    flows: [],
-    workflows: [],
     tasks: [],
     deployments: [],
   };

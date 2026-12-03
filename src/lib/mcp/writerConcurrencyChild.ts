@@ -4,14 +4,6 @@ import path from "node:path";
 import { NextRequest } from "next/server";
 import type { StateLockHolder } from "@/lib/blockingWaits";
 
-// The benchmark already requires an owned PID namespace. Load its Viewer
-// before the barrier fixture, whose parent polling is synchronous test work.
-if (process.env.MCP_BENCH_CHILD) {
-  await (await import("../../../scripts/mcp-state-writer-benchmark")).stateWriterChild(process.env.MCP_BENCH_CHILD);
-  if (process.env.MCP_BENCH_CHILD === "seed") process.exit(0);
-  await new Promise(() => {});
-}
-
 const { waitForFixtureFile } = await import("./fixtureBarrier");
 
 if (process.env.LLV_TASK_EXECUTOR_HTTP_PARTIAL) {
@@ -69,7 +61,6 @@ if (process.env.LLV_WRITER_OBSERVER_CONTROL) {
   const filename = process.env.LLV_WRITER_DATABASE!;
   const mode = process.env.LLV_WRITER_OBSERVER_CONTROL;
   if (mode === "lease-hold" || mode === "lease-wait") {
-    if (process.env.MCP_SQL_EVENTS) await (await import("../../../scripts/sqlite-observer")).observeLeases();
     const { SqliteStateCollection, initializeStateCollections } = await import("@/lib/state/sqliteStateStore");
     initializeStateCollections(filename, [{ collection: "observer", schemaVersion: 1, migrationId: "fixture", key: (row: { id: string }) => row.id, loadRecords: () => [] }]);
     const collection = new SqliteStateCollection<{ id: string }>(filename, { collection: "observer", schemaVersion: 1, busyMessage: "fixture lease held", key: row => row.id, decode: value => value as { id: string }, clone: structuredClone });
@@ -197,28 +188,6 @@ if (kind === "task") {
     });
   } as typeof patchSync;
 }
-if (kind === "pipeline") {
-  const { SqliteStateCollection } = await import("@/lib/state/sqliteStateStore");
-  const mutate = SqliteStateCollection.prototype.mutate;
-  SqliteStateCollection.prototype.mutate = function gatedMutation(this: InstanceType<typeof SqliteStateCollection>, operation, ...args) {
-    return mutate.call(this, (records, persist) => {
-      holdAfterRead();
-      return operation(records, persist);
-    }, ...args);
-  } as typeof mutate;
-  const boundedPatch = SqliteStateCollection.prototype.boundedPatch;
-  SqliteStateCollection.prototype.boundedPatch = function gatedCreate(this: InstanceType<typeof SqliteStateCollection>, limit, operation, ...args) {
-    return boundedPatch.bind(this)(limit, (tx) => operation({
-      ...tx,
-      pipelineLookup: (query) => {
-        const result = tx.pipelineLookup(query);
-        holdAfterRead();
-        return result;
-      },
-    }), ...args);
-  } as typeof boundedPatch;
-}
-
 if (kind === "task" && operation === "create" && writer === "http") {
   const input = { project: "viewer", text: `${writer} task`, placement: "unplaced" as const, clientRequestId: `${writer}-task-request` };
   const { POST } = await import("@/app/api/tasks/route");
@@ -246,45 +215,6 @@ if (kind === "task" && operation === "create" && writer === "http") {
     taskId: "task-mcp",
     text: "mcp updated task",
     clientRequestId: "mcp-task-update-request",
-  });
-} else if (kind === "pipeline" && operation === "create" && writer === "http") {
-  const input = { task: `${writer} pipeline`, src: creatorPath, repoDir: process.cwd(), autoStart: false, stages: [] };
-  const { POST } = await import("@/app/api/pipelines/route");
-  const { soloBrowserSession } = await import("@/lib/agent/operatorSession");
-  const response = await POST(new NextRequest("http://127.0.0.1/api/pipelines", {
-    method: "POST",
-    headers: { cookie: `llv_operator=${soloBrowserSession()}`, host: "127.0.0.1", "content-type": "application/json" },
-    body: JSON.stringify(input),
-  }));
-  if (!response.ok) throw new Error(`HTTP pipeline create failed: ${response.status} ${await response.text()}`);
-} else if (kind === "pipeline" && operation === "create" && writer === "mcp") {
-  const { viewerMcpBindings } = await import("./bindings");
-  await viewerMcpBindings().create_pipeline({
-    task: `${writer} pipeline`,
-    src: creatorPath,
-    repoDir: process.cwd(),
-    autoStart: false,
-    stages: [],
-    clientRequestId: `${writer}-pipeline-request`,
-  });
-} else if (kind === "pipeline" && operation === "transition" && writer === "http") {
-  const { registerPipelineTick } = await import("@/lib/pipelines/controllerSignal");
-  registerPipelineTick(async () => {});
-  const { PATCH } = await import("@/app/api/pipelines/[id]/route");
-  const response = await PATCH(new NextRequest("http://127.0.0.1/api/pipelines/pipeline-http", {
-    method: "PATCH",
-    headers: { host: "127.0.0.1", "content-type": "application/json" },
-    body: JSON.stringify({ action: "start" }),
-  }), { params: Promise.resolve({ id: "pipeline-http" }) });
-  if (!response.ok) throw new Error(`HTTP pipeline transition failed: ${response.status} ${await response.text()}`);
-} else if (kind === "pipeline" && operation === "transition" && writer === "mcp") {
-  const { registerPipelineTick } = await import("@/lib/pipelines/controllerSignal");
-  registerPipelineTick(async () => {});
-  const { viewerMcpBindings } = await import("./bindings");
-  await viewerMcpBindings().pipeline_action({
-    pipelineId: "pipeline-mcp",
-    action: "start",
-    clientRequestId: "mcp-pipeline-transition-request",
   });
 } else {
   throw new Error(`unknown writer: ${kind}/${operation}/${writer}`);

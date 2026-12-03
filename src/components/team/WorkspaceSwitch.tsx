@@ -5,7 +5,6 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, 
 import { createPortal } from "react-dom";
 
 import { Z } from "@/components/layers";
-import { MobileSheetRow } from "@/components/mobile/MobileSheet";
 import { BAR_MENU_ROW } from "@/components/ProjectBar";
 import { useLocale, type TFunction } from "@/lib/i18n";
 import { MEMBER_COLOR_HEX, type MemberColor, type Workspace } from "@/lib/team/contract";
@@ -273,69 +272,3 @@ export function MoveToMenu({ workspaces, exclude = null, anchor, onPick, onClose
 }
 
 export const WORKSPACE_MENU_LABEL = MENU_LABEL;
-
-/**
- * P2: the first rows of the phone's project sheet. The current workspace, a
- * tap away from the list of the others; for the owner, the settings of the
- * one chosen and a new one.
- */
-export function MobileWorkspaceSwitch({ state, counts, expanded, onToggle }: {
-  state: WorkspaceRailState;
-  counts: WorkspaceCounts;
-  expanded: boolean;
-  onToggle: () => void;
-}) {
-  const { t } = useLocale();
-  const current = currentWorkspace(state);
-  const owner = state.view.canManage;
-  const dot = (color: MemberColor) => <span className="flex h-[18px] w-[18px] items-center justify-center"><WorkspaceDot color={color} size={12} /></span>;
-  const check = <Check className="h-[18px] w-[18px] text-accent" aria-hidden />;
-  return (
-    <>
-      <MobileSheetRow
-        icon={current ? dot(current.color) : <Folders className="h-[18px] w-[18px]" aria-hidden />}
-        label={
-          <span className="flex min-w-0 flex-col">
-            <span className="truncate">{current ? current.name : t("workspaces.all")}</span>
-            <span className="text-label font-medium text-muted">{t("workspaces.label")}</span>
-          </span>
-        }
-        attrs={{ "data-mobile2-workspace": expanded ? "open" : "closed" }}
-        ariaLabel={t("workspaces.current", { name: current ? current.name : t("workspaces.all") })}
-        trailing={expanded ? <ChevronDown className="h-4 w-4" aria-hidden /> : <ChevronRight className="h-4 w-4" aria-hidden />}
-        onSelect={onToggle}
-      />
-      {expanded ? (
-        <div data-mobile2-workspace-list="" className="pl-6">
-          <MobileSheetRow
-            icon={<Folders className="h-[18px] w-[18px]" aria-hidden />}
-            label={t("workspaces.all")}
-            role="menuitemradio"
-            checked={!current}
-            attrs={{ "data-mobile2-workspace-option": ALL_WORKSPACES }}
-            trailing={<><span>{t("mobile2.projects.count", { count: counts.all })}</span>{!current ? check : null}</>}
-            onSelect={() => state.choose(ALL_WORKSPACES)}
-          />
-          {state.view.workspaces.map((workspace) => (
-            <MobileSheetRow
-              key={workspace.id}
-              icon={dot(workspace.color)}
-              label={workspace.name}
-              role="menuitemradio"
-              checked={current?.id === workspace.id}
-              attrs={{ "data-mobile2-workspace-option": workspace.id }}
-              trailing={<><span>{t("mobile2.projects.count", { count: counts.byWorkspace.get(workspace.id) ?? 0 })}</span>{current?.id === workspace.id ? check : null}</>}
-              onSelect={() => state.choose(workspace.id)}
-            />
-          ))}
-          {owner && current ? (
-            <MobileSheetRow icon={<SlidersHorizontal className="h-[18px] w-[18px]" aria-hidden />} label={t("workspaces.settings")} attrs={{ "data-mobile2-workspace-link": "settings" }} onSelect={() => state.leave(WORKSPACE_PATHS.page(current.id))} />
-          ) : null}
-          {owner ? (
-            <MobileSheetRow icon={<Plus className="h-[18px] w-[18px]" aria-hidden />} label={t("workspaces.new")} attrs={{ "data-mobile2-workspace-link": "create" }} onSelect={() => state.leave(WORKSPACE_PATHS.create)} />
-          ) : null}
-        </div>
-      ) : null}
-    </>
-  );
-}

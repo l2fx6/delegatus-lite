@@ -8,7 +8,6 @@ import { assertStructuredTextEnvelope } from "@/lib/runtime/structuredContent";
 const admitted: { text: string; images?: unknown[] }[] = [];
 setConversationHostDependenciesForTests({
   completedFileScan: async () => ({ snapshot: { files: [] } }) as never,
-  recordOperatorRequest: () => null,
   collectImagePayloads: body => ({ images: (body as { images?: never[] }).images ?? [], error: null }),
   enqueueStructuredMessage: async input => {
     assertStructuredTextEnvelope(input.text);

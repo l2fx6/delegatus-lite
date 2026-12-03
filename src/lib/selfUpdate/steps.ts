@@ -14,7 +14,7 @@ import { recordHelperGroup } from "@/lib/helperLease";
 import { wrapReleaseCommand, wrapWorkCommand } from "@/lib/runtime/cpuPlacement";
 import { machineCpuPressureGate, waitForCpuPressure, type CpuPressureGate } from "@/lib/runtime/cpuPressure";
 import { runGit, TIP_REF } from "./git";
-import { classifyStatus, disposableIgnoredPath } from "@/lib/pipelines/worktreeSweep";
+import { classifyStatus, disposableIgnoredPath } from "./checkoutStatus";
 import { readStartIdentity, sameProcess, signalGroup, type RecordedPid } from "./pid";
 import { releaseDirFor, type Release } from "./release";
 import { CHECKOUT_STEPS, idleUpdate, pendingSteps, shortSha, type CheckoutStepName, type Step, type StepFailure, type UpdateState } from "./types";

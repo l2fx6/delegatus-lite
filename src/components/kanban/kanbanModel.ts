@@ -1,53 +1,39 @@
 import { withFinishedAttention } from "@/lib/attention/finishedAttention";
 import { finishedWorkIndex } from "@/lib/attention/finishedWork";
 import { prototypeWaitsOnOperator } from "@/lib/prototypeReview/model";
-import { reviewerBindingTargetsForRound } from "@/components/flows/flowModel";
 import { conversationIdentity } from "@/lib/accounts/identity";
-import type { ReviewGroup as Flow } from "@/components/flows/reviewGroup";
-import type { Pipeline, PipelineStage } from "@/lib/pipelines/types";
 import { groupHideState, isSeatConversation, seatAssignment, seatOnlyTask, type GroupHideState, type GroupResurfaceReason, type SeatRefs } from "@/lib/tasks/groupHide";
 import { LAUNCH_NOT_STARTED_ERROR, TASK_COLORS, taskPriority, type BoardTask, type TaskColor, type TaskPriority, type TaskStatus } from "@/lib/tasks/types";
 import { taskMotion, type TaskMotion } from "@/lib/tasks/motion";
 import { deriveTaskSteps, type TaskStepsSummary } from "@/lib/tasks/steps";
 import { priorityRank } from "@/lib/tasks/priority";
 import type { FileEntry } from "@/lib/types";
-import { byNeedAge, conversationNeed, laneNeed, type ClearedNeed, type NeedReason } from "@/components/attention/needReason";
-import { mobileRowState, nowFragment, type MobileRowState, type MobileRowStateKey } from "@/components/mobile/mobileBoardModel";
-import { latestAttempt, stageAttempts, type StageChipState } from "@/components/pipelines/pipelineModel";
-import { deckKey } from "@/components/scheme/agentLinks";
-import type { TaskBand } from "@/components/scheme/taskBands";
+import { byNeedAge, conversationNeed, type ClearedNeed, type NeedReason } from "@/components/attention/needReason";
 import { sameFileExceptSizeAndMtime, taskWorkflowMembershipKey, type TaskWorkflow, type TaskWorkflowProjection } from "@/components/tasks/taskWorkflowModel";
 import { workingSince } from "@/components/workingSince";
 import { isWorkingAgent, workingAgentCount } from "@/components/workingAgents";
 import { turnIsRunning } from "@/components/turnDuration";
 import { DONE_TASK_BOARD_RETENTION_MS, taskShowsOnBoard } from "@/lib/tasks/boardVisibility";
-import { laneMovedAt } from "@/lib/pipelines/laneMovement";
-import { bandHoldsMembers } from "@/components/scheme/taskBands";
-import { BOARD_COLUMNS, boardColumnOf, type BoardColumnKey, type LanePullRequestLookup, type ReadySubject } from "@/fork/board/boardColumns";
+import { BOARD_COLUMNS, boardColumnOf, type BoardColumnKey } from "@/fork/board/boardColumns";
 
-import { glyphTier, type GlyphTier } from "./modelGlyph";
-import { pastAttempts, type PastAttempt, type WorkingConversations } from "./pipelineGraph";
-import { summarizePipeline, type KanbanLoop, type KanbanPipeline, type KanbanStageChip } from "./pipelineSummary";
+import { bandHoldsMembers, DRAFT_KEY_PREFIX, type TaskBand } from "./boardBands";
+import { memberState, nowFragment, type MemberState, type MemberStateKey } from "./memberState";
 import { awaitsName, placeholderTitle } from "./placeholderTitle";
 import { reuseKanbanModel, structurallyEqual } from "./reuseKanbanModel";
-
-export { summarizePipeline };
-export type { KanbanLoop, KanbanPipeline, KanbanStageChip };
 
 /**
  * The kanban board's projection (#1695 K1).
  *
- * The board draws the SAME bands the task-centred scheme draws: `buildTaskBands`
- * decides identity, mirrors, containers and lineage grouping, and this module
- * only arranges them by status. Nothing here re-derives membership, so a
+ * `buildBoardBands` decides identity, mirrors and lineage grouping, and this
+ * module only arranges the bands by status. Nothing here re-derives membership, so a
  * conversation sits on the same card on either board.
  *
  * Completeness is the contract. Every stored task of the project is either a
  * card in exactly one column, an off-board task counted in the header, or a
  * seat task (#1841) the seat panel lists instead of the board; no
  * constant slices the list, and every count is taken before search narrows it.
- * A member the scheme window elided is still counted from its durable
- * assignment or attempt row, so a card never under-reports its conversations.
+ * A conversation the board does not carry is still counted from its durable
+ * assignment row, so a card never under-reports its conversations.
  */
 
 export const KANBAN_STATUSES: readonly TaskStatus[] = ["inbox", "assigned", "blocked", "done"];
@@ -55,9 +41,9 @@ export const KANBAN_STATUSES: readonly TaskStatus[] = ["inbox", "assigned", "blo
 export interface KanbanMember {
   key: string;
   file: FileEntry;
-  state: MobileRowStateKey;
+  state: MemberStateKey;
   /** What the scan knows the agent is doing, when it carries that. */
-  activity?: MobileRowState["activity"];
+  activity?: MemberState["activity"];
   /** A conversation that is owed an answer: its reason is flagged. */
   needsYou: boolean;
   /** Why it needs the operator, flagged or cleared; null when it asks nothing. */
@@ -65,8 +51,6 @@ export interface KanbanMember {
   working: boolean;
   /** The agent's own words about the work in flight, when it published any. */
   latest: string | null;
-  /** Pipeline stage this conversation runs, when it is one. */
-  stage: { pipeline: Pipeline; stage: PipelineStage } | null;
 }
 
 export interface KanbanMirror {
@@ -88,8 +72,6 @@ export interface KanbanCard {
   status: TaskStatus;
   /** The desktop board's column (docs/design/board-columns.md §3.2). */
   column: BoardColumnKey;
-  /** The lane the Ready To Merge review opens, when the card is in that column. */
-  ready: ReadySubject | null;
   title: string;
   /** A placeholder task still waiting for its first real title. */
   titlePending: boolean;
@@ -109,20 +91,15 @@ export interface KanbanCard {
       conversation id. */
   notLoaded: number;
   /** Those the card lists, each with the transcript or conversation id it
-      opens. A pipeline stage's or a review round's is left out: it opens from
-      its pipeline's chips and Past attempts. */
+      opens. */
   notLoadedRefs: KanbanRecordedConversation[];
   /** The task's own launches that did not start, on evidence only: a failed
       receipt at once, and a launch that never minted a conversation past the
       grace a starting launch gets. None is a conversation; the card offers to
-      dismiss each, and a failed one opens its launch view. A stage attempt or
-      a review round is never one: its pipeline shows it. */
+      dismiss each, and a failed one opens its launch view. */
   unstarted: KanbanUnstartedLaunch[];
-  /** Review decks and worker stacks the band carries besides conversations. */
-  otherSurfaces: number;
   /** Agent drafts the card holds, in the band's order: its own «+ Agent», a handoff, a retried launch. */
   drafts: string[];
-  pipelines: KanbanPipeline[];
   holdTarget?: { title: string; done: boolean };
   motion: TaskMotion;
   stepSummary: TaskStepsSummary | null;
@@ -136,20 +113,16 @@ export interface KanbanCard {
   /** Reasons that are still live and were dismissed, with who cleared them
       and when, newest dismissal first. */
   cleared: ClearedNeed[];
-  /** Working conversations plus pipelines still provisioning. */
+  /** Working conversations. */
   activity: number;
-  /** Nothing on it: no conversation, no active pipeline, nothing owed. */
+  /** Nothing on it: no conversation, nothing owed. */
   idle: boolean;
   updatedAtMs: number;
   /** Newest agent work of anything the card holds, epoch ms: its conversations
-      and mirrors, every attempt of its pipelines, its review decks, and when
-      each of its lanes last moved (`laneMovedAt`, known even when no
-      transcript of the lane is loaded); 0 when none is known. */
+      and mirrors, and the durable rows it names; 0 when none is known. */
   lastAgentWorkAtMs: number;
-  /** Null unless work is in flight on the card right now: a member
-      conversation working, or a stage of a pipeline that is not paused
-      running, reviewing or committing. Then when the newest of that work
-      started, epoch ms, or 0 when no start is known. */
+  /** Null unless a member conversation is working right now. Then when the
+      newest of that work started, epoch ms, or 0 when no start is known. */
   workingSinceMs: number | null;
   searchText: string;
   /** The task's colour label, when it names one this build knows. */
@@ -158,8 +131,6 @@ export interface KanbanCard {
   priority: TaskPriority;
   /** The task's stored lucide icon (#2102); null draws the title's suggestion. */
   icon: string | null;
-  /** Earlier attempts and review rounds of the card's pipelines, newest first. */
-  past: PastAttempt[];
   /** Whether the task's group is hidden, and why a hidden one came back. */
   hide: GroupHideState;
   /** The task holds the project's orchestrator seat conversation, active or
@@ -194,9 +165,10 @@ export interface KanbanUnstartedLaunch {
     starting. */
 export const LAUNCH_START_GRACE_MS = 10 * 60_000;
 
-/** The client attempt ids the pipeline engine (`pipeline_<id>_<stage>_<n>`,
-    and `handshake_retry_<k>_…` when it retries a handshake) and the review-flow
-    engine (`flow_<id>_…`) give their own launches. */
+/** The client attempt ids the retired pipeline engine (`pipeline_<id>_<stage>_<n>`,
+    `handshake_retry_<k>_…`) and review-flow engine (`flow_<id>_…`) gave their
+    launches. Tasks may still carry those rows: they count, but the card lists
+    none of them and never offers one as a launch that did not start. */
 const ENGINE_ATTEMPT_ID = /^(?:pipeline|flow|handshake_retry)_/;
 
 /** A projected launch placeholder whose launch failed: nothing ever ran. */
@@ -254,7 +226,7 @@ export interface KanbanModel {
   columns: Record<TaskStatus, KanbanColumn>;
   /** The desktop board's four columns, over the same cards. */
   board: Record<BoardColumnKey, KanbanColumn<BoardColumnKey>>;
-  /** Bands no recorded task owns yet: pipelines, flows and lineage roots. */
+  /** Bands no recorded task owns yet: lineage roots and drafts. */
   unlinked: KanbanCard[];
   unlinkedShown: KanbanCard[];
   /** Tasks the board draws no card for: empty tasks taken off the board. */
@@ -281,18 +253,12 @@ export interface KanbanModelInput {
   bands: readonly TaskBand[];
   /** Every stored task of the project, placed or not. */
   tasks: readonly BoardTask[];
-  pipelines: readonly Pipeline[];
   projection: TaskWorkflowProjection;
   /** Every conversation this board carries, so a durable row naming one of
       them is never reported as missing. */
   files?: readonly FileEntry[];
-  /** The review flows the board carries, for the rounds of review stages. */
-  flows?: readonly Flow[];
   /** Optimistic statuses of tasks with a write in flight. */
   statusOverrides?: ReadonlyMap<string, TaskStatus>;
-  /** Each lane's PR as the board's work links resolve it, for Ready To Merge
-      and derived Done (docs/design/board-columns.md §3.3). */
-  pullRequest?: LanePullRequestLookup;
   /** A second narrowing beside `query`, applied where search is applied: a
       card it rejects leaves `shown`/`unlinkedShown` and nothing else. Every
       count is still taken over the whole inventory, exactly as with search.
@@ -317,13 +283,9 @@ export interface KanbanModelInput {
   now: number;
 }
 
-const ACTIVE_PIPELINE_STATES = new Set(["provisioning", "running", "needs_decision", "needs_review", "paused"]);
-/** A stage with an attempt in flight right now. `pending` is not started,
-    `passed`/`failed`/`skipped` are over. */
-const IN_FLIGHT_STAGES: ReadonlySet<StageChipState> = new Set(["running", "reviewing", "committing"]);
 /* Only a flagged reason needs the operator; a stalled or rate-limited member
    keeps its word and counts as neither (docs/design/needs-attention.md §3). */
-const NEEDS_STATES: ReadonlySet<MobileRowStateKey> = new Set(["waiting"]);
+const NEEDS_STATES: ReadonlySet<MemberStateKey> = new Set(["waiting"]);
 
 function parseMs(iso: string | undefined | null): number {
   const ms = iso ? Date.parse(iso) : NaN;
@@ -335,38 +297,8 @@ function descriptionOf(text: string): string {
   return newline < 0 ? "" : text.slice(newline).trim();
 }
 
-/** The stage conversations working right now, by the rule the card's
-    «N working» reads. Only a stage's own transcripts are asked. */
-function workingStageConversationsOf(stagePaths: { has(path: string): boolean }, files: readonly FileEntry[], now: number): Map<string, GlyphTier> {
-  const working = new Map<string, GlyphTier>();
-  for (const file of files) {
-    if (!stagePaths.has(file.path) || !isWorkingAgent(file, now)) continue;
-    const tier = glyphTier(file.engine, file.serviceTier);
-    working.set(file.path, tier);
-    if (file.conversationId) working.set(file.conversationId, tier);
-  }
-  return working;
-}
-
-/** The working stage conversations of the given pipelines, for a surface that
-    summarizes lanes outside the board model (the phone's pipeline and task
-    screens). `now` is epoch seconds, as the board model reads it. */
-export function workingStageConversations(pipelines: readonly Pipeline[], files: readonly FileEntry[], now: number): WorkingConversations {
-  const pathByConversation = new Map(files.filter((file) => file.conversationId).map((file) => [file.conversationId!, file.path]));
-  const stagePaths = new Set<string>();
-  for (const pipeline of pipelines) {
-    for (const stage of pipeline.stages) {
-      for (const attempt of stageAttempts(pipeline, stage.id)) {
-        const attemptPath = attempt.agentPath ?? (attempt.conversationId ? pathByConversation.get(attempt.conversationId) : undefined);
-        if (attemptPath) stagePaths.add(attemptPath);
-      }
-    }
-  }
-  return workingStageConversationsOf(stagePaths, files, now);
-}
-
-function memberOf(key: string, file: FileEntry, stageByPath: ReadonlyMap<string, { pipeline: Pipeline; stage: PipelineStage }>, now: number): KanbanMember {
-  const row = mobileRowState(file, now);
+function memberOf(key: string, file: FileEntry, now: number): KanbanMember {
+  const row = memberState(file, now);
   return {
     key,
     file,
@@ -376,7 +308,6 @@ function memberOf(key: string, file: FileEntry, stageByPath: ReadonlyMap<string,
     need: conversationNeed(file, now)?.need ?? null,
     working: isWorkingAgent(file, now),
     latest: nowFragment(file),
-    stage: stageByPath.get(file.path) ?? null,
   };
 }
 
@@ -418,9 +349,9 @@ export function landUnderReading(cards: KanbanCard[], reading: ReadonlySet<strin
  * The order of a column, the Not-on-a-task list and the phone's columns alike.
  *
  * Cards with work in flight come first, the one whose work started last on
- * top. A start moves only when a turn or a stage attempt starts or ends, so
+ * top. A start moves only when a turn starts or ends, so
  * the working cards keep their places while their agents stream. Then the
- * newest agent work, lane movement included, then the newest edit of the task,
+ * newest agent work, then the newest edit of the task,
  * then the id. Motion (needs-you, waiting, stopped) does not order a column:
  * the card keeps its motion line wherever it sorts, and the header's
  * needs-you filter gathers those cards.
@@ -478,7 +409,7 @@ export function cardMatches(card: KanbanCard, query: string): boolean {
 }
 
 /** The Overview and filters use the board's motion, including provisioning
-    and declared operator holds. Paused historical stage chips are not work. */
+    and declared operator holds. */
 export function cardHasLiveWork(card: KanbanCard): boolean {
   return card.motion.key === "working" || card.motion.key === "needs-you";
 }
@@ -490,7 +421,6 @@ interface CachedCard {
 }
 interface CachedVisibility { dependencies: readonly unknown[]; visible: boolean }
 interface CachedMembership { dependencies: readonly unknown[]; value: ReturnType<typeof bandMembership> }
-interface CachedPipelineSummary { flows: KanbanModelInput["flows"]; working: WorkingConversations; value: KanbanPipeline }
 interface ModelCache {
   previous: Map<string, CachedCard>;
   next: Map<string, CachedCard>;
@@ -499,8 +429,6 @@ interface ModelCache {
   indexes: ReturnType<typeof modelIndexes>;
   membership: Map<string, CachedMembership>;
   nextMembership: Map<string, CachedMembership>;
-  summaries: Map<Pipeline, CachedPipelineSummary>;
-  nextSummaries: Map<Pipeline, CachedPipelineSummary>;
 }
 
 function sameValues(a: readonly unknown[], b: readonly unknown[]): boolean {
@@ -516,10 +444,9 @@ function sameFields(a: object, b: object): boolean {
 
 function sameBand(a: TaskBand, b: TaskBand): boolean {
   if (a === b) return true;
-  return sameFields({ ...a, members: null, mirrors: null, groups: null }, { ...b, members: null, mirrors: null, groups: null })
-    && sameValues(a.groups, b.groups)
-    && a.members.length === b.members.length && a.members.every((member, i) => sameFields(member, b.members[i]))
-    && a.mirrors.length === b.mirrors.length && a.mirrors.every((mirror, i) => sameFields(mirror, b.mirrors[i]));
+  return sameFields({ ...a, members: null, mirrors: null }, { ...b, members: null, mirrors: null })
+    && a.members.length === b.members.length && a.members.every((member, i) => sameFields(member, b.members[i]!))
+    && a.mirrors.length === b.mirrors.length && a.mirrors.every((mirror, i) => sameFields(mirror, b.mirrors[i]!));
 }
 
 /** One mounted board's task cards. Only the last answer is retained; removing
@@ -528,21 +455,20 @@ export function createKanbanModel(): (input: KanbanModelInput) => KanbanModel {
   let previous = new Map<string, CachedCard>();
   let visibility = new Map<string, CachedVisibility>();
   let membership = new Map<string, CachedMembership>();
-  let summaries = new Map<Pipeline, CachedPipelineSummary>();
   let last: { input: KanbanModelInput; model: KanbanModel } | undefined;
   let indexed: { inputs: unknown[]; files: KanbanModelInput["files"]; value: ReturnType<typeof modelIndexes> } | undefined;
   return function projectKanbanModel(input) {
     if (last) {
       const { files: beforeFiles, projection: beforeProjection, ...before } = last.input;
       const { files, projection, ...current } = input;
-      // Visible payloads come from bands, failed placeholders from workflow
+      // Visible payloads come from bands, failed placeholders from task
       // references. A hidden transcript's byte/mtime refresh affects this
       // model only if it changes working evidence. Time and every other input
       // retain their normal invalidation, including the full task clock.
       if (sameFields(before, current) && taskWorkflowMembershipKey(beforeProjection) === taskWorkflowMembershipKey(projection)
         && beforeFiles && files && beforeFiles.length === files.length
         && files.every((file, i) => file === beforeFiles[i] || (!file.spawn && !file.path.startsWith("spawn:")
-          && sameFileExceptSizeAndMtime(beforeFiles[i], file) && isWorkingAgent(beforeFiles[i], input.now) === isWorkingAgent(file, input.now)))) {
+          && sameFileExceptSizeAndMtime(beforeFiles[i]!, file) && isWorkingAgent(beforeFiles[i]!, input.now) === isWorkingAgent(file, input.now)))) {
         last = { input, model: last.model };
         return last.model;
       }
@@ -550,15 +476,14 @@ export function createKanbanModel(): (input: KanbanModelInput) => KanbanModel {
     const next = new Map<string, CachedCard>();
     const nextVisibility = new Map<string, CachedVisibility>();
     const nextMembership = new Map<string, CachedMembership>();
-    const nextSummaries = new Map<Pipeline, CachedPipelineSummary>();
-    const indexInputs = [input.tasks, input.pipelines, input.flows, input.bands, input.pullRequest];
+    const indexInputs = [input.tasks, input.bands];
     // These indexes read identity, membership and lastAgentWorkAt. Byte count
     // and mtime affect none of them; working state below still reads fresh files.
     const sameFiles = indexed && (indexed.files === input.files || (indexed.files && input.files
-      && indexed.files.length === input.files.length && input.files.every((file, i) => sameFileExceptSizeAndMtime(indexed!.files![i], file))));
+      && indexed.files.length === input.files.length && input.files.every((file, i) => sameFileExceptSizeAndMtime(indexed!.files![i]!, file))));
     const indexes = indexed && sameFiles && sameValues(indexed.inputs, indexInputs) ? indexed.value : modelIndexes(input);
     indexed = { inputs: indexInputs, files: input.files, value: indexes };
-    const model = reuseKanbanModel(last?.model ?? null, deriveKanbanModel(input, { previous, next, visibility, nextVisibility, indexes: indexed.value, membership, nextMembership, summaries, nextSummaries }));
+    const model = reuseKanbanModel(last?.model ?? null, deriveKanbanModel(input, { previous, next, visibility, nextVisibility, indexes: indexed.value, membership, nextMembership }));
     // The reconciler can keep an older equal card. Cache that exact object so
     // a later clock tick can reuse it without comparing its whole tree again.
     const retained = new Map([...Object.values(model.columns).flatMap(column => column.cards), ...model.unlinked, ...model.hiddenGroups].map(card => [card.id, card]));
@@ -569,7 +494,6 @@ export function createKanbanModel(): (input: KanbanModelInput) => KanbanModel {
     previous = next;
     visibility = nextVisibility;
     membership = nextMembership;
-    summaries = nextSummaries;
     last = { input, model };
     return model;
   };
@@ -581,14 +505,14 @@ export function buildKanbanModel(input: KanbanModelInput): KanbanModel {
 
 /** Immutable membership indexes and historical work do not read the board clock. */
 function modelIndexes(input: KanbanModelInput) {
-  const { bands, tasks, pipelines } = input;
+  const { bands, tasks } = input;
   const knownConversations = new Set<string>();
   const workByIdentity = new Map<string, number>();
   // Running-turn eligibility is independent of the clock. Keep positions so
   // metadata refreshes still supply fresh files to the activity predicates.
   const workingCandidates: number[] = [];
   for (let i = 0; i < (input.files?.length ?? 0); i += 1) {
-    const file = input.files![i];
+    const file = input.files![i]!;
     if (file.proc !== "killed" && turnIsRunning(file, Number.NEGATIVE_INFINITY)) workingCandidates.push(i);
   }
   for (const file of input.files ?? []) {
@@ -600,91 +524,30 @@ function modelIndexes(input: KanbanModelInput) {
     }
     if (file.conversationId) knownConversations.add(file.conversationId);
   }
-  // A folded reviewer deck is not a standalone node. Include its
-  // resolved historical/current bindings without changing card membership or
-  // scanning the file corpus per round; the shared resolver indexes it once.
-  const reviewerWorkByFlow = new Map<Flow, number>();
-  const reviewerFiles = input.files ?? [];
-  const reviewerWorkAt = (flow: Flow | null | undefined): number => {
-    if (!flow) return 0;
-    const cached = reviewerWorkByFlow.get(flow);
-    if (cached !== undefined) return cached;
-    let latest = 0;
-    for (const round of flow.rounds) for (const target of reviewerBindingTargetsForRound(flow, round, reviewerFiles)) {
-      latest = Math.max(latest, workByIdentity.get(target.conversationId ?? target.path) ?? workByIdentity.get(target.path) ?? 0);
-    }
-    reviewerWorkByFlow.set(flow, latest);
-    return latest;
-  };
   const tasksById = new Map(tasks.map(task => [task.id, task]));
-  const pipelineById = new Map(pipelines.map((pipeline) => [pipeline.id, pipeline] as const));
-  const flowsById = new Map((input.flows ?? []).map((flow) => [flow.id, flow] as const));
-  const flowsByDeck = new Map((input.flows ?? []).map(flow => [deckKey(flow.id), flow]));
-  // A pipeline's own recency: the newest agent work of any attempt it recorded,
-  // historical ones included, and of the reviewers its review-loop flows bound.
-  // Memoized per pipeline, so a pipeline shared by several cards is read once.
-  const pipelineWorkById = new Map<string, number>();
-  const pipelineWorkAt = (pipeline: Pipeline): number => {
-    const cached = pipelineWorkById.get(pipeline.id);
-    if (cached !== undefined) return cached;
-    let latest = 0;
-    for (const run of pipeline.runs) for (const attempt of run.attempts) {
-      if (attempt.conversationId) latest = Math.max(latest, workByIdentity.get(attempt.conversationId) ?? 0);
-      if (attempt.agentPath) latest = Math.max(latest, workByIdentity.get(attempt.agentPath) ?? 0);
-      if (attempt.flowId) latest = Math.max(latest, reviewerWorkAt(flowsById.get(attempt.flowId)));
-    }
-    pipelineWorkById.set(pipeline.id, latest);
-    return latest;
-  };
-  const stageByPath = new Map<string, { pipeline: Pipeline; stage: PipelineStage }>();
-  const pathByConversation = new Map((input.files ?? []).filter((file) => file.conversationId).map((file) => [file.conversationId!, file.path]));
-  for (const pipeline of pipelines) {
-    for (const stage of pipeline.stages) {
-      for (const attempt of stageAttempts(pipeline, stage.id)) {
-        const attemptPath = attempt.agentPath ?? (attempt.conversationId ? pathByConversation.get(attempt.conversationId) : undefined);
-        if (attemptPath) stageByPath.set(attemptPath, { pipeline, stage });
-      }
-    }
-  }
   const bandTitle = new Map(bands.map((band) => [band.id, band.title] as const));
 
-  return { knownConversations, workByIdentity, reviewerWorkAt, tasksById, pipelineById, flowsById, flowsByDeck,
-    pipelineWorkAt, stageByPath, bandTitle, workingCandidates, finished: finishedWorkIndex(tasks, pipelines, id => id, input.files, true, input.pullRequest ? {
-      prMerged: lane => input.pullRequest!(lane.id)?.state === "merged",
-      prOpen: lane => ["open", "draft"].includes(input.pullRequest!(lane.id)?.state ?? ""),
-    } : {}) };
+  return { knownConversations, workByIdentity, tasksById, bandTitle, workingCandidates,
+    finished: finishedWorkIndex(tasks, [], id => id, input.files, true, {}) };
 }
 
 /** Static membership survives clock ticks and unrelated transcript payloads. */
-function bandMembership(band: TaskBand, workflow: TaskWorkflow | undefined, seat: KanbanModelInput["seat"], pipelineById: ReadonlyMap<string, Pipeline>) {
+function bandMembership(band: TaskBand, workflow: TaskWorkflow | undefined, seat: KanbanModelInput["seat"]) {
   const task = band.task;
   const seatFile = (file: FileEntry) => isSeatConversation(seat, file);
-  const cardPipelines = new Map<string, Pipeline>();
-  if (band.pipeline) cardPipelines.set(band.pipeline.id, band.pipeline);
-  for (const groupKey of band.groups) {
-    const match = /^group::pipeline::(.+)$/.exec(groupKey);
-    const pipeline = match ? pipelineById.get(match[1]!) : undefined;
-    if (pipeline) cardPipelines.set(pipeline.id, pipeline);
-  }
-  for (const execution of workflow?.executions ?? []) {
-    if (execution.basis === "explicit") cardPipelines.set(execution.pipeline.id, pipelineById.get(execution.pipeline.id) ?? execution.pipeline);
-  }
   const nodes = band.members.filter((member) => member.kind === "node" && member.file && !seatFile(member.file));
   const memberNodes = nodes.filter(member => !failedLaunchPlaceholder(member.file!));
   const holdsSeat = Boolean(task && seat && seatAssignment(task.assignments, seat));
-  const activePipeline = [...cardPipelines.values()].some(pipeline => ACTIVE_PIPELINE_STATES.has(pipeline.state));
-  const laneMovedMs = Math.max(0, ...[...cardPipelines.values()].map(laneMovedAt).filter(Number.isFinite));
   // Retention is checked separately on every tick. A named task with delivered
   // transcript assignments, no holds/steps and no launch receipt has no other
   // task deadline. Its time-dependent content is its members' working/attention
-  // state and its pipeline attempts' working evidence (keyed below).
-  // Everything else keeps the full clock key. Drafts always rebuild because
-  // a reader can move their card later in this pass.
+  // state (keyed below). Everything else keeps the full clock key. Drafts
+  // always rebuild because a reader can move their card later in this pass.
   const memberClock = !band.members.some(member => member.kind === "draft" || member.file?.spawn)
     && (!task || (!task.hold && !task.steps?.length && !awaitsName(task)
       && task.assignments.every(assignment => assignment.state === "delivered" && assignment.path && !assignment.path.startsWith("spawn:"))
       && !workflow?.references.some(reference => reference.file?.spawn || reference.file?.path.startsWith("spawn:"))));
-  // The fields below cover the clock-dependent branches of mobileRowState,
+  // The fields below cover the clock-dependent branches of memberState,
   // conversationNeed and isWorkingAgent. Elapsed seconds are rendered by the
   // member component and are absent from KanbanMember. Quiet history needs no
   // new row/attention objects just to prove that those fields are unchanged.
@@ -692,22 +555,13 @@ function bandMembership(band: TaskBand, workflow: TaskWorkflow | undefined, seat
     && file.activity !== "stalled" && !file.bridgeAsk && !file.bridgeAsks?.length
     && !file.stuckDelivery && !file.memoryKill && !file.attentionDismissal?.cleared
     && !(file.proc !== "running" && file.activityReason?.startsWith("structured_spawn_host_gone")));
-  return { cardPipelines, nodes, memberNodes, holdsSeat, activePipeline, laneMovedMs, memberClock, staticMembers };
+  return { nodes, memberNodes, holdsSeat, memberClock, staticMembers };
 }
 
 function deriveKanbanModel(input: KanbanModelInput, cache?: ModelCache): KanbanModel {
-  const { bands, tasks, pipelines, statusOverrides, cardFilter, reasonFilter, now } = input;
-  const { knownConversations, workByIdentity, reviewerWorkAt, tasksById, pipelineById, flowsById, flowsByDeck,
-    pipelineWorkAt, stageByPath, bandTitle, workingCandidates, finished } = cache?.indexes ?? modelIndexes(input);
-  const workingFiles = workingCandidates.map(index => input.files![index]);
-  const workingStageConversations = workingStageConversationsOf(stageByPath, workingFiles, now);
-  const pipelineSummary = (pipeline: Pipeline) => {
-    const previous = cache?.summaries.get(pipeline);
-    const summary = previous && previous.flows === input.flows && structurallyEqual(previous.working, workingStageConversations) ? previous
-      : { flows: input.flows, working: workingStageConversations, value: summarizePipeline(pipeline, flowsById, workingStageConversations) };
-    cache?.nextSummaries.set(pipeline, summary);
-    return summary.value;
-  };
+  const { bands, tasks, statusOverrides, cardFilter, reasonFilter, now } = input;
+  const { knownConversations, workByIdentity, tasksById, bandTitle, workingCandidates, finished } = cache?.indexes ?? modelIndexes(input);
+  const workingFiles = workingCandidates.map(index => input.files![index]!);
   const query = input.query ?? "";
   const workflowByTask = new Map(input.projection.tasks.map(workflow => [workflow.task.id, workflow]));
 
@@ -717,33 +571,32 @@ function deriveKanbanModel(input: KanbanModelInput, cache?: ModelCache): KanbanM
   const cards: KanbanCard[] = bands.flatMap((band): KanbanCard[] => {
     const task = band.task;
     const workflow = task ? workflowByTask.get(task.id) : undefined;
-    const membershipInputs = [band, workflow, input.seat, pipelines];
+    const membershipInputs = [band, workflow, input.seat];
     const previousMembership = cache?.membership.get(band.id);
     const membership = previousMembership && sameValues(previousMembership.dependencies, membershipInputs) ? previousMembership
-      : { dependencies: membershipInputs, value: bandMembership(band, workflow, input.seat, pipelineById) };
+      : { dependencies: membershipInputs, value: bandMembership(band, workflow, input.seat) };
     cache?.nextMembership.set(band.id, membership);
-    const { cardPipelines, nodes, memberNodes, holdsSeat, activePipeline, laneMovedMs, memberClock, staticMembers } = membership.value;
+    const { nodes, memberNodes, holdsSeat, memberClock, staticMembers } = membership.value;
     const overridden = task ? statusOverrides?.get(task.id) : undefined;
     /* A draft becomes an Assigned task when launched. */
     const status: TaskStatus = overridden ?? (task ? finished.taskStatus(task) : undefined) ?? (!memberNodes.length && band.members.some(member => member.kind === "draft") ? "assigned" : "inbox");
-    const laneWorkedRecently = activePipeline || laneMovedMs >= now * 1000 - DONE_TASK_BOARD_RETENTION_MS;
-    // Visibility needs membership and lane facts, all available before card
+    // Visibility needs membership facts, all available before card
     // construction. Hidden empty tasks still enter offBoard below, without
-    // building reference histories and summaries on every clock tick.
+    // building reference histories on every clock tick.
     if (task) {
       // taskShowsOnBoard reads the clock only at completion + retention; its
-      // resurfacing checks read the immutable membership/seat/lane inputs.
+      // resurfacing checks read the immutable membership/seat inputs.
       // Optimistically completing a task starts its window at this tick.
       const doneAt = task.doneAt ?? (status === "done" && task.status !== "done" ? finished.mergedAt(task) : null) ?? task.updatedAt;
       const expired = status === "done" && !overridden
         && now * 1000 > Date.parse(doneAt) + DONE_TASK_BOARD_RETENTION_MS;
-      const dependencies = [band, task, status, input.seat, pipelines, holdsSeat, laneWorkedRecently, expired];
+      const dependencies = [band, task, status, input.seat, holdsSeat, expired];
       const previous = cache?.visibility.get(band.id);
       const visibility = previous && sameValues(previous.dependencies, dependencies) ? previous : {
         dependencies,
-        visible: taskShowsOnBoard(status === task.status ? task : { ...task, status, ...(status === "done" ? { doneAt: overridden ? new Date(now * 1000).toISOString() : doneAt } : {}) }, bandHoldsMembers(band) || (laneWorkedRecently && !task.boardChoice), {
+        visible: taskShowsOnBoard(status === task.status ? task : { ...task, status, ...(status === "done" ? { doneAt: overridden ? new Date(now * 1000).toISOString() : doneAt } : {}) }, bandHoldsMembers(band), {
           now: now * 1000, holdsSeat, seat: input.seat,
-          members: memberNodes.map(member => member.file!), pipelines,
+          members: memberNodes.map(member => member.file!), pipelines: [],
         }),
       };
       cache?.nextVisibility.set(band.id, visibility);
@@ -751,7 +604,7 @@ function deriveKanbanModel(input: KanbanModelInput, cache?: ModelCache): KanbanM
     }
     const holdTarget = task?.hold?.kind === "task" ? tasksById.get(task.hold.ref ?? "") : undefined;
     let clockKey: unknown = memberClock ? staticMembers ? null : nodes.map(member => {
-      const row = memberOf(member.key, withFinishedAttention(member.file!, now, finished), stageByPath, now);
+      const row = memberOf(member.key, withFinishedAttention(member.file!, now, finished), now);
       return [row.state, row.activity, row.needsYou, row.need, row.working, row.latest, conversationNeed(member.file!, now)];
     }) : now;
     const previousClock = cache?.previous.get(band.id)?.dependencies[2];
@@ -759,16 +612,10 @@ function deriveKanbanModel(input: KanbanModelInput, cache?: ModelCache): KanbanM
     const cacheable = Boolean(task) || memberClock;
     const dependencies: unknown[] = [task, workflow, clockKey, status, input.seat, task ? statusOverrides?.get(task.id) : undefined, holdTarget];
     if (cache && cacheable) {
-      // Resolve the external facts the card reads, including work by historical
-      // reviewers outside its visible members and a competing stage owner.
-      for (const member of band.members) {
-        const stage = member.file ? stageByPath.get(member.file.path) : undefined;
-        dependencies.push(stage?.pipeline, stage?.stage, reviewerWorkAt(flowsByDeck.get(member.key)));
-      }
+      // Resolve the external facts the card reads.
       if (memberClock) for (const member of [...band.members, ...band.mirrors]) {
         if (member.file) dependencies.push(workByIdentity.get(member.file.path), member.file.conversationId ? workByIdentity.get(member.file.conversationId) : undefined);
       }
-      dependencies.push(reviewerWorkAt(band.flow));
       for (const mirror of band.mirrors) dependencies.push(bandTitle.get(mirror.primaryBandId));
       for (const reference of workflow?.references ?? []) {
         const identity = referenceIdentity(reference);
@@ -776,28 +623,15 @@ function deriveKanbanModel(input: KanbanModelInput, cache?: ModelCache): KanbanM
           reference.conversationId ? knownConversations.has(reference.conversationId) : false,
           identity ? workByIdentity.get(identity) : undefined);
       }
-      for (const pipeline of cardPipelines.values()) {
-        const pr = input.pullRequest?.(pipeline.id);
-        dependencies.push(pipeline, pipelineWorkAt(pipeline), pr ? `${pr.state}#${pr.number}@${pr.url}` : null);
-        for (const run of pipeline.runs) for (const attempt of run.attempts) {
-          dependencies.push(attempt.flowId ? flowsById.get(attempt.flowId) : undefined,
-            attempt.agentPath ? workingStageConversations.has(attempt.agentPath) : false,
-            attempt.conversationId ? workingStageConversations.has(attempt.conversationId) : false);
-        }
-      }
       const previous = cache.previous.get(band.id);
       if (previous && sameBand(previous.band, band) && sameValues(previous.dependencies, dependencies)) {
         cache.next.set(band.id, previous);
-        for (const pipeline of cardPipelines.values()) {
-          const summary = cache.summaries.get(pipeline);
-          if (summary) cache.nextSummaries.set(pipeline, summary);
-        }
         return [previous.card];
       }
     }
     /* A launch placeholder whose launch failed is no conversation: it is
        listed as a failed launch, which opens its launch view with Retry. */
-    const members = memberNodes.map((member) => memberOf(member.key, withFinishedAttention(member.file!, now, finished), stageByPath, now));
+    const members = memberNodes.map((member) => memberOf(member.key, withFinishedAttention(member.file!, now, finished), now));
     const failedLaunches = nodes.filter((member) => failedLaunchPlaceholder(member.file!)).map((member) => member.file!);
     const mirrors = band.mirrors.filter((mirror) => !seatFile(mirror.file)).map((mirror) => ({
       key: mirror.key,
@@ -806,29 +640,12 @@ function deriveKanbanModel(input: KanbanModelInput, cache?: ModelCache): KanbanM
       primaryTitle: bandTitle.get(mirror.primaryBandId) ?? mirror.primaryTitle,
     }));
 
-    /* What a pipeline of this card ran, open or closed: its stage attempts,
-       the helpers its agents brought in and its review rounds, and the rounds
-       of the task's review flows. Each lives in its pipeline's chips and Past
-       attempts, never in the card's own lists. */
-    const attemptKeys = new Set<string>();
-    const addAttemptKeys = (...keys: Array<string | null | undefined>) => {
-      for (const key of keys) if (key) attemptKeys.add(key);
-    };
-    for (const pipeline of [...cardPipelines.values(), ...(workflow?.executions ?? []).map((execution) => execution.pipeline)]) {
-      for (const run of pipeline.runs) for (const attempt of run.attempts) {
-        addAttemptKeys(attempt.conversationId, attempt.launchId, attempt.agentPath);
-        for (const round of (attempt.flowId ? flowsById.get(attempt.flowId)?.rounds : undefined) ?? []) addAttemptKeys(round.reviewerConversationId, round.reviewerPath);
-      }
-    }
-    for (const flow of workflow?.flows ?? []) for (const round of flow.rounds) addAttemptKeys(round.reviewerConversationId, round.reviewerPath);
     const assignmentOf = (reference: { launchId: string | null; conversationId: string | null; path: string | null }, live = false) => task?.assignments.find((candidate) => (!live || candidate.state !== "failed")
       && ((reference.launchId && candidate.launchId === reference.launchId)
         || (reference.conversationId && candidate.conversationId === reference.conversationId)
         || (!reference.launchId && !reference.conversationId && reference.path !== null && candidate.path === reference.path)));
-    const stageWork = (reference: { kind: string; launchId: string | null; conversationId: string | null; path: string | null }, clientAttemptId?: string | null) =>
-      reference.kind === "attempt" || reference.kind === "review"
-      || [reference.conversationId, reference.launchId, reference.path].some((key) => key && attemptKeys.has(key))
-      || ENGINE_ATTEMPT_ID.test(clientAttemptId ?? (reference.kind === "assignment" ? assignmentOf(reference)?.clientAttemptId ?? "" : ""));
+    const engineWork = (reference: { launchId: string | null; conversationId: string | null; path: string | null }, clientAttemptId?: string | null) =>
+      ENGINE_ATTEMPT_ID.test(clientAttemptId ?? assignmentOf(reference)?.clientAttemptId ?? "");
 
     /* Conversations: what the band carries, plus durable rows it could not
        resolve to a transcript on this board. */
@@ -840,7 +657,7 @@ function deriveKanbanModel(input: KanbanModelInput, cache?: ModelCache): KanbanM
     for (const mirror of mirrors) identities.add(conversationIdentity(mirror.file));
     const failedIdentities = new Set(failedLaunches.flatMap((file) => [file.conversationId, file.path].filter((key): key is string => Boolean(key))));
     const countReference = (reference: { kind: string; state: string; conversationId: string | null; launchId: string | null; path: string | null; file: FileEntry | null }) => {
-      if (reference.kind === "planned") return;
+      if (reference.kind !== "assignment") return;
       if (isSeatConversation(input.seat, reference.file ?? reference)) return;
       const identity = referenceIdentity(reference);
       /* A row with neither a conversation id nor a path: a launch that never
@@ -871,29 +688,24 @@ function deriveKanbanModel(input: KanbanModelInput, cache?: ModelCache): KanbanM
       if (transcript || (reference.conversationId && reference.state !== "failed")) {
         identities.add(identity);
         notLoaded += 1;
-        if (!stageWork(reference)) notLoadedRefs.push({ key: identity, path: transcript, conversationId: reference.conversationId });
+        if (!engineWork(reference)) notLoadedRefs.push({ key: identity, path: transcript, conversationId: reference.conversationId });
         return;
       }
       if (!reference.conversationId) neverMinted.push(reference);
     };
     for (const reference of workflow?.references ?? []) countReference(reference);
-    for (const execution of workflow?.executions ?? []) {
-      if (execution.basis !== "explicit") continue;
-      for (const reference of execution.references) countReference(reference);
-    }
     const unstarted: KanbanUnstartedLaunch[] = [];
     const unstartedKeys = new Set<string>();
     const nowMs = now * 1000;
     /* A failed launch is final the moment its receipt says so: it is listed
        at once, with its error, and no start grace applies. A dismissed one is
-       gone, and a stage's has its stage chip and past attempt instead. */
+       gone. */
     for (const failed of failedLaunches) {
-      if (stageByPath.has(failed.path) || failed.durableLineage?.memberships.some((membership) => membership.kind === "pipeline")) continue;
       const launchId = failed.spawn?.launchId ?? null;
       const conversationId = failed.spawn?.conversationId ?? failed.conversationId ?? null;
       const assignment = task?.assignments.find((candidate) => (launchId && candidate.launchId === launchId) || (conversationId && candidate.conversationId === conversationId));
       if (assignment?.state === "failed" && assignment.error === LAUNCH_NOT_STARTED_ERROR) continue;
-      if (stageWork({ kind: "assignment", launchId, conversationId, path: failed.path }, failed.spawn?.clientAttemptId ?? assignment?.clientAttemptId)) continue;
+      if (engineWork({ launchId, conversationId, path: failed.path }, failed.spawn?.clientAttemptId ?? assignment?.clientAttemptId)) continue;
       const key = launchId ?? conversationId ?? failed.path;
       if (unstartedKeys.has(key)) continue;
       unstartedKeys.add(key);
@@ -917,7 +729,7 @@ function deriveKanbanModel(input: KanbanModelInput, cache?: ModelCache): KanbanM
     for (const reference of neverMinted) {
       if (reference.kind !== "assignment" || reference.state === "failed" || !task) continue;
       const assignment = assignmentOf(reference, true);
-      if (!assignment || stageWork(reference, assignment.clientAttemptId)) continue;
+      if (!assignment || engineWork(reference, assignment.clientAttemptId)) continue;
       const atMs = Date.parse(assignment.at);
       if (Number.isFinite(atMs) && nowMs - atMs < LAUNCH_START_GRACE_MS) continue;
       const key = assignment.launchId ?? "";
@@ -926,17 +738,10 @@ function deriveKanbanModel(input: KanbanModelInput, cache?: ModelCache): KanbanM
       unstarted.push({ key, launchId: key, conversationId: null, atMs: Number.isFinite(atMs) ? atMs : 0, failed: null, dismissable: true });
     }
 
-    /* Newest agent work first; a pipeline with no recorded work sorts last. */
-    const summaries = [...cardPipelines.values()]
-      .sort((a, b) => pipelineWorkAt(b) - pipelineWorkAt(a) || a.id.localeCompare(b.id))
-      .map(pipelineSummary);
-    const provisioning = summaries.filter((summary) => summary.pipeline.state === "provisioning").length;
-    /* Why the card needs the operator, and what someone cleared. A lane
-       dismissed on either surface asks nothing here either: `laneNeed` reads
-       the phone queue's own predicate (`pipelineAsks`). */
+    /* Why the card needs the operator, and what someone cleared. */
     const reasons: NeedReason[] = [];
     const cleared: ClearedNeed[] = [];
-    for (const found of [...members.map((member) => conversationNeed(member.file, now)), ...summaries.map((summary) => laneNeed(summary.pipeline))]) {
+    for (const found of members.map((member) => conversationNeed(member.file, now))) {
       if (!found) continue;
       if (found.cleared) cleared.push(found.cleared);
       else reasons.push(found.need);
@@ -944,19 +749,15 @@ function deriveKanbanModel(input: KanbanModelInput, cache?: ModelCache): KanbanM
     reasons.sort(byNeedAge);
     cleared.sort((a, b) => b.at - a.at || a.need.key.localeCompare(b.need.key));
     const working = members.filter((member) => member.working).length;
-    /* Work in flight and when its newest part started: a working member's
-       turn, or the attempt of a stage running in a lane that is not paused. */
-    const inFlight = summaries.flatMap((summary) => (summary.pipeline.state === "paused" ? [] : summary.chips
-      .filter((chip) => IN_FLIGHT_STAGES.has(chip.state))
-      .map((chip) => parseMs(latestAttempt(summary.pipeline, chip.stage.id)?.startedAt))));
-    const workingSinceMs = working > 0 || inFlight.length > 0
-      ? Math.max(0, ...inFlight, ...members.filter((member) => member.working).map((member) => memberStartMs(member.file)))
+    /* Work in flight and when its newest part started: a working member's turn. */
+    const workingSinceMs = working > 0
+      ? Math.max(0, ...members.filter((member) => member.working).map((member) => memberStartMs(member.file)))
       : null;
     const needsYou = reasons.length > 0 || prototypeWaitsOnOperator(task?.prototypeReview, task);
     const hide: GroupHideState = task
-      ? groupHideState(task, { members: members.map((member) => member.file), pipelines: summaries.map((summary) => summary.pipeline), seat: input.seat })
+      ? groupHideState(task, { members: members.map((member) => member.file), pipelines: [], seat: input.seat })
       : { hidden: false, resurfaced: null };
-    const stepProjection = deriveTaskSteps(task?.steps, summaries.map(summary => summary.pipeline), now * 1000);
+    const stepProjection = deriveTaskSteps(task?.steps, [], now * 1000);
     const color = task?.color && (TASK_COLORS as readonly string[]).includes(task.color) ? task.color : null;
     /* A placeholder no agent will name any more borrows its conversation's
        title rather than staying «Untitled task» for good. */
@@ -968,11 +769,10 @@ function deriveKanbanModel(input: KanbanModelInput, cache?: ModelCache): KanbanM
     const updatedAtMs = task
       ? parseMs(task.updatedAt)
       : Math.max(parseMs(band.createdAt), ...members.map((member) => member.file.mtime * 1000));
-    const otherSurfaces = band.members.filter((member) => member.kind === "deck" || member.kind === "stack").length;
-    const drafts = band.members.flatMap((member) => (member.kind === "draft" ? [member.key.slice("draft::".length)] : []));
+    const drafts = band.members.flatMap((member) => (member.kind === "draft" ? [member.key.slice(DRAFT_KEY_PREFIX.length)] : []));
     /* A task that holds nothing but seat conversations draws nothing at all:
        no card, no count, no share of working. */
-    if (task && !members.length && !mirrors.length && !summaries.length && !otherSurfaces && !drafts.length && seatOnlyTask(task, input.seat, pipelines)) {
+    if (task && !members.length && !mirrors.length && !drafts.length && seatOnlyTask(task, input.seat, [])) {
       seatTasks.push(task);
       return [];
     }
@@ -980,16 +780,14 @@ function deriveKanbanModel(input: KanbanModelInput, cache?: ModelCache): KanbanM
        drawn as its own lineage root) is gone with them. */
     const heldSeat = band.members.some((member) => member.kind === "node" && member.file && seatFile(member.file))
       || band.mirrors.some((mirror) => seatFile(mirror.file));
-    if (!task && heldSeat && !members.length && !mirrors.length && !summaries.length && !otherSurfaces && !drafts.length && !band.flow) return [];
+    if (!task && heldSeat && !members.length && !mirrors.length && !drafts.length) return [];
     const card: KanbanCard = {
       id: band.id,
       /* One project's board answers `project` for every card alike; the
          cross-project Overview needs each card's own. A recorded task names
-         it; a band without one takes it from the container or the first
-         conversation it carries, which is where the board got the band. */
+         it; a band without one takes it from the first conversation it
+         carries, which is where the board got the band. */
       project: task?.project
-        || band.pipeline?.project
-        || band.flow?.project
         || members[0]?.file.project
         || mirrors[0]?.file.project
         || "other",
@@ -997,7 +795,6 @@ function deriveKanbanModel(input: KanbanModelInput, cache?: ModelCache): KanbanM
       origin: band.origin,
       status,
       column: "inbox",
-      ready: null,
       title,
       titlePending: naming?.pending ?? false,
       description,
@@ -1008,42 +805,34 @@ function deriveKanbanModel(input: KanbanModelInput, cache?: ModelCache): KanbanM
       notLoaded,
       notLoadedRefs,
       unstarted,
-      otherSurfaces,
       drafts,
-      pipelines: summaries,
       stepSummary: stepProjection.summary,
       ...(holdTarget ? { holdTarget: { title: holdTarget.text.split("\n")[0]!, done: holdTarget.status === "done" } } : {}),
       /* A card holding only unsent drafts has started nothing, so nothing stopped: it reads as not started in any column. */
       motion: taskMotion({ status: !task && !members.length && !mirrors.length && drafts.length > 0 ? "inbox" : status, hold: overridden && overridden !== "blocked" ? undefined : task?.hold, needsYou, working,
-        inFlight: inFlight.length > 0, pipelines: summaries.map(summary => summary.pipeline),
+        inFlight: false, pipelines: [],
         steps: stepProjection.steps.map(step => ({ motion: step.motion, open: step.effectiveState === "open", hold: step.hold, since: step.since })) }, now * 1000),
       working,
       needsYou,
       reasons,
       cleared,
-      activity: working + provisioning,
-      idle: members.length === 0 && mirrors.length === 0 && !activePipeline && !needsYou && otherSurfaces === 0 && drafts.length === 0,
+      activity: working,
+      idle: members.length === 0 && mirrors.length === 0 && !needsYou && drafts.length === 0,
       updatedAtMs,
-      lastAgentWorkAtMs: Math.max(reviewerWorkAt(band.flow),
-        ...band.members.filter(member => member.kind === "deck").map(member => reviewerWorkAt(flowsByDeck.get(member.key))),
+      lastAgentWorkAtMs: Math.max(0,
         ...[...members, ...mirrors].map(member => member.file.lastAgentWorkAt ?? 0).filter(Number.isFinite),
-        ...[...identities].map(id => workByIdentity.get(id) ?? 0),
-        ...summaries.map(summary => pipelineWorkAt(summary.pipeline)),
-        laneMovedMs),
+        ...[...identities].map(id => workByIdentity.get(id) ?? 0)),
       workingSinceMs,
-      searchText: [title, description, task?.hold?.note ?? "", task?.hold?.ref ?? "", ...(task?.steps ?? []).flatMap(step => [step.text, step.hold?.note ?? "", step.ref ?? ""]), ...members.map((member) => member.file.title ?? ""), ...summaries.map((summary) => summary.pipeline.task)]
+      searchText: [title, description, task?.hold?.note ?? "", task?.hold?.ref ?? "", ...(task?.steps ?? []).flatMap(step => [step.text, step.hold?.note ?? "", step.ref ?? ""]), ...members.map((member) => member.file.title ?? "")]
         .join("\n")
         .toLowerCase(),
       color,
       priority: task ? taskPriority(task) : "normal",
       icon: typeof task?.icon === "string" && task.icon ? task.icon : null,
-      past: pastAttempts(summaries.map((summary) => summary.pipeline), flowsById),
       hide,
       holdsSeat,
     };
-    const placement = boardColumnOf(card, { override: overridden, pullRequest: input.pullRequest });
-    card.column = placement.column;
-    card.ready = placement.ready;
+    card.column = boardColumnOf(card, { override: overridden });
     if (cache && cacheable) cache.next.set(band.id, { band, dependencies, card });
     return [card];
   });
@@ -1078,7 +867,7 @@ function deriveKanbanModel(input: KanbanModelInput, cache?: ModelCache): KanbanM
       noReason: inColumn.filter(cardHasUnknownReason).length,
     } satisfies KanbanColumn];
   })) as Record<TaskStatus, KanbanColumn>;
-  /* The desktop's four columns over the same cards (docs/design/board-columns.md §3.3). */
+  /* The desktop's columns over the same cards (docs/design/board-columns.md §3.3). */
   const board = Object.fromEntries(BOARD_COLUMNS.map((key) => {
     const inColumn = recorded.filter((card) => card.column === key).sort(key === "inbox" ? (a, b) => compareInboxCards(a, b, now * 1000) : compareCards);
     if (key === "assigned") landUnderReading(inColumn, input.openReaders, input.launched);
@@ -1096,10 +885,9 @@ function deriveKanbanModel(input: KanbanModelInput, cache?: ModelCache): KanbanM
 
   const carded = new Set([...recorded, ...hiddenGroups].map((card) => card.task!.id));
   const seatOnly = new Set(seatTasks.map((task) => task.id));
-  /* A seat task with no band this render (the scheme window did not carry
-     it) is still the seat's, never an off-board task. */
+  /* A seat task with no band this render is still the seat's, never an off-board task. */
   for (const task of tasks) {
-    if (!carded.has(task.id) && !seatOnly.has(task.id) && seatOnlyTask(task, input.seat, pipelines)) {
+    if (!carded.has(task.id) && !seatOnly.has(task.id) && seatOnlyTask(task, input.seat, [])) {
       seatOnly.add(task.id);
       seatTasks.push(task);
     }

@@ -5,7 +5,7 @@ import { writeAuto, initialAuto } from "./selfUpdate/auto";
 import { writeDrain } from "./selfUpdate/drain";
 import { expect, test, spyOn } from "bun:test";
 import { loopProgressProbe } from "./agent/registryLockHolderFixture";
-import { checkStateDatabasesBeforeStores, createViewerStartupBarrier, registerViewerRuntime, settleInterruptedTransfers, startCurrentReleaseControllers } from "./viewerInstrumentation";
+import { checkStateDatabasesBeforeStores, createViewerStartupBarrier, startCurrentReleaseControllers } from "./viewerInstrumentation";
 
 test("retirement cannot checkpoint ahead of the real activation worker or accept its late result", async () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "activation-retirement-"));
@@ -76,21 +76,18 @@ test("startup retirement waits for every pending mutation, including a failed on
 test("the release owner starts auto-update and the «Готово» sweep with the other controllers", async () => {
   const started: string[] = [];
   await startCurrentReleaseControllers({ LLV_ACCOUNT_CONTROLLER_DISABLED: "1" }, {
-    loadFlowPipelineController: async () => ({ startFlowPipelineController: () => { started.push("pipeline"); } }),
     loadAccountMigrationController: async () => ({ startAccountMigrationController: async () => {} }),
     loadSelfUpdateAuto: async () => ({ startSelfUpdateAuto: () => { started.push("auto"); } }),
     loadCloudEnvironmentController: async () => ({ startCloudEnvironmentController: () => { started.push("cloud"); } }),
     loadLinkedBoardSync: async () => ({ startLinkedBoardSync: () => { started.push("boards"); } }),
     loadDoneSweep: async () => ({ startDoneSweep: () => { started.push("done"); } }),
-    loadAppConnect: async () => ({ startAppConnectPoller: () => { started.push("app-connect"); } }),
   });
-  expect(started).toEqual(["auto", "pipeline", "cloud", "boards", "done", "app-connect"]);
+  expect(started).toEqual(["auto", "cloud", "boards", "done"]);
 });
 
 test.each([true, false])("pressure observation starts independently of cleanup with cleanup loader succeeds=%s", async succeeds => {
   const started: string[] = [];
   await startCurrentReleaseControllers({ LLV_ACCOUNT_CONTROLLER_DISABLED: "1" }, {
-    loadFlowPipelineController: async () => ({ startFlowPipelineController: () => {} }),
     loadAccountMigrationController: async () => ({ startAccountMigrationController: async () => {} }),
     loadDiskPressureWatch: async () => ({ startDiskPressureWatch: () => { started.push("pressure"); } }),
     loadTempSweep: async () => { if (!succeeds) throw new Error("cleanup unavailable"); return { startTempSweep: () => { started.push("temp"); } }; },
@@ -101,11 +98,11 @@ test.each([true, false])("pressure observation starts independently of cleanup w
 test("an auto-update loader failure leaves the other controllers running", async () => {
   const started: string[] = [];
   await startCurrentReleaseControllers({ LLV_ACCOUNT_CONTROLLER_DISABLED: "1" }, {
-    loadFlowPipelineController: async () => ({ startFlowPipelineController: () => { started.push("pipeline"); } }),
     loadAccountMigrationController: async () => ({ startAccountMigrationController: async () => {} }),
     loadSelfUpdateAuto: async () => { throw new Error("loader failed"); },
+    loadDoneSweep: async () => ({ startDoneSweep: () => { started.push("done"); } }),
   });
-  expect(started).toEqual(["pipeline"]);
+  expect(started).toEqual(["done"]);
 });
 
 test.each([true, false])("required durable drain recovery failure refuses autonomous startup with enabled=%s", async (enabled) => {
@@ -122,7 +119,6 @@ test.each([true, false])("required durable drain recovery failure refuses autono
   try {
     await expect(startCurrentReleaseControllers({ LLV_ACCOUNT_CONTROLLER_DISABLED: "1" }, {
       loadSelfUpdateAuto: async () => { throw new Error("required updater could not start"); },
-      loadFlowPipelineController: async () => ({ startFlowPipelineController: () => { started.push("pipeline"); } }),
       loadSeatTick: async () => ({ startSeatTick: () => { started.push("seat"); return true; } }),
       loadAccountMigrationController: async () => ({ startAccountMigrationController: async () => {} }),
     })).rejects.toThrow("required updater could not start");
@@ -136,40 +132,9 @@ test.each([true, false])("required durable drain recovery failure refuses autono
 test("a seat-channel startup failure leaves saved-answer delivery running", async () => {
   const started: string[] = [];
   await startCurrentReleaseControllers({ LLV_ACCOUNT_CONTROLLER_DISABLED: "1" }, {
-    loadFlowPipelineController: async () => ({ startFlowPipelineController: () => { started.push("pipeline"); } }),
     loadAccountMigrationController: async () => ({ startAccountMigrationController: async () => {} }),
     loadSeatChannel: async () => ({ startSeatChannel: () => { throw new Error("channel read refused"); } }),
     loadPrototypeDelivery: async () => ({ startPrototypeDeliveryWorker: () => { started.push("answers"); } }),
   });
-  expect(started).toEqual(["pipeline", "answers"]);
-});
-
-test("voice timers start at boot, and their failure stops no other controller", async () => {
-  const started: string[] = [];
-  const controllers = { loadFlowPipelineController: async () => ({ startFlowPipelineController: () => { started.push("pipeline"); } }),
-    loadAccountMigrationController: async () => ({ startAccountMigrationController: async () => {} }) };
-  await startCurrentReleaseControllers({ LLV_ACCOUNT_CONTROLLER_DISABLED: "1" }, { ...controllers,
-    loadVoiceTimers: async () => ({ startVoiceTimers: () => { started.push("timers"); } }) });
-  expect(started).toEqual(["pipeline", "timers"]);
-  started.length = 0;
-  await startCurrentReleaseControllers({}, { ...controllers,
-    loadVoiceTimers: async () => { throw new Error("timer store refused"); },
-    loadAccountMigrationController: async () => { started.push("accounts"); return { startAccountMigrationController: async () => {} }; } });
-  expect(started).toEqual(["pipeline", "accounts"]);
-});
-
-test("an install transfer that cannot be settled refuses activation before any launch or host is admitted", async () => {
-  await expect(settleInterruptedTransfers(async () => { throw new Error("the checkpoint copy is missing"); }))
-    .rejects.toThrow("activation refused: an interrupted install transfer could not be settled (the checkpoint copy is missing)");
-  await settleInterruptedTransfers(async () => []);
-  /* Awaited, and never caught, ahead of the registry, the operator capability,
-     the structured hosts and every controller that admits work. */
-  const source = registerViewerRuntime.toString();
-  const step = source.indexOf("settleInterruptedTransfers()");
-  expect(step).toBeGreaterThan(-1);
-  for (const later of ["prepareReadOnlySnapshot", "completeViewerRuntimeActivation(", "startCurrentReleaseControllers"]) {
-    const at = source.indexOf(later);
-    expect(at).toBeGreaterThan(step);
-  }
-  expect(source.slice(Math.max(0, step - 200), step + 80)).not.toMatch(/catch/);
+  expect(started).toEqual(["answers"]);
 });

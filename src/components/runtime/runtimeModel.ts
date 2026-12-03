@@ -17,11 +17,9 @@
  * a gap and forces a fresh snapshot. There is no second ordering authority.
  */
 
-import type { Flow } from "@/lib/flows/types";
 import type { MessageKey } from "@/lib/i18n";
 import type { BoardTask } from "@/lib/tasks/types";
 import type { Activity } from "@/lib/types";
-import type { Workflow } from "@/lib/workflows/types";
 import type { RuntimePendingReconfigure, RuntimeSettingsCapability, RuntimeVoiceTranscriptSegment, ViewerDeploymentStatus } from "@/lib/runtime/contracts";
 import type { RuntimeImageCapability } from "@/lib/runtime/structuredContent";
 import {
@@ -381,8 +379,10 @@ export interface RuntimeSnapshot {
   attentions: RuntimeAttention[];
   recentOperations: RuntimeReceipt[];
   edges: RuntimeEdge[];
-  flows: ScopedEntity<Flow>[];
-  workflows: ScopedEntity<Workflow>[];
+  /** Retired review flows and workflows: an older host may still send them.
+      Only their scope heads are kept, so their events are never read as gaps. */
+  flows?: ScopedEntity<{ id: string }>[];
+  workflows?: ScopedEntity<{ id: string }>[];
   tasks: ScopedEntity<BoardTask>[];
   deployments?: ViewerDeploymentStatus[];
 }
@@ -404,8 +404,6 @@ export interface RuntimeStore {
   attentions: Record<string, RuntimeAttention>;
   operations: Record<string, RuntimeReceipt>;
   edges: Record<string, RuntimeEdge>;
-  flows: Record<string, Flow>;
-  workflows: Record<string, Workflow>;
   tasks: Record<string, BoardTask>;
   deployments: Record<string, ViewerDeploymentStatus>;
 }
@@ -425,8 +423,6 @@ export function emptyStore(): RuntimeStore {
     attentions: {},
     operations: {},
     edges: {},
-    flows: {},
-    workflows: {},
     tasks: {},
     deployments: {},
   };
@@ -479,16 +475,8 @@ export function installSnapshot(snapshot: RuntimeSnapshot, previous?: RuntimeSto
     edges[edge.id] = edge;
     scopeHeads[`edge:${edge.id}`] = edge.revision;
   }
-  const flows: Record<string, Flow> = {};
-  for (const { revision, value } of snapshot.flows) {
-    flows[value.id] = value;
-    scopeHeads[`flow:${value.id}`] = revision;
-  }
-  const workflows: Record<string, Workflow> = {};
-  for (const { revision, value } of snapshot.workflows) {
-    workflows[value.id] = value;
-    scopeHeads[`workflow:${value.id}`] = revision;
-  }
+  for (const { revision, value } of snapshot.flows ?? []) scopeHeads[`flow:${value.id}`] = revision;
+  for (const { revision, value } of snapshot.workflows ?? []) scopeHeads[`workflow:${value.id}`] = revision;
   const tasks: Record<string, BoardTask> = {};
   for (const { revision, value } of snapshot.tasks) {
     tasks[value.id] = value;
@@ -510,8 +498,6 @@ export function installSnapshot(snapshot: RuntimeSnapshot, previous?: RuntimeSto
     attentions: byId(snapshot.attentions),
     operations,
     edges,
-    flows,
-    workflows,
     tasks,
     deployments,
   };
@@ -796,11 +782,6 @@ function reduceKnown(store: RuntimeStore, env: RuntimeEnvelope, revision: number
     case "edge.created": {
       const edge = env.payload as RuntimeEdge;
       store.edges = { ...store.edges, [edge.id]: { ...edge, revision } };
-      break;
-    }
-    case "flow.state": {
-      const flow = env.payload as Flow;
-      store.flows = { ...store.flows, [flow.id]: flow };
       break;
     }
     case "reconcile.drift": {

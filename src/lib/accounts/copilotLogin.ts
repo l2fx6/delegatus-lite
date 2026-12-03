@@ -66,9 +66,7 @@ export const realCopilotLoginPorts: CopilotLoginPorts = {
   sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   setTimeout,
   clearTimeout,
-  observeSignedIn: (accountId) => {
-    void import("@/lib/transfer/accounts").then(({ settleImportedAccountSignIn }) => settleImportedAccountSignIn("copilot", accountId)).catch(() => {});
-  },
+  observeSignedIn: () => {},
 };
 
 /** Owns one device-code login at a time and exposes only the browser URL/code

@@ -51,7 +51,6 @@ function Harness() {
       imageAriaLabel="Add images"
       leftSlot={null}
       sendLabelIdle="Send"
-      sendLabelRecording="Stop"
       sendIdleClassName="bg-accent"
     />
   );

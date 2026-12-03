@@ -36,7 +36,6 @@ import { RecordCard } from "./cards/RecordCard";
 import { SysMsgCard } from "./cards/SysMsgCard";
 import { ToolCard, mobileClock } from "./cards/ToolCard";
 import { WakeupCard } from "./cards/WakeupCard";
-import { SpeakButton } from "./SpeakButton";
 import { McpCallCard } from "../runtime/McpCallCard";
 import { DecisionPointer, decisionPointerOf } from "../decisions/DecisionPointer";
 import { DeputyMark, useDeputyInk } from "../conversation/deputyInk";
@@ -158,7 +157,6 @@ export const ENGINE_LABEL: Record<"codex" | "claude" | "openclaw" | "copilot", s
    so a resolved map re-renders exactly the memoized consumers. */
 interface FeedItemProps {
   item: Item;
-  speakText?: string; speakId?: string;
   /** Phone only: this seat row is the first after a parallel self's block, so
       its header also says which seat head it continues (null: the head has no
       text to quote). Absent: an ordinary row. */
@@ -185,7 +183,7 @@ function ProvenanceFeedItem(props: FeedItemProps) {
   return <FeedItemBody {...props} provenance={provenance} />;
 }
 
-function FeedItemBody({ item: sourceItem, speakText, speakId, resumesAsk, provenance }: FeedItemProps & { provenance: ProvenanceLookup }) {
+function FeedItemBody({ item: sourceItem, resumesAsk, provenance }: FeedItemProps & { provenance: ProvenanceLookup }) {
   const { t } = useLocale();
   const isMobile = useIsMobile();
   /* Inside a deputy's block (docs/design/ghost-seat.md §6.2) the prose row is
@@ -255,7 +253,6 @@ function FeedItemBody({ item: sourceItem, speakText, speakId, resumesAsk, proven
             <div className="contents" data-tts-body>{mdBlocks(item.text)}</div>
           </div>
           <div data-mobile-message-actions className="-mx-3 -my-1.5 flex h-11 items-center">
-            {speakText ? <SpeakButton text={speakText} answerId={speakId} /> : null}
             <CopyButton text={item.text} label={tr("feed.copyMd")} className={MESSAGE_ACTION} />
           </div>
         </div>
@@ -268,19 +265,12 @@ function FeedItemBody({ item: sourceItem, speakText, speakId, resumesAsk, proven
             {avatarIcon("h-3.5 w-3.5")}
           </div>
         )}
-        {/* `data-tts-message` / `data-tts-body`: the anchors the read-aloud
-            control uses to find the RENDERED text of this answer, so the
-            karaoke highlight and click-to-seek of #1022 ride over the markdown
-            already on screen instead of re-parsing it. The value is the answer's
-            identity — the engine/timestamp pair `speakableAnswer` groups on —
-            so a control on the first block of a multi-block answer can claim
-            the rest of it and stop at the next answer. The body wrapper is
-            `display: contents`, so it changes no layout.
-
-            The answer is set at the reading measure (#2148), and its header
-            row sits inside it, so the time and the controls end where the text
-            ends. Tool calls and diffs are items of their own and keep the full
-            width. */}
+        {/* `data-tts-message` / `data-tts-body`: stable anchors on the rendered
+            answer (the engine/timestamp pair names it); the body wrapper is
+            `display: contents`, so it changes no layout. The message keeps the
+            reading measure, and its header row sits inside it, so the time and
+            the controls end where the text ends. Tool calls and diffs are items
+            of their own and keep the full width. */}
         <div className={`min-w-0 flex-1 ${READING_MEASURE} whitespace-pre-wrap break-words${deputyInk ? " text-secondary" : ""}`} data-tts-message={`${item.engine}:${item.ts}`}>
           {/* Issue #698: this cluster used to be `absolute right-0 top-0` over a
               body with no reserved gutter — on a coarse pointer the 44px buttons
@@ -299,7 +289,6 @@ function FeedItemBody({ item: sourceItem, speakText, speakId, resumesAsk, proven
             ) : null}
             {hhmm(item.ts) ? <span className="text-label tabular-nums text-muted">{role ? `· ${hhmm(item.ts)}` : hhmm(item.ts)}</span> : null}
             <span className="ml-auto flex shrink-0 items-center gap-0.5">
-              {speakText ? <SpeakButton text={speakText} answerId={speakId} /> : null}
               <CopyButton text={item.text} label={tr("feed.copyMd")} className={MESSAGE_ACTION} />
             </span>
           </div>

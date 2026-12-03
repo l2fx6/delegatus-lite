@@ -248,17 +248,15 @@ export function mcpToolPolicy(identity: () => McpCallerIdentity): McpToolPolicy 
 }
 
 const MUTATING_TOOL_READ_FIELDS: Partial<Record<McpToolName, readonly string[]>> = {
-    codex_cloud_environment: ["environmentId", "expectedRevision"],
-    seat_tick_settings: ["pipelineStageRuntime", "enabled", "wakeIntervalMinutes", "untilMinutes", "reason", "monitorPrompt", "replaceLine", "removeLine", "appendLine", "maintenance", "curation"],
+    seat_tick_settings: ["enabled", "wakeIntervalMinutes", "untilMinutes", "reason", "monitorPrompt", "replaceLine", "removeLine", "appendLine", "maintenance", "curation"],
     account_project_binding: ["action", "accountId", "allowedAccountIds", "bindings", "mode"],
     role_presets: ["overrides"], auto_updates: ["enabled"],
     dismiss_attention: ["target", "undo", "reason"],
 };
 
-/** Maintenance changes task metadata and inert proposals. New mutations fail closed. */
+/** Maintenance changes task metadata. New mutations fail closed. */
 export function permitMaintainerTool(tool: McpToolName, args: McpToolArgs): McpToolVerdict {
   if (tool === "leave_lesson" && args.correction === true) return ALLOWED;
-  if (voiceToolsProposalOrRead(tool, args)) return ALLOWED;
   if (tool === "backfill_worktree_projects" && args.dryRun !== false) return ALLOWED;
   if (["create_task", "update_task", "agent_activity", "lifecycle_events"].includes(tool)) return ALLOWED;
   if (tool === "account_project_binding" && (args.action === undefined || args.action === "list")) return ALLOWED;
@@ -267,19 +265,16 @@ export function permitMaintainerTool(tool: McpToolName, args: McpToolArgs): McpT
   return { allowed: false, code: "maintainer_tool_refused", error: `A board maintenance run writes the board only through create_task and update_task; ${tool} would start, stop, send or change something else, so Delegatus refused it. Put what you wanted done on your attention list.` };
 }
 
-/** #2518: reporter evidence reads may keep internal poll/cursor receipts;
-    operator-facing writes are a report preview and inert voice-tool proposals. This
-    boundary runs before receipt replay, recovery or downstream dispatch. */
+/** #2518: reporter evidence reads may keep internal poll/cursor receipts; an
+    issue reporter writes nothing else. This boundary runs before receipt
+    replay, recovery or downstream dispatch. */
 export function permitIssueReporterTool(tool: McpToolName, args: McpToolArgs): McpToolVerdict {
   if (tool === "leave_lesson" && args.correction === true) return ALLOWED;
-  if (voiceToolsProposalOrRead(tool, args)) return ALLOWED;
-  if (tool === "issue_report" && (args.action === "hints" || args.action === "preview" || args.action === "show")) return ALLOWED;
-  if (tool === "pipeline_action" && args.action === "preview") return ALLOWED;
   if (tool === "agent_activity" || tool === "lifecycle_events") return ALLOWED;
   if (tool === "account_project_binding" && (args.action === undefined || args.action === "list")) return ALLOWED;
   const fields = MUTATING_TOOL_READ_FIELDS[tool];
   if (fields && !fields.some(field => args[field] !== undefined)) return ALLOWED;
-  return { allowed: false, code: "issue_reporter_write_refused", error: `An issue reporter starts no agents and no pipelines, and writes only issue_report preview; ${tool} would change something else, so Delegatus refused it. Return the evidence in your preview.` };
+  return { allowed: false, code: "issue_reporter_write_refused", error: `An issue reporter starts no agents and changes nothing; ${tool} would change something, so Delegatus refused it. Return the evidence in your answer.` };
 }
 
 /** Reads are project-scoped for seats and maintenance runs. Workers see none. */
@@ -295,10 +290,9 @@ export function permitNeedsYouRead(
   return { allowed: false, error: "Needs-you reads require the operator, this project's designated seat or its maintenance run" };
 }
 
-/** The curator writes its checked pass and inert proposals; poll receipts are reads. */
+/** The curator writes its checked pass; poll receipts are reads. */
 export function permitCuratorTool(tool: McpToolName, args: McpToolArgs): McpToolVerdict {
   if (tool === "leave_lesson" && args.correction === true) return ALLOWED;
-  if (voiceToolsProposalOrRead(tool, args)) return ALLOWED;
   if (tool === "curate_rules" || tool === "agent_activity" || tool === "lifecycle_events") return ALLOWED;
   if (tool === "account_project_binding" && (args.action === undefined || args.action === "list")) return ALLOWED;
   if (tool === "backfill_worktree_projects" && args.dryRun !== false) return ALLOWED;
@@ -307,7 +301,3 @@ export function permitCuratorTool(tool: McpToolName, args: McpToolArgs): McpTool
   return { allowed: false, code: "curator_write_refused", error: `A curator changes memory only through curate_rules; ${tool} would change something else.` };
 }
 
-/** The operator permits every agent to propose; execution still needs their click. */
-function voiceToolsProposalOrRead(tool: McpToolName, args: McpToolArgs): boolean {
-  return tool === "voice_tools" && ["list", "status", "propose"].includes(String(args.action));
-}

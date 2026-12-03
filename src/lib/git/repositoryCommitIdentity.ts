@@ -1,6 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { realExec, type ExecPort } from "@/lib/workflows/provision";
+import { realExec, type ExecPort } from "@/lib/proc/exec";
 import { controllerCommitIdentityEnv } from "./controllerCommitIdentity";
 
 export const DELEGATUS_COAUTHOR = "Co-Authored-By: Delegatus <" + ["noreply", "delegatus.invalid"].join("@") + ">";

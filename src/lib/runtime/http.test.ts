@@ -219,48 +219,6 @@ test("runtime command HTTP handling preserves validation, CSRF, status, and conf
   expect(conflict.status).toBe(409);
 });
 
-test("runtime send records operator activity before delivery failure and excludes self-named agents", async () => {
-  const recorded: unknown[] = [];
-  const enqueued: unknown[] = [];
-  const agentCapability = "b".repeat(43);
-  const dependencies: RuntimeHttpDependencies = {
-    enabled: () => true,
-    structuredEnabled: () => true,
-    client: () => null,
-    recordOperatorRequest: (_request, input) => { recorded.push(input); return null; },
-    enqueue: async (input) => {
-      enqueued.push(input);
-      throw new Error("delivery unavailable");
-    },
-  };
-  setCallerConversationResolverForTests(() => "conversation_agent");
-  try {
-    const direct = await handleRuntimeCommand(request({
-      conversationId: "conversation_direct",
-      text: "retain direct activity",
-      idempotencyKey: "direct-runtime-one",
-    }), "send", dependencies);
-    const agent = await handleRuntimeCommand(request({
-      conversationId: "conversation_direct",
-      text: "bridge traffic",
-      idempotencyKey: "bridge-runtime-one",
-    }, {
-      host: "127.0.0.1",
-      [VIEWER_SPAWN_CAPABILITY_HEADER]: agentCapability,
-    }), "send", dependencies);
-
-    expect(direct.status).toBe(503);
-    expect(agent.status).toBe(503);
-    expect(recorded).toEqual([{
-      kind: "message",
-      conversationId: "conversation_direct",
-      idempotencyKey: "direct-runtime-one",
-    }]);
-  } finally {
-    setCallerConversationResolverForTests(null);
-  }
-});
-
 test("an operator's structured message records its admission; an agent's does not", async () => {
   /* Recorded by the path that accepts the message, so a closed dock, an
      unmounted pane or a second device changes nothing about it. */
@@ -333,48 +291,6 @@ test("a structured message re-delivered under its own key keeps its first admiss
     if (previousStateDir === undefined) delete process.env.LLV_STATE_DIR;
     else process.env.LLV_STATE_DIR = previousStateDir;
     fs.rmSync(sandbox, { recursive: true, force: true });
-  }
-});
-
-test("runtime answer records authorized operator activity once and excludes self-named agents", async () => {
-  const recorded: unknown[] = [];
-  const commands: unknown[] = [];
-  const agentCapability = "c".repeat(43);
-  const dependencies: RuntimeHttpDependencies = {
-    enabled: () => true,
-    structuredEnabled: () => true,
-    client: () => ({
-      command: async (command: unknown) => {
-        commands.push(command);
-        throw new Error("answer delivery unavailable");
-      },
-    }) as unknown as RuntimeHostClient,
-    recordOperatorRequest: (_request, input) => { recorded.push(input); return null; },
-  };
-  setCallerConversationResolverForTests(() => "conversation_agent");
-  try {
-    const body = {
-      conversationId: "conversation_direct",
-      attentionId: "attention-one",
-      resolution: { answers: [[0]] },
-      operationId: "answer-gesture-one",
-    };
-    const direct = await handleRuntimeCommand(request(body), "answer", dependencies);
-    const agent = await handleRuntimeCommand(request(body, {
-      host: "127.0.0.1",
-      [VIEWER_SPAWN_CAPABILITY_HEADER]: agentCapability,
-    }), "answer", dependencies);
-
-    expect(direct.status).toBe(503);
-    expect(agent.status).toBe(503);
-    expect(commands).toHaveLength(2);
-    expect(recorded).toEqual([{
-      kind: "answer",
-      conversationId: "conversation_direct",
-      idempotencyKey: "answer-gesture-one",
-    }]);
-  } finally {
-    setCallerConversationResolverForTests(null);
   }
 });
 

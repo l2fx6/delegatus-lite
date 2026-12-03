@@ -10,8 +10,6 @@ import { seatMessageKeys } from "@/lib/orchestrator/seatDeliveryKeys";
 import { pendingAutonomyReports, autonomyActive } from "./autonomy";
 import { turboShownRevision } from "./turbo";
 import { expireSeatAutonomy, expireSeatSchedule } from "./seatTickSettings";
-import { releaseControllerForSources } from "@/lib/release/production";
-import type { ReleaseController } from "@/lib/release/run";
 import { runSeatAutoRotation, type SeatAutoRotationPorts } from "./seatAutoRotation";
 import { DeliveryAdmissionRefusedError, type DeliveryAdmissionGuard } from "@/lib/deliveryAdmission";
 import type { SeatCommandResult } from "@/lib/orchestrator/seatCommand";
@@ -51,9 +49,6 @@ import {
   seatTickSourceGapRef,
 } from "./cards";
 import type { ProposalIssue } from "./githubEvidence";
-import { forgeCacheView } from "@/lib/forge/cache";
-import { githubRepositoryOfRemote } from "@/lib/forge/workLinks";
-import { recordedProjectRemote } from "@/lib/projects/aliases";
 import { appendSeatTickRecord, readSeatTickRecords, SEAT_TICK_RUN_HISTORY } from "./journalStore";
 import { redactBounded, redactMonitorText } from "./redact";
 import { seatMcpHealth, type SeatMcpHealth } from "./seatMcpHealth";
@@ -151,7 +146,6 @@ export interface SeatTickControllerDependencies {
   seatAuth?: SeatAuthRecoveryPorts;
   seatAutoRotation?: SeatAutoRotationPorts;
   maintenance?: BoardMaintenanceController | null;
-  release?: ReleaseController | null;
   curation?: CurationController | null;
   sources?: SeatTickSources;
   /** Records the identity successions seated projects owe (#1874); the sweep
@@ -2096,8 +2090,6 @@ async function check(
   const maintenanceDetails: string[] = [];
   try { const detail = !priorityInput && await dependencies.curation?.reconcile(canonical); if (detail) maintenanceDetails.push(detail); }
   catch (error) { maintenanceDetails.push(`curation reconcile: ${redactMonitorText(error instanceof Error ? error.message : "failed")}`); }
-  try { const detail = !priorityInput && await dependencies.release?.reconcile(canonical); if (detail) maintenanceDetails.push(detail); }
-  catch (error) { maintenanceDetails.push(`release reconcile: ${redactMonitorText(error instanceof Error ? error.message : "failed")}`); }
   try { const detail = !priorityInput && await dependencies.maintenance?.reconcile(canonical); if (detail) maintenanceDetails.push(detail); }
   catch (error) { maintenanceDetails.push(`maintenance reconcile: ${redactMonitorText(error instanceof Error ? error.message : "failed")}`); }
   const gathered = priorityInput ?? await gatherSeatTickInput(canonical, settled, policy, sources);
@@ -2409,8 +2401,6 @@ async function check(
   }
   try { const detail = !activeDrain() && await dependencies.curation?.launchIfDue(input); if (detail) maintenanceDetails.push(detail); }
   catch (error) { maintenanceDetails.push(`curation launch: ${redactMonitorText(error instanceof Error ? error.message : "failed")}`); }
-  try { const detail = await dependencies.release?.launchIfDue(input); if (detail) maintenanceDetails.push(detail); }
-  catch (error) { maintenanceDetails.push(`release launch: ${redactMonitorText(error instanceof Error ? error.message : "failed")}`); }
   try { const detail = !activeDrain() && await dependencies.maintenance?.launchIfDue(input); if (detail) maintenanceDetails.push(detail); }
   catch (error) { maintenanceDetails.push(`maintenance launch: ${redactMonitorText(error instanceof Error ? error.message : "failed")}`); }
   const record: SeatTickRunRecord = {
@@ -2530,13 +2520,9 @@ function wakeIntervalFor(project: string, now: number, sources: SeatTickSources)
   }
 }
 
-async function defaultProposalIssues(project: string): Promise<ProposalIssue[]> {
-  try {
-    const repository = githubRepositoryOfRemote(recordedProjectRemote(project));
-    return repository ? [...(forgeCacheView().repository(repository)?.proposalIssues ?? [])] : [];
-  } catch {
-    return [];
-  }
+/** The forge cache that held proposal issues is removed in lite. */
+async function defaultProposalIssues(_project: string): Promise<ProposalIssue[]> {
+  return [];
 }
 
 /**
@@ -2657,7 +2643,6 @@ export async function reconcileSeatTick(dependencies: SeatTickControllerDependen
   // an overdue project never holds the roster behind its await.
   const checked = await Promise.all([...projects].sort().map(project => checkSeatTickProject(project, {
     ...dependencies, sources, ownsTraffic: dependencies.ownsTraffic ?? releaseOwnsTraffic,
-    release: dependencies.release === undefined ? releaseControllerForSources(sources) : dependencies.release,
     curation: dependencies.curation === undefined ? productionCurationController(sources) : dependencies.curation,
     maintenance: dependencies.maintenance === undefined ? productionBoardMaintenanceController(sources) : dependencies.maintenance,
   })));

@@ -10,13 +10,11 @@ import { Search } from "@/components/icons";
 import { Z } from "@/components/layers";
 import { useModalLayer } from "@/components/modalLayer";
 import { OVERVIEW } from "@/components/projectModel";
-import { openExternalRelaySettings } from "@/components/externalRelay/openExternalRelaySettings";
 import { openOnboarding } from "@/components/onboarding/useOnboarding";
 import { startInterfaceWalk } from "@/components/onboarding/walkStop";
 import { openLinkedSettings } from "@/components/links/openLinkedSettings";
 import { openSelfUpdate } from "@/components/selfUpdate/openSelfUpdate";
 import { openTelemetrySettings } from "@/components/telemetry/TelemetrySettings";
-import { openVoiceCompanionSettings } from "@/components/voiceCompanion/VoiceCompanionSetting";
 import { chooseLocale, useLocale } from "@/lib/i18n";
 import type { BoardTask } from "@/lib/tasks/types";
 import type { FileEntry, ProjectCatalogEntry } from "@/lib/types";
@@ -31,10 +29,9 @@ import { useClientNavigate } from "../addresses/clientNav";
 import { paletteClock } from "./waits";
 import { forkBoardActions } from "./boardActions";
 import { PALETTE_EVENT, type PaletteEvent } from "./events";
-import { EMPTY_TASK_ROWS, filterItems, goTargets, KIND_KEY, paletteItems, searchItem, type PaletteInput, type PaletteItem, type PaletteMode, type PaletteRun, type SettingsTarget } from "./items";
+import { EMPTY_TASK_ROWS, filterItems, goTargets, KIND_KEY, paletteItems, type PaletteInput, type PaletteItem, type PaletteMode, type PaletteRun, type SettingsTarget } from "./items";
 import { findPalettePage, pageEntries, pageIdOf, pageMode, palettePages, type PageNotice, type PageView } from "./pages";
 import { SettingsDialog } from "./SettingsDialog";
-import { setSearchSeed } from "./searchSeed";
 
 export interface CommandPaletteProps {
   project: string;
@@ -53,7 +50,6 @@ export interface CommandPaletteProps {
   onOpenEntry: (entry: MobileAttentionEntry) => void;
   onToggleRail: () => void;
   onTogglePanel: () => void;
-  onOpenSearch: () => void;
 }
 
 interface OpenState { mode: PaletteMode; query: string; notice?: "taskMissing" }
@@ -77,7 +73,7 @@ export function CommandPalette(props: CommandPaletteProps) {
     latest.current = props;
   });
   const { locale } = useLocale();
-  /* Activity and Team open inside this document (src/fork/addresses/clientNav.tsx). */
+  /* Team opens inside this document (src/fork/addresses/clientNav.tsx). */
   const navigate = useClientNavigate();
   const localeRef = useRef(locale);
   useEffect(() => {
@@ -155,7 +151,6 @@ export function CommandPalette(props: CommandPaletteProps) {
       case "agent": shell?.openConversation(run.project, run.path); return;
       case "entry": p.onOpenEntry(run.entry); return;
       case "task": void openTask(run.id, run.project, query); return;
-      case "search": setSearchSeed(query.trim()); p.onOpenSearch(); return;
       case "settings": setDialog({ target: run.target }); return;
       case "openPage": setState({ mode: pageMode(run.page), query: "" }); return;
       case "page": findPalettePage(run.page)?.execute(run.payload); return;
@@ -194,17 +189,13 @@ export function CommandPalette(props: CommandPaletteProps) {
         return;
       }
       case "language": chooseLocale(localeRef.current === "uk" ? "en" : "uk"); return;
-      case "activity": navigate("/activity"); return;
       case "team": navigate("/team"); return;
       case "update": openSelfUpdate(); return;
       case "guide": openOnboarding("guide"); return;
       case "walk": startInterfaceWalk(); return;
       case "keys": openForkKeysHelp(); return;
       case "mapping": openOnboarding("mapping"); return;
-      case "dictation": openOnboarding("voice"); return;
-      case "voice": openVoiceCompanionSettings(); return;
       case "linked": openLinkedSettings(); return;
-      case "relay": openExternalRelaySettings(); return;
       case "ping": openTelemetrySettings(); return;
     }
   }, [openTask, openDecision, navigate]);
@@ -223,7 +214,6 @@ export function CommandPalette(props: CommandPaletteProps) {
         const p = latest.current;
         const shell = focusHandoffBus.shell();
         if (detail.to.kind === "overview") shell?.openOverview();
-        else if (detail.to.kind === "activity") navigate("/activity");
         else {
           const target = goTargets(p)[detail.to.index];
           if (target) shell?.openProject(target);
@@ -324,8 +314,7 @@ function PaletteDialog(props: CommandPaletteProps & { initial: OpenState; onClos
     let tasks = 0;
     return filtered.filter((item) => item.kind !== "task" || ++tasks <= EMPTY_TASK_ROWS);
   }, [filtered, trimmed, pageView]);
-  /* The message-search row belongs to the lists that search the board, not to a page's own rows. */
-  const rows = useMemo(() => (pageView ? shown : [...shown, searchItem(query, t)]), [shown, query, t, pageView]);
+  const rows = shown;
   const more = filtered.length - shown.length;
 
   const scope = `${mode} ${pageView?.scope ?? ""} ${query}`;

@@ -69,7 +69,7 @@ test("the needs-you filter row works for a card held on the operator while the V
   flushSync(() => root.render(
     <BarNeedsFilterProvider value={{ available: false, active: false, toggle: () => { throw new Error("the funnel has nothing to narrow"); } }}>
       <KanbanBoard
-        project="fixture" groups={[]} manual={[]} files={[]} flows={[]} pipelines={[]} tasks={[]} allTasks={tasks} drafts={[]}
+        project="fixture" groups={[]} manual={[]} files={[]} allTasks={tasks} drafts={[]}
         now={1_800_000_000} loaded catalogFailures={0} selection={new Set()} onOpenConversations={() => {}}
         seatRefs={null} mutationPorts={NO_PORTS} barTrail={testTrail}
       />

@@ -1,12 +1,32 @@
 import type { Database } from "bun:sqlite";
-import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { randomUUID } from "node:crypto";
 
 import { statePath } from "@/lib/configDir";
-import { fsyncPath } from "@/lib/state/durableJson";
-import type { SweptPipeline, WorktreeKeptReason, WorktreeSweepReport } from "./worktreeSweep";
+/* The worktree sweep that produced this snapshot is removed in lite; the
+   reader still serves a snapshot an earlier sweep left behind. */
+export type WorktreeKeptReason =
+  | "open-pipeline"
+  | "not-created-by-delegatus"
+  | "no-merged-pr"
+  | "in-use"
+  | "live-conversation"
+  | "uncommitted"
+  | "ignored-files"
+  | "unmerged-commits"
+  | "pr-head-unknown"
+  | "holds-worktree"
+  | "locked"
+  | "missing"
+  | "forge-unavailable"
+  | "map-write-failed"
+  | "remove-failed"
+  | "deferred"
+  | "retention"
+  | "local-only-commits"
+  | "self-update-release"
+  | "recent-writes" | "mount-boundary" | "entry-limit" | "unreadable-tree" | "changed-during-inspection" | "interrupted-removal";
+type WorktreeSweepMode = "on" | "dry-run";
 
 export const WORKTREE_PAGE_SIZE = 4;
 export type RetainedWorktree = {
@@ -20,14 +40,14 @@ export type RetainedWorktree = {
 };
 export type WorktreePage = {
   at: string;
-  mode: WorktreeSweepReport["mode"];
+  mode: WorktreeSweepMode;
   total: number;
   start: number;
   rows: RetainedWorktree[];
   nextCursor: string | null;
   previousCursor: string | null;
 };
-type Meta = { generation: string; at: string; mode: WorktreeSweepReport["mode"]; total: number };
+type Meta = { generation: string; at: string; mode: WorktreeSweepMode; total: number };
 const file = () => statePath("worktree-drilldown.sqlite");
 const CURSOR = /^([0-9a-f-]{36}):([0-9]{1,10})$/;
 const timestamp = (value: unknown): value is string => typeof value === "string" && value.length <= 40 && Number.isFinite(Date.parse(value));
@@ -58,52 +78,6 @@ export function relativeCheckout(checkout: string, repository?: string): string 
   const relative = path.relative(home, checkout);
   if (path.isAbsolute(relative)) return `…/${path.basename(checkout)}`;
   return `~/${relative.split(path.sep).join("/")}`;
-}
-
-/** One producer, the off-thread sweep. Build beside the target, close, then
- * atomically replace it; readers retain their inode and damage is replaced.
- * Failed writes keep the preceding snapshot. No request rebuilds it.
- * This separate derived database never changes the shared state-store schema. */
-export function recordWorktreeDrilldown(report: WorktreeSweepReport, pipelines: readonly SweptPipeline[] = []): void {
-  const target = file();
-  const parent = path.dirname(target);
-  fs.mkdirSync(parent, { recursive: true, mode: 0o700 });
-  const temporary = fs.mkdtempSync(path.join(parent, ".worktree-drilldown-"));
-  const snapshot = path.join(temporary, "snapshot.sqlite");
-  let db: Database | undefined;
-  try {
-    const Database = sqliteDatabase();
-    db = new Database(snapshot, { create: true });
-    const source = db;
-    db.exec("PRAGMA busy_timeout = 0");
-    db.exec("CREATE TABLE IF NOT EXISTS snapshot (id INTEGER PRIMARY KEY CHECK (id = 1), generation TEXT NOT NULL, at TEXT NOT NULL, mode TEXT NOT NULL, total INTEGER NOT NULL)");
-    db.exec("CREATE TABLE IF NOT EXISTS retained (id INTEGER PRIMARY KEY, body TEXT NOT NULL CHECK (length(CAST(body AS BLOB)) <= 65536))");
-    const owners = new Map(pipelines.map(p => [p.id, p]));
-    const insert = db.prepare("INSERT INTO retained (id, body) VALUES (?, ?)");
-    source.transaction(() => {
-      report.kept.forEach((kept, index) => {
-        const owner = kept.pipelineId ? owners.get(kept.pipelineId) : undefined;
-        const repository = kept.repository ?? owner?.repoDir;
-        const row: RetainedWorktree = {
-          task: owner?.task ?? null, pipelineId: kept.pipelineId ?? null,
-          repository: repository ? path.basename(repository) : null,
-          checkout: relativeCheckout(kept.path, repository),
-          reason: kept.reason, bytes: kept.bytes ?? null, observedAt: kept.observedAt ?? null,
-        };
-        insert.run(index + 1, JSON.stringify(row));
-      });
-      source.prepare("INSERT INTO snapshot VALUES (1, ?, ?, ?, ?)")
-        .run(randomUUID(), report.at, report.mode, report.kept.length);
-    })();
-    db.close(); db = undefined;
-    fs.chmodSync(snapshot, 0o600);
-    fsyncPath(snapshot);
-    fs.renameSync(snapshot, target);
-    fsyncPath(parent);
-  } finally {
-    try { db?.close(); }
-    finally { fs.rmSync(temporary, { recursive: true, force: true }); }
-  }
 }
 
 export class WorktreePageError extends Error {

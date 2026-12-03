@@ -1,7 +1,7 @@
 import { launchAutonomousConversation, observeSpawnedTurn, type SpawnedTurnObservation } from "@/lib/agent/autonomousConversation";
 import { repoDirForProject, type SeatTickSources } from "@/lib/monitor/seatTickSources";
 import type { SeatTickCheckInput } from "@/lib/monitor/types";
-import type { ReportSpawnResult } from "@/lib/telegram/reportSpawn";
+import type { ReportSpawnResult } from "@/lib/agent/autonomousConversation";
 import { effectiveCurationSetting } from "@/lib/monitor/seatTickSettings";
 import { canonicalProject } from "@/lib/projects/aliases";
 import { roleMemoryEnabled } from "../settings";

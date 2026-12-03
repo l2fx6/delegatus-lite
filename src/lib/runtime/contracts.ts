@@ -1,9 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 
-import type { Flow } from "@/lib/flows/types";
 import type { CandidatePerformanceEvidence } from "@/runtime-host/candidatePerformance";
 import type { BoardTask } from "@/lib/tasks/types";
-import type { Workflow } from "@/lib/workflows/types";
 import type { RuntimeLiveTurn } from "@/lib/runtime/liveTurn";
 import type { RuntimeVoiceDelivery } from "@/lib/runtime/voiceDelivery";
 import type { SelectedContextRef } from "@/lib/selection/selectedContext";
@@ -729,8 +727,6 @@ export interface RuntimeSnapshot {
   attentions: RuntimeAttention[];
   recentOperations: RuntimeOperationReceipt[];
   edges: RuntimeEdge[];
-  flows: ScopedEntity<Flow>[];
-  workflows: ScopedEntity<Workflow>[];
   tasks: ScopedEntity<BoardTask>[];
   deployments: ViewerDeploymentStatus[];
 }

@@ -2,7 +2,6 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
-import { scrubTelegramDiagnostic } from "@/lib/telegram/bot/diagnostics";
 import { statePath } from "@/lib/configDir";
 import { databaseFileIdentity } from "@/lib/state/currentDatabase";
 import { writeJsonDurably } from "@/lib/state/durableJson";
@@ -236,7 +235,7 @@ function normalizeTelegram(value: unknown): BridgeReportTelegram | undefined {
     state: raw.state,
     ...(Array.isArray(raw.messageIds) ? { messageIds: raw.messageIds.filter((id): id is number => Number.isInteger(id)) } : {}),
     ...(typeof raw.code === "string" ? { code: raw.code } : {}),
-    ...(typeof raw.message === "string" ? { message: scrubTelegramDiagnostic(raw.message) } : {}),
+    // Telegram is removed in lite; its free-text delivery diagnostics are not kept.
     attempts: Number.isInteger(raw.attempts) && (raw.attempts as number) >= 0 ? raw.attempts as number : 0,
     at: raw.at,
   };
@@ -959,7 +958,6 @@ export function recordBridgeReportTelegram(
       ...(outcome.refusals ? { refusals: outcome.refusals.slice(0, 9) } : {}),
       ...(outcome.messageIds?.length ? { messageIds: [...outcome.messageIds] } : held.messageIds ? { messageIds: held.messageIds } : {}),
       ...(outcome.code ? { code: outcome.code } : {}),
-      ...(outcome.message ? { message: scrubTelegramDiagnostic(outcome.message) } : {}),
       attempts: held.attempts + (outcome.attempted === false ? 0 : 1),
       at: outcome.at,
     };

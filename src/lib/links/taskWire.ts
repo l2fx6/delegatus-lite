@@ -5,7 +5,6 @@
  * board membership crosses on arrival. Every field has a bound, checked by the sender before
  * it encodes a row and by the receiver like a local write.
  */
-import { boundedRepository, MAX_WORK_LINKS, type StoredWorkLink } from "@/lib/forge/workLinks";
 import { readTaskIconInput } from "@/lib/tasks/taskIcon";
 import { prototypeReviewReplica } from "@/lib/prototypeReview/model";
 import { isPrototypeReplica } from "@/lib/prototypeReview/replica";
@@ -14,6 +13,18 @@ import { TASK_COLORS, TASK_DETAILS_LIMIT, TASK_SYNC_GROUPS, TASK_TEXT_LIMIT, typ
 
 import { isStamp } from "./stamp";
 import { effectiveStamp, newestStamp } from "./taskStamp";
+
+/* Work-link bounds, kept from the removed forge module so a linked board still
+   validates the links a task carried. */
+type StoredWorkLink = NonNullable<BoardTask["workLinks"]>[number];
+const MAX_WORK_LINKS = 20;
+const REPOSITORY_PART = /^[A-Za-z0-9_.-]+$/;
+function boundedRepository(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  const [owner, name, extra] = value.split("/");
+  return extra === undefined && !!owner && !!name && REPOSITORY_PART.test(owner) && REPOSITORY_PART.test(name)
+    && owner.length <= 39 && name.length <= 100;
+}
 
 export type WireTask = {
   id: string; project: string; text: string; details?: string; status: TaskStatus; board?: TaskBoardVisibility;

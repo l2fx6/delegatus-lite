@@ -72,7 +72,7 @@ function dependencies(caller: CallerAttribution) {
    request key and card name of a run carries the run's own mark. */
 const RUN = Math.random().toString(36).slice(2, 10);
 let next = 0;
-function call(caller: CallerAttribution, tool: "create_task" | "create_pipeline" | "spawn_agent", args: Record<string, unknown>) {
+function call(caller: CallerAttribution, tool: "create_task" | "spawn_agent", args: Record<string, unknown>) {
   const service = createMcpToolService(viewerMcpBindings(undefined, undefined, dependencies(caller)), new MemoryMcpReceiptStore());
   return service.callTool(tool, { clientRequestId: `cross-project-${RUN}-${next += 1}`, ...args, ...(typeof args.text === "string" ? { text: `${args.text} ${RUN}` } : {}) }) as Promise<McpToolResult & Record<string, unknown>>;
 }
@@ -80,8 +80,8 @@ function call(caller: CallerAttribution, tool: "create_task" | "create_pipeline"
 const REFUSED = { ok: false, code: "cross_project_refused", retryable: false };
 const cardsNamed = (text: string) => loadTasks().filter((task) => task.text === `${text} ${RUN}`);
 
-test("the three launch tools take crossProjectRequest and nothing else changed in what they require", () => {
-  for (const tool of ["create_task", "create_pipeline", "spawn_agent"] as const) {
+test("the launch tools take crossProjectRequest and nothing else changed in what they require", () => {
+  for (const tool of ["create_task", "spawn_agent"] as const) {
     expect(Object.keys(TOOL_INPUT_SCHEMAS[tool].shape)).toContain("crossProjectRequest");
   }
 });
@@ -152,24 +152,17 @@ test("a seat's agent in another seat's project is refused before anything is dis
 test("the recoverable launch tools refuse while they bind, so no receipt is claimed for a refused launch", async () => {
   const tools = viewerMcpRecoverableTools(dependencies(SEAT));
   const spawn = () => tools.spawn_agent!.bind({ clientRequestId: "bind-spawn", cwd: otherDir(), prompt: "p", title: "t" });
-  const pipeline = () => tools.create_pipeline!.bind({ clientRequestId: "bind-pipeline", repoDir: otherDir(), task: "Fix their login form", stages: [] });
-  for (const bind of [spawn, pipeline]) {
+  {
     let thrown: unknown;
-    try { await bind(); } catch (error) { thrown = error; }
+    try { await spawn(); } catch (error) { thrown = error; }
     expect((thrown as { details?: { code?: string; use?: string } }).details).toMatchObject({ code: "cross_project_refused", use: "send_message_to_orchestrator" });
   }
-  /* With the operator's request quoted, the pipeline binds to the other project. */
-  const bound = await tools.create_pipeline!.bind({ clientRequestId: "bind-pipeline-asked", repoDir: otherDir(), task: "t", stages: [], crossProjectRequest: "Do it on their board." });
-  expect(bound).toMatchObject({ target: { project: otherProject() } });
-  /* A directory no seat manages is refused the same way by both, and binds once the operator asked. */
+  /* A directory no seat manages is refused the same way. */
   const unmanagedSpawn = () => tools.spawn_agent!.bind({ clientRequestId: "bind-unmanaged-spawn", cwd: unmanagedDir(), prompt: "p", title: "t" });
-  const unmanagedPipeline = () => tools.create_pipeline!.bind({ clientRequestId: "bind-unmanaged", repoDir: unmanagedDir(), task: "t", stages: [] });
-  for (const bind of [unmanagedSpawn, unmanagedPipeline]) {
+  {
     let thrown: unknown;
-    try { await bind(); } catch (error) { thrown = error; }
+    try { await unmanagedSpawn(); } catch (error) { thrown = error; }
     expect((thrown as { details?: { code?: string; targetHasSeat?: boolean; use?: string } }).details)
       .toMatchObject({ code: "cross_project_refused", targetHasSeat: false, use: "send_message_to_orchestrator" });
   }
-  expect(await tools.create_pipeline!.bind({ clientRequestId: "bind-unmanaged-asked", repoDir: unmanagedDir(), task: "t", stages: [], crossProjectRequest: "Run it there." }))
-    .toMatchObject({ target: { project: projectForCwd(unmanagedDir()) } });
 });

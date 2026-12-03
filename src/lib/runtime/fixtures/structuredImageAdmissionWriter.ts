@@ -68,8 +68,6 @@ const runtimeSnapshot: RuntimeSnapshot = {
   attentions: [],
   recentOperations: [],
   edges: [],
-  flows: [],
-  workflows: [],
   tasks: [],
   deployments: [],
 };

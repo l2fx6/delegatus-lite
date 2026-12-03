@@ -10,8 +10,6 @@ import { withViewerOperation } from "@/lib/viewerLoopMonitor";
 import { delegatusMessageOrigin } from "@/lib/runtime/agentMessageAuthor";
 import { messageOriginProject, sameMessageOrigin, type MessageOrigin } from "@/lib/runtime/messageOrigin";
 import { lookupOriginalSend, type SendReceipt } from "@/lib/runtime/sendSettlement";
-import { admittedVoiceBinding } from "@/lib/voiceCompanion/admission";
-import { ownerRelayPayload, ownerRelayTargetMatches } from "@/lib/externalRelay/ownerAuthority";
 
 import { authorizedManagerSeats, type AuthorizedManagerSeat } from "./authority";
 import { deputyAskerOf } from "./deputyAsker";
@@ -61,34 +59,21 @@ export function admitOrchestratorRelay(
     ? authorizedManagerSeats(productionManagerAuthoritySources()).find((candidate) => candidate.conversationId === conversationId)
     : null;
   const gateway = conversationId && !seat ? deputyAskerOf(request) : null;
-  const owner = conversationId && !seat && !gateway?.ok ? ownerRelayPayload(text, conversationId) : null;
   const operator = !conversationId && (inProcessPerson || operatorBrowserRequest(request));
-  if ((!seat && !gateway?.ok && !owner && !operator) || (seat && !seat.project)) {
-    return refused("orchestrator_relay_refused", "only a designated orchestrator seat, the voice gateway, a verified owner relay or the operator may send to an orchestrator");
+  if ((!seat && !gateway?.ok && !operator) || (seat && !seat.project)) {
+    return refused("orchestrator_relay_refused", "only a designated orchestrator seat, the gateway or the operator may send to an orchestrator");
   }
   // A seat relays words, not delivery metadata or a gateway's correlation claim.
   // Refuse rather than silently changing the instruction being forwarded.
   if (seat && /<!--\s*llv:|\[bridge\b/i.test(text)) {
     return refused("relay_reserved_metadata", "relay the message text without Delegatus authority markers or bridge trailers", 400);
   }
-  let payload: { text: string; origin: MessageOrigin } = seat ? orchestratorRelayPayload(text, seat) : owner ?? { text, origin: gateway?.ok
+  const payload: { text: string; origin: MessageOrigin } = seat ? orchestratorRelayPayload(text, seat) : { text, origin: gateway?.ok
     ? { kind: "agent" as const, role: "gateway", conversationId: conversationId! }
     : { kind: "operator" as const } };
-  let voiceBinding: ReturnType<typeof admittedVoiceBinding> = null;
-  if (voice) {
-    if (seat || gateway?.ok || owner || !operator) return refused("voice_admission_refused", "voice delegation requires the operator's confirmed proposal");
-    try { voiceBinding = admittedVoiceBinding({ ...voice, project: canonicalOrchestratorProject(project), recipient, key: clientMessageId?.slice(0, 128).trim(), text }); }
-    catch { return refused("voice_evidence_unavailable", "the confirmed proposal could not be read", 503); }
-    if (!voiceBinding) return refused("voice_admission_refused", "the voice send does not match a confirmed proposal", 409);
-    payload = { text, origin: { kind: "operator", channel: "voice-delegatus" } };
-  }
-  const resolved = resolveOrchestratorRelay(project, recipient, payload, text, clientMessageId, seat ?? undefined, voiceBinding);
-  // Recover the frozen recipient before comparing report custody. A retry may
-  // settle the original source seat's receipt after its designation rotates.
-  if (owner && !ownerRelayTargetMatches(conversationId!, project, resolved.ok ? resolved.recipient : recipient)) {
-    return refused("owner_report_seat_unavailable", "the quoted report's source seat is unavailable for this handoff; explain the failure and ask the owner to open that project's seat", 409);
-  }
-  return resolved;
+  // Voice delegation is removed in lite.
+  if (voice) return refused("voice_admission_refused", "voice delegation is not available");
+  return resolveOrchestratorRelay(project, recipient, payload, text, clientMessageId, seat ?? undefined);
 }
 
 /** Recipient and durable recovery shared by local and authenticated link relays.
@@ -100,7 +85,6 @@ export function resolveOrchestratorRelay(
   text: string,
   clientMessageId?: string,
   seat?: AuthorizedManagerSeat,
-  voiceBinding: ReturnType<typeof admittedVoiceBinding> = null,
 ): RelayAdmission {
   const refused = (code: string, error: string, status = 403): RelayAdmission => ({ ok: false, status, code, error });
   const targetProject = canonicalOrchestratorProject(project);
@@ -110,7 +94,6 @@ export function resolveOrchestratorRelay(
     canonicalOrchestratorProject(previous.project) === targetProject && previous.conversationId === recipient);
   let operationId: string | undefined;
   let terminalReceipt: SendReceipt | undefined;
-  let voiceRecoveryReceipt: SendReceipt | undefined;
   // Authenticate first, then recover the original destination before choosing
   // today's seat. The durable author and key bind retries across rotation.
   if (key) {
@@ -148,7 +131,6 @@ export function resolveOrchestratorRelay(
         const original = lookupOriginalSend(snapshot, { conversationId: originalRecipient, clientMessageId: key, ...payload });
         if (original.kind !== "found") return refused("idempotency_conflict", "the relay key does not match its original send", 409);
         operationId = original.operationId;
-        if (voiceBinding) voiceRecoveryReceipt = original.receipt;
         terminalReceipt = original.receipt;
         recipient = originalRecipient;
       }
@@ -161,10 +143,6 @@ export function resolveOrchestratorRelay(
     recipient = currentSeat(targetProject)?.conversationId ?? undefined;
   }
   recipient ??= currentSeat(targetProject)?.conversationId ?? undefined;
-  if (voiceBinding && !operationId && (target.active?.conversationId !== voiceBinding.proposal.recipient.conversationId
-    || target.active?.seatEpoch !== voiceBinding.proposal.recipient.seatEpoch)) {
-    return refused("voice_seat_changed", "the orchestrator changed before delivery admission", 409);
-  }
   if (!recipient) return refused("orchestrator_not_designated", "the operator must create a designated orchestrator first", 409);
   if (recipient !== target.active?.conversationId) {
     // A frozen target alone is not admission authority. Only the durable
@@ -182,7 +160,6 @@ export function resolveOrchestratorRelay(
     if (!original) return refused("orchestrator_not_designated", "the recipient is not currently designated and no matching original send authorizes recovery", 409);
   }
   return { ok: true, ...payload, recipient, ...(operationId ? { operationId } : {}),
-    ...(voiceRecoveryReceipt ? { voiceRecoveryReceipt } : {}),
     ...(terminalReceipt ? { terminalReceipt } : {}) };
 }
 

@@ -91,9 +91,6 @@ function mount(tasks: BoardTask[], files: FileEntry[] = [], hooks: { onOpened?: 
       groups={[]}
       manual={[]}
       files={files}
-      flows={[]}
-      pipelines={[]}
-      tasks={[]}
       allTasks={tasks}
       drafts={[]}
       now={NOW}
@@ -263,29 +260,4 @@ test("many conversations the board did not load fold into one line inside the co
   expect(rows.length).toBe(30);
   flushSync(() => (rows[7] as HTMLElement).click());
   expect(dom.location.hash).toBe(formatConversationHash({ conversationId: "conversation_wall_7", path: "/elsewhere/wall-7.jsonl" }));
-});
-
-test("Past attempts counts exactly the attempts it lists once each, and the conversations off the board are no part of that count", async () => {
-  const { PastAttempts } = await import("./PipelineSection");
-  const attempt = (n: number) => ({
-    key: `p1:build:attempt:${n}`, pipelineId: "p1", stageId: "build", kind: "attempt" as const, n, of: 9, attempt: null, ordinal: n, ambiguous: false,
-    state: "passed", verdict: "pass", atMs: (NOW - 3600 + n * 60) * 1000, conversation: { path: `/attempts/${n}.jsonl`, conversationId: `conversation_attempt_${n}` },
-  });
-  const rows = Array.from({ length: 9 }, (_, index) => attempt(index + 1));
-  const elsewhere = Array.from({ length: 22 }, (_, index) => ({ key: `conversation_off_${index}`, path: `/off/${index}.jsonl`, conversationId: `conversation_off_${index}` }));
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  roots.push(root);
-  flushSync(() => root.render(<PastAttempts rows={rows} elsewhere={elsewhere} names={new Map([["p1", new Map([["build", "Build"]])]])} nowMs={NOW * 1000} onOpen={() => {}} />));
-  const section = host.querySelector("details.history") as HTMLDetailsElement;
-  expect(section.open).toBe(false);
-  expect(section.querySelector("summary .hl")?.textContent).toBe("Past attempts · 9");
-  const listed = [...section.querySelectorAll("li[data-past]")].map((row) => row.getAttribute("data-past"));
-  expect(listed.length).toBe(9);
-  expect(new Set(listed).size).toBe(9);
-  /* The one line states its own number and lists nothing until asked. */
-  expect(section.querySelectorAll("[data-elsewhere-toggle]").length).toBe(1);
-  expect(section.querySelector("[data-elsewhere-toggle]")?.textContent).toContain("+22 conversations");
-  expect(section.querySelectorAll("[data-elsewhere-row]").length).toBe(0);
 });

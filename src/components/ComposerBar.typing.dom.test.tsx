@@ -80,7 +80,6 @@ function Owner({ initial = "" }: { initial?: string }) {
       imageAriaLabel="Add images"
       leftSlot={null}
       sendLabelIdle="Send"
-      sendLabelRecording="Stop"
       sendIdleClassName="bg-accent"
     />
   );

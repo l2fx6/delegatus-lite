@@ -12,7 +12,6 @@ import { yieldToRuntime } from "@/lib/cooperative";
 import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { loadFlows, reconcileFlowConversationOwnershipCooperatively } from "@/lib/flows/store";
 import { reconcileHandoffConversationOwnershipCooperatively } from "@/lib/handoffLineage";
 import { listFilesWithProjectCatalog, reconcileFileControllers } from "@/lib/scanner";
 import { persistedFileScanSnapshot } from "@/lib/scanner/scanCache";
@@ -24,7 +23,6 @@ import type { BoardTask } from "@/lib/tasks/types";
 import { pathForPanePid, reconcileTasks } from "@/lib/tasks/reconcile";
 import { loadTasksForList, mutateTasks } from "@/lib/tasks/store";
 import { waitForStateLock } from "@/lib/state/lockWait";
-import { reconcileWorkflowConversationOwnershipCooperatively } from "@/lib/workflows/store";
 import { paneInfo } from "@/lib/tmux";
 import { spawnViewerResidentWorker } from "@/lib/viewerWorkerLifecycle";
 
@@ -159,7 +157,7 @@ async function reconcileControllerRuntime(registry: AgentRegistry, files: Contro
     console.error("[agent reaper] lifecycle reconciliation failed", error);
   }
   try {
-    const report = await runHeadlessProcessReaper({ hosts: transcriptHosts.hosts, flows: loadFlows() });
+    const report = await runHeadlessProcessReaper({ hosts: transcriptHosts.hosts });
     if (report.signaled > 0) console.warn(`[headless process reaper] terminated ${report.signaled} stale process group(s)`);
   } catch (error) {
     console.error("[headless process reaper] reconciliation failed", error);
@@ -198,8 +196,9 @@ const DEFAULT_CONTROLLER_CYCLE_PORTS: AccountMigrationControllerCyclePorts = {
   reconcileInventory: (registry, files, onTranscriptRead) => reconcileMigrationInventory(registry, files, {
     readOnlySnapshot: true, incrementalInventory: true, onTranscriptRead,
   }),
-  reconcileFlowOwnership: reconcileFlowConversationOwnershipCooperatively,
-  reconcileWorkflowOwnership: reconcileWorkflowConversationOwnershipCooperatively,
+  // Flows and workflows are removed in lite; nothing owns conversations there.
+  reconcileFlowOwnership: async () => {},
+  reconcileWorkflowOwnership: async () => {},
   reconcileHandoffOwnership: reconcileHandoffConversationOwnershipCooperatively,
   reconcileFiles: reconcileFileControllers,
   reconcileRuntime: reconcileControllerRuntime,

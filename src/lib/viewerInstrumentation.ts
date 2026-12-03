@@ -44,8 +44,6 @@ import { activeDrain } from "@/lib/selfUpdate/drain";
  */
 
 const RELEASE_ACTIVATION_POLL_MS = 250;
-const HOT_STATE_CUTOVER_STABLE_POLLS = 3;
-const HOT_STATE_CUTOVER_MAX_POLLS = 12;
 interface ActivationTimer {
   unref?(): unknown;
 }
@@ -85,20 +83,12 @@ export interface HotStateCutoverBoundary {
 }
 
 interface CurrentReleaseControllerLoaders {
-  loadFlowPipelineController: () => Promise<{ startFlowPipelineController: () => void }>;
   /** Optional for the same reason as the loaders below. The stale role
       mapping pass (docs/design/model-sizing-tiers.md §5). */
   loadRoleMappingRetirements?: () => Promise<{ applyRoleMappingRetirements: () => unknown }>;
   loadAccountMigrationController: () => Promise<{ startAccountMigrationController: () => Promise<void> }>;
-  /** Optional so a test can supply the two controllers it exercises and get
+  /** Optional so a test can supply the controllers it exercises and get
       nothing else. Production always passes it. */
-  loadTelegramReportScheduler?: () => Promise<{ ensureTelegramReportScheduler: () => void }>;
-  /** Optional for the same reason. */
-  loadTelegramBotPoller?: () => Promise<{ ensureTelegramBotPoller: () => void }>;
-  loadExternalRelayPollers?: () => Promise<{ ensureExternalRelayPollers: () => void }>;
-  /** Optional for the same reason. */
-  loadTelegramConnectorBoot?: () => Promise<{ provisionTelegramConnectorAtStartup: () => Promise<unknown> }>;
-  /** Optional for the same reason. */
   loadStructuredHostRetirement?: () => Promise<{ startStructuredHostRetirement: () => void }>;
   /** Optional for the same reason. */
   loadSeatTick?: () => Promise<{ startSeatTick: () => boolean }>;
@@ -110,8 +100,6 @@ interface CurrentReleaseControllerLoaders {
   /** Optional for the same reason. */
   loadTurboSweep?: () => Promise<{ startTurboSweep: () => void }>;
   /** Optional for the same reason. */
-  loadWorktreeSweep?: () => Promise<{ startWorktreeSweep: () => void }>;
-  /** Optional for the same reason. */
   loadAsksClassifier?: () => Promise<{ startAsksClassifier: () => void }>;
   /** Optional for the same reason. */
   loadAttentionReconcile?: () => Promise<{ startAttentionReconcile: () => void }>;
@@ -120,8 +108,6 @@ interface CurrentReleaseControllerLoaders {
   loadDoneSweep?: () => Promise<{ startDoneSweep: () => void }>;
   loadSeatChannel?: () => Promise<{ startSeatChannel: () => void }>;
   loadPrototypeDelivery?: () => Promise<{ startPrototypeDeliveryWorker: () => void }>;
-  loadAppConnect?: () => Promise<{ startAppConnectPoller: () => void }>;
-  loadVoiceTimers?: () => Promise<{ startVoiceTimers: () => void }>;
   loadSelfUpdateAuto?: () => Promise<{ startSelfUpdateAuto: () => Promise<void> | void }>;
   loadCloudEnvironmentController?: () => Promise<{ startCloudEnvironmentController: () => void }>;
 }
@@ -157,20 +143,9 @@ export function viewerReleaseBoundary(
   return `viewer-release:${digest}`;
 }
 
-function legacyHotStateSignature(): string {
-  return ["flows.json", "pipelines.json", "pipelines-archive.json", "workflows.json"].map((name) => {
-    const filename = statePath(name);
-    try {
-      const stat = fs.statSync(filename, { bigint: true });
-      return `${name}:${stat.mtimeNs}:${stat.size}`;
-    } catch {
-      return `${name}:missing`;
-    }
-  }).join("|");
-}
-
-/** A promoted first-SQLite release waits through the predecessor's demotion
- * poll and imports only after every legacy hot-state file is stable. */
+/** Publishes the hot-state authority a promoted first-SQLite release writes
+ * under. `options` is accepted for callers that predate the removal of the
+ * legacy file quiescence poll and is not read. */
 export async function establishHotStateCutoverBoundary(
   isCurrent: () => boolean,
   options: HotStateCutoverOptions = {},
@@ -197,31 +172,10 @@ export async function establishHotStateCutoverBoundary(
   if (authority?.mode !== "preparing" || authority.releaseRevision !== releaseRevision) {
     authority = publishHotStateAuthority(directory, "preparing", releaseRevision);
   }
-  const { hotStateMigrationApplied, hotStateMigrationDryRun } = await import("@/lib/state/hotStateMigration");
-  if (hotStateMigrationApplied()) {
-    markStateSqliteCutoverReady(statePath("state.sqlite"));
-    return { authority, reimportLegacy: false };
-  }
-  const pollMs = options.pollMs ?? RELEASE_ACTIVATION_POLL_MS;
-  const stablePolls = options.stablePolls ?? HOT_STATE_CUTOVER_STABLE_POLLS;
-  const maxPolls = options.maxPolls ?? HOT_STATE_CUTOVER_MAX_POLLS;
-  const schedule = options.schedule ?? ((callback, delayMs) => setTimeout(callback, delayMs));
-  const signature = options.legacySignature ?? legacyHotStateSignature;
-  let previous = signature();
-  let stable = 0;
-  for (let poll = 0; poll < maxPolls; poll += 1) {
-    await new Promise<void>((resolve) => schedule(resolve, pollMs).unref?.());
-    if (!isCurrent()) throw new Error("viewer release lost traffic during hot-state cutover");
-    const current = signature();
-    stable = current === previous ? stable + 1 : 0;
-    previous = current;
-    if (stable >= stablePolls) {
-      hotStateMigrationDryRun();
-      markStateSqliteCutoverReady(statePath("state.sqlite"));
-      return { authority, reimportLegacy: true };
-    }
-  }
-  throw new Error("legacy hot-state files did not quiesce during release cutover");
+  /* No legacy hot-state files remain to import: the flow, pipeline and
+     workflow stores that had them are gone. */
+  markStateSqliteCutoverReady(statePath("state.sqlite"));
+  return { authority, reimportLegacy: false };
 }
 
 /** Run stateful startup immediately for the current release. A deployment
@@ -288,21 +242,6 @@ export async function activateViewerRuntimeWhenCurrent(
   schedule(poll, pollMs).unref?.();
 }
 
-/** An install transfer the previous Viewer left between its first write and
-    its cleanup is settled before any later startup step: finished when it
-    committed, undone when not (docs/design/install-memory-transfer.md §4.7).
-    A failure refuses activation, because the install would otherwise admit
-    launches against a half-applied import; the journal stays, and the next
-    start settles the same one. */
-export async function settleInterruptedTransfers(
-  recover: () => Promise<unknown> = async () => (await import("@/lib/transfer/importer")).recoverTransferImportsAtStartup(),
-): Promise<void> {
-  try { await recover(); }
-  catch (error) {
-    throw new Error(`activation refused: an interrupted install transfer could not be settled (${error instanceof Error ? error.message : String(error)})`, { cause: error });
-  }
-}
-
 export function accountControllerDelayMs(env: Readonly<Record<string, string | undefined>> = process.env): number {
   const configured = Number(env.LLV_ACCOUNT_CONTROLLER_DELAY_MS ?? 0);
   return Number.isFinite(configured) ? Math.max(0, configured) : 0;
@@ -352,23 +291,12 @@ export async function initializeHotStateStoresAtStartup(
   boundary: HotStateCutoverBoundary = { authority: null, reimportLegacy: false },
   options: { afterCollectionImport?: (collection: string) => void; signal?: AbortSignal } = {},
 ): Promise<HotStateAuthority | null> {
-  const [flows, pipelines, workflows] = await Promise.all([
-    import("@/lib/flows/store"),
-    import("@/lib/pipelines/store"),
-    import("@/lib/workflows/store"),
-  ]);
-  await initializeStateCollections(statePath("state.sqlite"), [
-    flows.flowStateCollectionSeed(),
-    ...pipelines.pipelineStateCollectionSeeds(),
-    workflows.workflowStateCollectionSeed(),
-  ], {
+  // No collection is seeded here any more; the call still opens the shared
+  // database and its schema under the startup authority.
+  await initializeStateCollections(statePath("state.sqlite"), [], {
     reimportExisting: boundary.reimportLegacy,
     ...(options.afterCollectionImport ? { afterCollectionImport: options.afterCollectionImport } : {}),
   });
-  flows.loadFlows();
-  pipelines.loadPipelines();
-  pipelines.loadArchivedPipelinesForList();
-  workflows.loadWorkflows();
   // Requests consume the persisted narrow projections from their first call.
   const { readHistoryProjection } = await import("@/lib/state/historyProjection");
   await readHistoryProjection(() => undefined, { startup: true, signal: options.signal });
@@ -391,18 +319,12 @@ export async function initializeHotStateStoresAtStartup(
 export async function startCurrentReleaseControllers(
   env: Readonly<Record<string, string | undefined>> = process.env,
   loaders: CurrentReleaseControllerLoaders = {
-    loadFlowPipelineController: () => import("@/lib/pipelines/controller"),
     loadAccountMigrationController: () => import("@/lib/accounts/migration/controller"),
-    loadTelegramReportScheduler: () => import("@/lib/telegram/reportRunner"),
-    loadTelegramBotPoller: () => import("@/lib/telegram/bot/service"),
-    loadExternalRelayPollers: () => import("@/lib/externalRelay/poller"),
-    loadTelegramConnectorBoot: () => import("@/lib/telegram/connectorBoot"),
     loadStructuredHostRetirement: () => import("@/lib/runtime/structuredHostRetirement"),
     loadSeatTick: () => import("@/lib/monitor/seatTickController"),
     loadTempSweep: () => import("@/lib/tempSweep"),
     loadDiskPressureWatch: () => import("@/lib/state/diskPressureWatch"),
     loadTurboSweep: () => import("@/lib/monitor/turboRuntime"),
-    loadWorktreeSweep: () => import("@/lib/pipelines/worktreeSweep"),
     loadDeputySweep: () => import("@/lib/orchestrator/deputySweep"),
     loadRoleMappingRetirements: () => import("@/lib/roles/retirements"),
     loadAsksClassifier: () => import("@/lib/asks/controller"),
@@ -411,8 +333,6 @@ export async function startCurrentReleaseControllers(
     loadDoneSweep: () => import("@/lib/done/sweep"),
     loadSeatChannel: () => import("@/lib/orchestrator/seatChannel"),
     loadPrototypeDelivery: () => import("@/lib/prototypeReview/deliveryWorker"),
-    loadAppConnect: () => import("@/lib/forge/appConnect"),
-    loadVoiceTimers: () => import("@/lib/voiceCompanion/voiceTimersServer"),
     loadSelfUpdateAuto: () => import("@/lib/selfUpdate/auto"),
     loadCloudEnvironmentController: () => import("@/lib/projects/cloudEnvironmentController"),
   },
@@ -438,51 +358,8 @@ export async function startCurrentReleaseControllers(
     // autonomous startup until its owner can renew or release that custody.
     if (activeDrain() || (auto.drain && !auto.drain.overranAt && (auto.enabled || auto.drain.admitted || auto.managedPending))) throw error;
   }
-  const { startFlowPipelineController } = await loaders.loadFlowPipelineController();
-  startFlowPipelineController();
   try { (await loaders.loadCloudEnvironmentController?.())?.startCloudEnvironmentController(); }
   catch { console.error("[cloud environments] preparation controller unavailable"); }
-  /* The shared Telegram connector dies with the viewer container it is a child
-     of (#1133), and the supervisor only ever started one when a consumer asked
-     — so the Daily Report run after a restart was the thing that discovered it
-     was gone, and failed. The release that owns traffic brings it back for an
-     account that already has one. NOT awaited: verifying a connector takes
-     tens of seconds and the release-ready marker must not sit behind it. */
-  try {
-    const connector = await loaders.loadTelegramConnectorBoot?.();
-    if (connector) {
-      void connector.provisionTelegramConnectorAtStartup()
-        .catch((error) => console.error("[telegram connector] boot provisioning failed", error instanceof Error ? error.name : "unknown"));
-    }
-  } catch (error) {
-    console.error("[telegram connector] boot provisioning unavailable", error instanceof Error ? error.name : "unknown");
-  }
-  /* The Daily Report timer (#1086) belongs to the release that owns traffic,
-     like every other controller here. Starting it from the Telegram route
-     alone would mean a standalone Viewer nobody has opened in a browser runs
-     no report and catches up no missed slot. It is idempotent per process, and
-     a failure to start it must not take the other controllers down with it. */
-  try {
-    const telegram = await loaders.loadTelegramReportScheduler?.();
-    telegram?.ensureTelegramReportScheduler();
-  } catch (error) {
-    console.error("[telegram report] scheduler start failed", error instanceof Error ? error.name : "unknown");
-  }
-  /* The Telegram bot's update poller (docs/design/telegram-bot-account.md)
-     reads for a connected bot in the release that owns traffic. It does
-     nothing without a stored token, and its failure stays its own. */
-  try {
-    const bot = await loaders.loadTelegramBotPoller?.();
-    bot?.ensureTelegramBotPoller();
-  } catch (error) {
-    console.error("[telegram bot] poller start failed", error instanceof Error ? error.name : "unknown");
-  }
-  try {
-    const relays = await loaders.loadExternalRelayPollers?.();
-    relays?.ensureExternalRelayPollers();
-  } catch (error) {
-    console.error("[external relay] poller start failed", error instanceof Error ? error.name : "unknown");
-  }
   /* Automatic structured host retirement (#747). It belongs to the release
      that owns traffic for a stronger reason than the others: ownership of a
      host and its live transports are process-scoped state of the process that
@@ -537,14 +414,6 @@ export async function startCurrentReleaseControllers(
     tempSweep?.startTempSweep();
   } catch (error) {
     console.error("[temp sweep] start failed", error instanceof Error ? error.name : "unknown");
-  }
-  /* Merged lanes' worktrees (#2202), on the same clock for the same reason.
-     `LLV_WORKTREE_SWEEP=0` turns it off, `dry-run` only reports. */
-  try {
-    const worktreeSweep = await loaders.loadWorktreeSweep?.();
-    worktreeSweep?.startWorktreeSweep();
-  } catch (error) {
-    console.error("[worktree sweep] start failed", error instanceof Error ? error.name : "unknown");
   }
   /* "Asks you" (docs/research/attention-classifier.md §7), on the same clock
      for the same reason. Each sweep reads the switch first; off, it reads one
@@ -606,15 +475,6 @@ export async function startCurrentReleaseControllers(
     prototypeDelivery?.startPrototypeDeliveryWorker();
   } catch (error) {
     console.error("[prototype delivery] start failed", error instanceof Error ? error.name : "unknown");
-  }
-  try { (await loaders.loadAppConnect?.())?.startAppConnectPoller(); }
-  catch (error) { console.error("[forge app connect] start failed", error instanceof Error ? error.name : "unknown"); }
-  /* Voice timers fire whether or not a page is open, and one that came due during a restart fires now. */
-  try {
-    const voiceTimers = await loaders.loadVoiceTimers?.();
-    voiceTimers?.startVoiceTimers();
-  } catch (error) {
-    console.error("[voice timers] start failed", error instanceof Error ? error.name : "unknown");
   }
   if (env.LLV_ACCOUNT_CONTROLLER_DISABLED === "1") return;
   const { startAccountMigrationController } = await loaders.loadAccountMigrationController();
@@ -981,9 +841,6 @@ export async function installSpawnCapabilityResolverAtStartup(): Promise<void> {
 
 export async function registerViewerRuntime(): Promise<void> {
   viewerLoopMonitor.start();
-  // The validated persisted catalog is prepared without contacting any server.
-  void import("./voiceTools/hub").then(({ voiceToolHub }) => voiceToolHub().store.load())
-    .catch(() => console.error("[voice-tools] REGISTRY_UNAVAILABLE"));
   // Background diagnostics never hold readiness or reach the runtime host.
   void import("./loopProfilerServing").then(({ startServingLoopProfiler }) => startServingLoopProfiler(viewerLoopMonitor)).catch(() => {});
   await installServingNextRenderMonitor();
@@ -1029,8 +886,6 @@ export async function registerViewerRuntime(): Promise<void> {
     startupAbort.signal.throwIfAborted();
   };
   const releaseHosts = async () => {
-    const { stopRecordedCheckObserver } = await import("@/lib/recordedChecks/observer");
-    stopRecordedCheckObserver();
     const { releaseStructuredHostsForViewerDemotion } = await import("@/lib/runtime/startup");
     await releaseStructuredHostsForViewerDemotion({ boundary: viewerReleaseBoundary() });
   };
@@ -1060,7 +915,6 @@ export async function registerViewerRuntime(): Promise<void> {
     const authority = await initializeHotStateStoresAtStartup(boundary, { signal: startupAbort.signal });
     const { ensureLegacyCollectionsImported } = await import("@/lib/state/legacyCollections");
     await ensureLegacyCollectionsImported();
-    await startupBarrier.run(() => settleInterruptedTransfers());
     const { prepareAgentRegistry } = await import("@/lib/agent/registry");
     await startupBarrier.run(() => viewerLoopMonitor.run("registry.prepare", async () => {
       const registry = await prepareAgentRegistry(startupAbort.signal);
@@ -1115,8 +969,6 @@ export async function registerViewerRuntime(): Promise<void> {
       })),
       startControllers: async () => {
         await startCurrentReleaseControllers();
-        const { startRecordedCheckObserver } = await import("@/lib/recordedChecks/observer");
-        await startRecordedCheckObserver();
       },
       publishHotStateActivation: () => {
         if (authority) activatedAuthority = markHotStateActivationReady(hotStateDirectory, authority);
@@ -1166,22 +1018,6 @@ export async function registerViewerRuntime(): Promise<void> {
     },
     onDemoted: async ({ fenced }) => {
       (await import("@/lib/projects/cloudEnvironmentController")).stopCloudEnvironmentController();
-      try {
-        const relays = await import("@/lib/externalRelay/poller");
-        relays.stopExternalRelayPollers();
-        const { declineHeldRelayRequests } = await import("@/lib/externalRelay/hold");
-        await declineHeldRelayRequests(5000);
-      } catch (error) {
-        console.error("[external relay] poller stop failed", error instanceof Error ? error.name : "unknown");
-      }
-      /* The successor owns the Telegram connector from here: this Viewer
-         stops starting or replacing one and ends the runner it started. */
-      try {
-        const connector = await import("@/lib/telegram/connector");
-        await connector.retireTelegramConnectorSupervisor();
-      } catch (error) {
-        console.error("[telegram connector] retirement failed", error instanceof Error ? error.name : "unknown");
-      }
       await quiesceStartup();
       await completeViewerReleaseDemotion(async () => {
         if (fenced) return;

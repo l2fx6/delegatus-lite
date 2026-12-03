@@ -170,13 +170,6 @@ async function recordAuthorizedOperatorActivity(
     if (!(error instanceof OperatorActivityTargetConflictError)) throw error;
     fallbackEntry = operatorFallbackEntry((await dependencies.completedFileScan()).snapshot.files, target);
   }
-  dependencies.recordOperatorRequest(req, {
-    kind,
-    idempotencyKey: identity.idempotencyKey ?? null,
-    conversationId: target.conversationId || null,
-    path: target.filePath || null,
-    fallbackEntry: fallbackEntry ?? null,
-  });
   return { byOperator: true, conversationId: target.conversationId || fallbackEntry?.conversationId || "" };
 }
 

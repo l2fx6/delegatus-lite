@@ -299,32 +299,6 @@ async function refreshFeed(): Promise<void> {
   });
 }
 
-/** Drives the real palette: `/` opens it, a keystroke lands in its field, and
-    the rendered row is clicked — the operator's own path to a selection. */
-async function findAndSelect(host: HTMLElement, query: string): Promise<void> {
-  await act(async () => {
-    dispatch(dom as unknown as EventTarget, new dom.KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
-  });
-  const input = host.ownerDocument.querySelector("[data-search-input]") as HTMLInputElement | null
-    ?? document.querySelector("[data-search-input]") as HTMLInputElement | null;
-  if (!input) throw new Error("the search palette did not open");
-  await act(async () => {
-    /* react-dom decided whether native `input` events drive onChange when it
-       was first imported — before any window existed here. Focusing and adding
-       the keydown makes the keystroke land under either decision. */
-    input.focus();
-    Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")!.set!.call(input, query);
-    dispatch(input, new dom.Event("input", { bubbles: true }));
-    dispatch(input, new dom.KeyboardEvent("keydown", { key: "a", bubbles: true }));
-  });
-  /* Past the 250ms debounce and the answer. */
-  expect(await waitFor(() => document.querySelector("[data-search-result]") !== null)).toBe(true);
-  const row = document.querySelector("[data-search-result]") as HTMLElement;
-  await act(async () => {
-    dispatch(row, new dom.MouseEvent("click", { bubbles: true, cancelable: true }));
-  });
-}
-
 /** The conversation open on the desktop Board (#1695): a reader showing its transcript, on its card or in the
     Board's window. What a link, a search or a catalog row must end on. */
 const openOnBoard = (host: HTMLElement, path: string): Element | null => {
@@ -336,83 +310,6 @@ const openOnBoard = (host: HTMLElement, path: string): Element | null => {
 /** The conversation drawn on the Board at all: its tile, or its open reader. */
 const onBoard = (host: HTMLElement, path: string): Element | null =>
   host.querySelector(`[data-kanban-board] [data-member="${path}"]`) ?? openOnBoard(host, path);
-
-test("a search selection opens the conversation even when the tab already sits on its hash", async () => {
-  /* The defect this pins (#1054 review, HIGH): the palette navigated by
-     assigning `location.hash`, and assigning an UNCHANGED hash fires no
-     hashchange — so selecting a conversation the tab was already pointed at
-     closed the overlay and opened nothing. The hash outlives the conversation
-     being on screen, which is routine here: this transcript drops out of the
-     capped feed while the `#f=` entry that opened it stays put. "Find, open,
-     continue" stopped at find. */
-  const searchRow = fileEntry({
-    path: PATH_ONLY_PATH,
-    name: "path-only-conversation.jsonl",
-    project: TARGET_PROJECT,
-    title: "The conversation the operator went looking for",
-  });
-  /* Beyond the cap: served ONLY to a pinned request, and only while `inFeed`
-     holds. Nothing but a resolver entry can pin it, which is what makes the
-     final assertion discriminating. */
-  let inFeed = true;
-  stubFetch((pin) => (inFeed && pin === PATH_ONLY_PATH ? [otherRow, searchRow] : [otherRow]));
-  searchHits = [PATH_ONLY_PATH];
-
-  const hash = `#f=${encodeURIComponent(PATH_ONLY_PATH)}`;
-  dom.location.hash = hash;
-  const host = await mountViewer();
-  expect(await waitFor(() => openOnBoard(host, PATH_ONLY_PATH) !== null)).toBe(true);
-
-  /* The transcript ages out of the feed. The card goes with it; the hash does
-     not — no navigation happened, so there is nothing to change it. */
-  inFeed = false;
-  await refreshFeed();
-  expect(await waitFor(() => onBoard(host, PATH_ONLY_PATH) === null)).toBe(true);
-  expect(dom.location.hash).toBe(hash);
-
-  /* Now the operator searches for what they sent and picks that conversation —
-     the one the tab's hash still names. */
-  inFeed = true;
-  await findAndSelect(host, "heliotrope");
-
-  /* It opens on the board, the standard surface with its composer, and the
-     palette is gone. */
-  expect(await waitFor(() => openOnBoard(host, PATH_ONLY_PATH) !== null)).toBe(true);
-  expect(document.querySelector("[data-global-search]")).toBeNull();
-  expect(dom.location.hash).toBe(hash);
-});
-
-test("a saved «Список» preference does not swallow a search selection — it opens ready to continue", async () => {
-  /* The defect this pins (#1054 review, HIGH): the selection reached the
-     resolver, the node materialized, the project was selected — and the board
-     still rendered the catalog list, because the saved view preference won view
-     resolution. The operator searched to LEAVE that list and was handed it back
-     with no card and no composer. */
-  const searchRow = fileEntry({
-    path: PATH_ONLY_PATH,
-    name: "path-only-conversation.jsonl",
-    project: TARGET_PROJECT,
-    title: "The conversation the operator went looking for",
-  });
-  stubFetch((pin) => (pin === PATH_ONLY_PATH ? [otherRow, searchRow] : [otherRow]));
-  searchHits = [PATH_ONLY_PATH];
-  /* «Список» is a real face for this project (it has a catalog) AND it is the
-     face the operator saved. */
-  projectCatalog = [{ project: TARGET_PROJECT, smt: 9_000, conversations: 4 }];
-  boards[TARGET_PROJECT] = { ...emptyBoard(), prefs: { ...emptyBoard().prefs, viewMode: "list" } };
-
-  const host = await mountViewer();
-  await findAndSelect(host, "heliotrope");
-
-  /* The conversation is on the standard surface, with the composer that makes
-     "continue" possible. */
-  expect(await waitFor(() => openOnBoard(host, PATH_ONLY_PATH) !== null)).toBe(true);
-  expect(await waitFor(() => host.querySelector("textarea") !== null)).toBe(true);
-  expect(dom.localStorage.getItem("llvProject")).toBe(TARGET_PROJECT);
-  expect(document.querySelector("[data-global-search]")).toBeNull();
-  /* And the operator's saved preference was never rewritten on their behalf. */
-  expect(boards[TARGET_PROJECT]!.prefs.viewMode).toBe("list");
-});
 
 test("#c= to a conversation whose only present generation is an archived predecessor opens it", async () => {
   dom.location.hash = `#c=${encodeURIComponent(CONVERSATION_ID)}`;

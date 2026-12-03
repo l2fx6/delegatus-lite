@@ -1,19 +1,10 @@
 import { activeCardMigration, cardMigrationState, migrationTargetName } from "@/lib/accounts/migration";
-import type { Pipeline, PipelineStage } from "@/lib/pipelines/types";
 import type { ConversationMigration } from "@/lib/types";
-
-import { isAlreadyStarted, isStageChanged, type PipelinePorts } from "./pipelinePorts";
-import { pipelineEnded, stageNotStarted } from "./stagesModel";
 
 /*
  * Account choice on the board (#1695 K6, prototype `accountChip` +
  * `openAccountPicker`), over routes that exist today:
  *
- * - A stage that has not started names the account its first turn runs on
- *   with `override-stage {account}`, guarded by the digest of the read it was
- *   chosen from (`expectedStageDigest`). The engine refuses an account the
- *   project's binding does not allow; `null` clears the pin, and the project's
- *   own selection picks the account at launch.
  * - A conversation switches with the same `reconfigure` the conversation
  *   header's account chip sends. It records the conversation's intended
  *   account, and the conversation moves with its next message (#1846); an
@@ -38,11 +29,6 @@ import { pipelineEnded, stageNotStarted } from "./stagesModel";
  */
 
 export type AccountEngine = "claude" | "codex";
-
-/** The stage's own pin, with an absent, `null` or blank one all meaning the project's choice. */
-export function stagePin(stage: Pick<PipelineStage, "account">): string | null {
-  return typeof stage.account === "string" && stage.account.trim() ? stage.account.trim() : null;
-}
 
 /* ── The project's accounts (#1279), as `GET /api/account-project-bindings?project=` answers ── */
 
@@ -82,32 +68,6 @@ export function accountStanding(policy: ProjectPolicy, engine: AccountEngine, ac
   return !engineCase.restricted || engineCase.allowed.has(accountId) ? "inside" : "outside";
 }
 
-/* ── A waiting stage's account ─────────────────────────────────────────── */
-
-export type StageAccountOutcome =
-  | { kind: "saved"; account: string | null }
-  /* The stage already runs on that choice: nothing was written. */
-  | { kind: "same"; account: string | null }
-  /* Not sent: the pipeline, or the digest that guards the write, could not be read. */
-  | { kind: "unread" }
-  | { kind: "missing" }
-  /* The stage has started, or the pipeline ended: its first turn's account is settled. */
-  | { kind: "started" }
-  /* Another client changed the stage after the read; nothing was overwritten. */
-  | { kind: "changed"; account: string | null }
-  | { kind: "refused"; error: string }
-  /* The write got no answer: it may have run. */
-  | { kind: "unknown"; account: string | null };
-
-export interface StageAccountWrite {
-  pipelineId: string;
-  stageId: string;
-  account: string | null;
-  phase: "saving" | "unconfirmed";
-}
-
-export const stageAccountKey = (pipelineId: string, stageId: string) => `${pipelineId}:${stageId}`;
-
 class Store<T> {
   protected readonly entries = new Map<string, T>();
   private readonly listeners = new Set<() => void>();
@@ -129,99 +89,6 @@ class Store<T> {
     else this.entries.delete(key);
     for (const listener of this.listeners) listener();
   }
-}
-
-export class StageAccounts extends Store<StageAccountWrite> {
-  /**
-   * Run the stage's first turn on `account` (`null`: the project's choice).
-   * Resolves with what happened, or null while an earlier choice for the same
-   * stage is still being saved.
-   */
-  async choose(pipelineId: string, stageId: string, account: string | null, ports: PipelinePorts): Promise<StageAccountOutcome | null> {
-    const key = stageAccountKey(pipelineId, stageId);
-    if (this.get(key)?.phase === "saving") return null;
-    this.set(key, { pipelineId, stageId, account, phase: "saving" });
-    const done = (outcome: StageAccountOutcome) => {
-      this.set(key, null);
-      return outcome;
-    };
-
-    const read = await ports.read(pipelineId);
-    const decided = decide(read?.pipeline ?? null, stageId, account, ports);
-    if (decided) return done(decided);
-    const digest = read!.stageDigests[stageId];
-    /* Without the stage's digest the write could not be guarded: nothing is sent. */
-    if (!digest) return done({ kind: "unread" });
-
-    const result = await ports.patch(pipelineId, { action: "override-stage", stageId, account, expectedStageDigest: digest });
-    if (result.ok) return done({ kind: "saved", account });
-    if (result.unknown) {
-      this.set(key, { pipelineId, stageId, account, phase: "unconfirmed" });
-      return { kind: "unknown", account };
-    }
-    if (isStageChanged(result)) {
-      const again = (await ports.read(pipelineId))?.pipeline ?? null;
-      ports.refresh();
-      const stage = again?.stages.find((candidate) => candidate.id === stageId);
-      if (!again || !stage) return done({ kind: "unread" });
-      if (!stageNotStarted(again, stageId) || pipelineEnded(again)) return done({ kind: "started" });
-      const now = stagePin(stage);
-      return done(now === account ? { kind: "saved", account } : { kind: "changed", account: now });
-    }
-    if (isAlreadyStarted(result)) {
-      ports.refresh();
-      return done({ kind: "started" });
-    }
-    return done({ kind: "refused", error: result.error });
-  }
-
-  /**
-   * Check a choice that got no answer by reading the stage. It settles only on
-   * what the stage holds: that account (saved), or a start that settled the
-   * first turn's account without it. Anything else stays unconfirmed.
-   */
-  async check(key: string, ports: PipelinePorts): Promise<StageAccountOutcome | null> {
-    const write = this.get(key);
-    if (!write || write.phase !== "unconfirmed") return null;
-    const record = (await ports.read(write.pipelineId))?.pipeline ?? null;
-    if (this.get(key) !== write) return null;
-    const stage = record?.stages.find((candidate) => candidate.id === write.stageId);
-    if (!record) return { kind: "unknown", account: write.account };
-    if (!stage) {
-      this.set(key, null);
-      return { kind: "missing" };
-    }
-    ports.refresh();
-    if (stagePin(stage) === write.account) {
-      this.set(key, null);
-      return { kind: "saved", account: write.account };
-    }
-    /* An override is refused once the stage has an attempt, so a started stage without the pin never took it. */
-    if (!stageNotStarted(record, stage.id) || pipelineEnded(record)) {
-      this.set(key, null);
-      return { kind: "started" };
-    }
-    return { kind: "unknown", account: write.account };
-  }
-}
-
-/** What a read decides before any write: null when the choice should be written. */
-function decide(pipeline: Pipeline | null, stageId: string, account: string | null, ports: PipelinePorts): StageAccountOutcome | null {
-  if (!pipeline) return { kind: "unread" };
-  const stage = pipeline.stages.find((candidate) => candidate.id === stageId);
-  if (!stage) {
-    ports.refresh();
-    return { kind: "missing" };
-  }
-  if (!stageNotStarted(pipeline, stageId) || pipelineEnded(pipeline)) {
-    ports.refresh();
-    return { kind: "started" };
-  }
-  if (stagePin(stage) === account) {
-    ports.refresh();
-    return { kind: "same", account };
-  }
-  return null;
 }
 
 /* ── A conversation's account switch ───────────────────────────────────── */

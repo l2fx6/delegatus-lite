@@ -8,7 +8,7 @@ import { statePath } from "@/lib/configDir";
 import { FileTransactionBusyError, withFileTransaction, withFileTransactionSync } from "@/lib/state/fileTransaction";
 import { isOpaqueProjectKey, projectDisplayName } from "@/lib/displayNames";
 import { translate, type Locale } from "@/lib/i18n/core";
-import { githubRepositoryOfRemote } from "@/lib/forge/workLinks";
+import { githubRepositoryOfRemote } from "@/lib/projects/githubRemote";
 import { canonicalProject, projectAliasKeys, projectAliasSnapshot, recordedProjectRemote } from "@/lib/projects/aliases";
 import { assertAgentMemoryMax, validAgentMemoryMax } from "@/lib/runtime/agentMemoryConfig";
 

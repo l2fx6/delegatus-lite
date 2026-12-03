@@ -8,7 +8,6 @@ import crypto from "node:crypto";
 
 import { DeliveryAdmissionRefusedError, type DeliveryAdmissionGuard } from "@/lib/deliveryAdmission";
 import { orchestratorRecipientRefusal, orchestratorRecipientRefusalAsync } from "@/lib/orchestrator/seats";
-import { recordOperatorRequest } from "@/lib/activity/requestLedger";
 import { agentRegistry, conversationIdsResolvingTo, resolveConversationAlias, RETRY_ATTEMPT_ID_OWNED_ELSEWHERE, type AgentRegistry } from "@/lib/agent/registry";
 import { withConversationActuation } from "@/lib/deliveryActuation";
 import { structuredAttachmentOutcome, type AttachmentDeliveryOutcome } from "@/lib/attachmentRetention";
@@ -44,9 +43,6 @@ export interface RuntimeHttpDependencies {
   structuredEnabled?(): boolean;
   registry?(): AgentRegistry;
   enqueue?: typeof enqueueStructuredMessage;
-
-  /** The activity dashboard's request ledger; never throws. */
-  recordOperatorRequest?: typeof recordOperatorRequest;
   /** Records when the operator's message was first admitted; never throws. */
   recordOperatorAdmission?: typeof recordOperatorMessageAdmission;
   kick?(): void | Promise<void>;
@@ -58,8 +54,6 @@ const DEFAULT_DEPENDENCIES: RuntimeHttpDependencies = {
   structuredEnabled: () => structuredHostsEnabled(),
   registry: agentRegistry,
   enqueue: enqueueStructuredMessage,
-
-  recordOperatorRequest,
   recordOperatorAdmission: recordOperatorMessageAdmission,
   kick: kickStructuredDeliveryQueue,
 };
@@ -325,13 +319,6 @@ async function dispatchRuntimeCommand(
         })()
         : API_CLIENT_ORIGIN;
       command = { ...command, origin };
-    }
-    if ((command.kind === "send" || command.kind === "steer" || command.kind === "inject" || command.kind === "answer") && byOperator) {
-      dependencies.recordOperatorRequest?.(request, {
-        kind: command.kind === "answer" ? "answer" : "message",
-        idempotencyKey: command.idempotencyKey,
-        conversationId: command.conversationId,
-      });
     }
     /* A member's words are stamped with the member (sign-in-and-team §7.1),
        against the key the feed joins the delivered record to, so the chat can

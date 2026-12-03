@@ -22,14 +22,14 @@ test("public store reads do not pay synchronous caller projection or queue behin
   let release!: () => void;
   let entered!: () => void;
   const started = new Promise<void>(resolve => { entered = resolve; });
-  bindings.pipeline_action = async () => { entered(); await new Promise<void>(resolve => { release = resolve; }); return {}; };
+  bindings.role_presets = async () => { entered(); await new Promise<void>(resolve => { release = resolve; }); return {}; };
   const timings = new McpToolTimingAggregate();
   const service = createMcpToolService(bindings, new MemoryMcpReceiptStore(), policy, { timings });
-  const close = service.callTool("pipeline_action", { clientRequestId: "slow-close", action: "close" });
+  const close = service.callTool("role_presets", { clientRequestId: "slow-close", overrides: {} });
   await started;
   try {
     const start = performance.now();
-    const results = await Promise.all(["list_tasks", "get_task", "get_pipeline"].map(tool => service.callTool(tool, { clientRequestId: tool })));
+    const results = await Promise.all(["list_tasks", "get_task", "get_conversation"].map(tool => service.callTool(tool, { clientRequestId: tool })));
     const ms = Math.round(performance.now() - start);
     console.log(JSON.stringify({ injectedCallerDelayMs: 750, parallelReadsMs: ms, projections,
       callerMs: timings.snapshot().filter(row => results.some(result => result.toolName === row.toolName)).map(row => ({ tool: row.toolName, ms: Math.round(row.phases.caller.max) })) }));
@@ -52,7 +52,7 @@ test("archive still verifies caller on every call and probe credentials retain t
   expect(policy.permit("conversation_action", { action: "unarchive" }).allowed).toBe(false);
   expect(reads).toBe(2);
   const probe = viewerMcpToolPolicy(dependencies, true);
-  for (const tool of ["list_tasks", "get_task", "get_pipeline"] as const) expect(probe.permit(tool, {}).allowed).toBe(false);
+  for (const tool of ["list_tasks", "get_task", "get_conversation"] as const) expect(probe.permit(tool, {}).allowed).toBe(false);
   expect(probe.permit("board_snapshot", {}).allowed).toBe(true);
   expect(reads).toBe(2);
 });

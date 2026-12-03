@@ -16,7 +16,6 @@ import { withFileTransaction } from "@/lib/state/fileTransaction";
 import { activeDeliveryActor, telegramOwnerActor, authenticatedOwner, teamActor } from "@/lib/team";
 import { directOperatorActivityAuthority } from "@/lib/agent/operatorAuthority";
 import { VIEWER_SPAWN_CAPABILITY_HEADER } from "@/lib/agent/capabilityHeader";
-import { ownerReviewDestination } from "@/lib/externalRelay/telegramPublication";
 import { runsElsewhere } from "@/lib/links/linked";
 import { prototypeReviewSummary } from "./model";
 import { PrototypeError, PROTOTYPE_LIMITS } from "./input";
@@ -254,7 +253,7 @@ export function decidePrototype(request: PrototypeDeliveryContext,taskId: string
     if (round.nativeAssociation) {
       if (inProcess(request)) nativeAssociationApproval = "paired-owner";
       else {
-        if (!directOperatorActivityAuthority(request).ok || request.headers.has(VIEWER_SPAWN_CAPABILITY_HEADER) || !authenticatedOwner(request, ownerReviewDestination().chatId)) {
+        if (!directOperatorActivityAuthority(request).ok || request.headers.has(VIEWER_SPAWN_CAPABILITY_HEADER) || !authenticatedOwner(request, undefined)) {
           throw new PrototypeError(NATIVE_ASSOCIATION_AUTHORIZATION_ERROR, 403);
         }
         nativeAssociationApproval = "owner-session";

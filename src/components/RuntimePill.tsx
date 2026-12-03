@@ -1,5 +1,4 @@
 "use client";
-import { guardedEdit } from "@/fork/pipelines/guardedEdit";
 
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -9,7 +8,6 @@ import { useIsMobile } from "@/hooks/useIsMobile";
 import { useOverlayEscape } from "@/hooks/useOverlayEscape";
 import { Z } from "@/components/layers";
 import { type AccountLimits, useAccountName, useEngineAccounts } from "@/hooks/useEngineAccounts";
-import { usePipelineRecord } from "@/hooks/useFiles";
 import { accountIdFromPath } from "@/lib/accounts/badge";
 import { conversationIdentity } from "@/lib/accounts/identity";
 import {
@@ -27,9 +25,7 @@ import type { FileEntry, RateLimitState } from "@/lib/types";
 import { accountWeeklyLeft, WeeklyColumn, weeklyLeftAria, weeklyLeftHint, type WeeklyLeft } from "./accountWeekly";
 import type { StripSurface } from "./agentCapabilities";
 import { speedRefusalText, ULTRA_TIER, ultraRowOf, useCodexTierOffer, type UltraRow } from "./codexTierOffer";
-import { browserPipelinePorts } from "./kanban/pipelinePorts";
 import type { RuntimeSession } from "./runtime/runtimeModel";
-import { stagePipelineId, stageRunOf, stageSwitchRequest, switchFailureText, switchOpen, switchRefusalText, type StageRun } from "./stageRuntimeSwitch";
 import { pushTaskToast } from "./tasks/taskToast";
 import { engineTintOf } from "./utils";
 import {
@@ -255,25 +251,6 @@ export function RuntimePill({
   /* A pick a message already engaged is moving the conversation: too late to take back (#1846 review). */
   const switchApplying = pillSurface === "structured" && pickApplying(runtimeSession, file);
 
-  /* The conversation of a pipeline stage's running attempt: its runtime is the
-     attempt's, so a choice here goes to the pipeline and the same attempt
-     continues on it. Any other conversation keeps its own reconfigure. */
-  const stagePipeline = usePipelineRecord(pillSurface === "structured" ? stagePipelineId(file) : null);
-  const stageRun = useMemo(
-    () => (pillSurface === "structured" ? stageRunOf(file, stagePipeline) : null),
-    // The membership and the identity are what bind the conversation to its attempt.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [pillSurface, stagePipeline, file.path, file.conversationId, file.durableLineage],
-  );
-  const stageRoute = stageRun?.live ? stageRun : null;
-  const stageSelection = useRef<StageRun | null>(null);
-  const stageSwitch = stageRun?.attempt.runtimeSwitches?.at(-1) ?? null;
-  const stageMoving = switchOpen(stageSwitch) && stageRun?.attempt.state !== "needs_decision";
-  const stageFailure = useMemo(
-    () => (stageRun ? switchFailureText(t, stageRun, { account: nameOf, effort: (tier) => reasoningTierLabel(t, tier) }) : null),
-    [nameOf, stageRun, t],
-  );
-
   /* eslint-disable react-hooks/set-state-in-effect -- reloading the persisted
      draft/phase from localStorage when the conversation identity changes is a
      sync-from-external-store, same pattern as the composer's draft reload. */
@@ -409,35 +386,6 @@ export function RuntimePill({
     }
   }, [engine, file, pillSurface, restoreBrowserProfile, runtimeConversationId, t]);
 
-  /* A running stage: the pipeline takes the choice and continues the attempt on
-     it. Nothing is kept in the browser profile, so a switch that does not take
-     leaves the face on what the conversation runs. */
-  const applyStageSwitch = useCallback(async (run: StageRun, draft: RuntimeDraft, accountId?: string, speedChanged = false): Promise<boolean> => {
-    if (!engine) return false;
-    const revision = revisionRef.current;
-    setApplyState("saving");
-    setSpeedPending(null);
-    setError("");
-    const displayedTier = !speedChanged && engine === "codex" && file.serviceTier && draft.fast === !["default", "standard"].includes(file.serviceTier) ? file.serviceTier : null;
-    const displayed = stageSelection.current?.pipeline.id === run.pipeline.id ? stageSelection.current : run;
-    const answer = await guardedEdit(displayed.pipeline, stageSwitchRequest(displayed, engine, draft, accountId, displayedTier), browserPipelinePorts);
-    if (revision !== revisionRef.current) return answer.ok;
-    if (!answer.ok) {
-      const refusal = switchRefusalText(t, answer);
-      liveDraftRef.current = defaults(file);
-      setLiveDraft(liveDraftRef.current);
-      setError(refusal);
-      setApplyState("error");
-      pushTaskToast("err", refusal);
-      return false;
-    }
-    /* The record the answer carries shows the switch under way and is watched below; with none, the attempt
-       already runs on the choice. */
-    stageSelection.current = stageRunOf(file, answer.pipeline);
-    setApplyState(switchOpen(stageRunOf(file, answer.pipeline)?.attempt.runtimeSwitches?.at(-1)) ? "idle" : "applied");
-    return true;
-  }, [engine, file, t]);
-
   /* A Codex conversation's speed is a thread setting changed in place: no host
      restarts and no turn is cut. The rows show the choice at once; a refusal
      returns the face to what the conversation runs and says why. Applied means
@@ -489,34 +437,6 @@ export function RuntimePill({
     return "applied";
   }, [engine, file, runtimeConversationId, t]);
 
-  /* The switch this page watched settle. One that was already over when the
-     page opened is only shown, never announced again. */
-  const stageSwitchKey = stageSwitch ? `${stageSwitch.id}|${stageSwitch.phase}|${stageRun?.attempt.state ?? ""}` : null;
-  const seenStageSwitch = useRef<string | null>(stageSwitchKey);
-  /* eslint-disable react-hooks/set-state-in-effect -- settling the face on the
-     switch record the poll brought, the same external-store sync as above. */
-  useEffect(() => {
-    const seen = seenStageSwitch.current;
-    seenStageSwitch.current = stageSwitchKey;
-    if (!stageSwitch || seen === stageSwitchKey || !seen?.startsWith(`${stageSwitch.id}|`)) return;
-    if (stageSwitch.phase === "committed") {
-      setApplyState("applied");
-      pushTaskToast("ok", t("runtimeConfig.applied"));
-    } else if (stageSwitch.phase === "superseded") {
-      setApplyState("idle");
-    } else if (stageFailure) {
-      liveDraftRef.current = defaults(file);
-      setLiveDraft(liveDraftRef.current);
-      setPickedAccount(cardId, null);
-      setError(stageFailure);
-      setApplyState("error");
-      pushTaskToast("err", stageFailure);
-    }
-    // The record's phase is the trigger; the rest only words it.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stageSwitchKey]);
-  /* eslint-enable react-hooks/set-state-in-effect */
-
   // Pending re-apply loop and confirm-by-observation, ported from the retired
   // AgentRuntimeControls lifecycle (the trigger is now a selection, not Apply).
   useEffect(() => {
@@ -527,9 +447,6 @@ export function RuntimePill({
 
   useEffect(() => {
     if (pillSurface !== "structured") return;
-    /* A live stage's switch reconfigures its conversation under the pipeline's own operation; its record settles
-       it. A parked stage's choice is the conversation's own reconfigure, settled by its receipt below. */
-    if (stageRoute) return;
     const pending = runtimeSession?.pendingReconfigure;
     /* #1846: an account pick is the conversation's choice, shown as «next on» until a message engages it.
        The pill never adopts it as an apply in flight: no pending phase is written for a later page to restore
@@ -589,7 +506,7 @@ export function RuntimePill({
       setError(receipt.reason ?? t("runtimeConfig.failed"));
       if (trackedOperationId) pushTaskToast("err", receipt.reason ?? t("runtimeConfig.failed"));
     }
-  }, [clearBrowserProfileRollback, file, pillSurface, restoreBrowserProfile, runtimeSession, stageRoute, t]);
+  }, [clearBrowserProfileRollback, file, pillSurface, restoreBrowserProfile, runtimeSession, t]);
 
   /* eslint-disable react-hooks/set-state-in-effect -- confirm-by-observation:
      the poll updates `file`, and matching observed runtime settles the phase
@@ -612,14 +529,12 @@ export function RuntimePill({
   /* An account pick waits for the next message, however long that is (#1846): it is the conversation's
      choice, shown as «next on», and nothing is being applied while it waits. */
   const waitingForEngagement = pillSurface === "structured" && Boolean(runtimeSession?.pendingReconfigure?.accountId);
-  const applying = stageRoute
-    ? applyState === "saving" || stageMoving
-    : !waitingForEngagement && (applyState === "saving"
+  const applying = !waitingForEngagement && (applyState === "saving"
       || applyState === "pending"
       || applyState === "confirming"
       || Boolean(pillSurface === "structured" && runtimeSession?.pendingReconfigure));
-  /* The pill's one error: its own failed change, else a stage switch that did not take. */
-  const shownError = applyState === "error" && error ? error : !applying ? stageFailure : null;
+  /* The pill's one error: its own failed change. */
+  const shownError = applyState === "error" && error ? error : null;
   const failed = applyState === "error" || Boolean(shownError);
   const shownSpeedError = speedError && shownError === speedError ? speedError : null;
 
@@ -652,10 +567,10 @@ export function RuntimePill({
   const efforts = useMemo(() => effortScaleForModel(face.model), [effortScaleForModel, face.model]);
   const speedShown = engine === "codex";
   const faceSpeed = speedTierOf(face);
-  /* Ultra is a thread setting a structured Codex conversation changes in place (a
-     running stage through its switch); it is offered where the account's own
+  /* Ultra is a thread setting a structured Codex conversation changes in place;
+     it is offered where the account's own
      catalog lists it for the model, read only while the speed rows are open. */
-  const ultraShown = speedShown && pillSurface === "structured" && (Boolean(stageRoute) || !stageBound);
+  const ultraShown = speedShown && pillSurface === "structured" && !stageBound;
   const ultraOffer = useCodexTierOffer({
     account: runsOnAccount,
     model: face.model,
@@ -670,7 +585,7 @@ export function RuntimePill({
   /* A reconfigure names a catalogue model (the server refuses one without), so a
      conversation whose model is not known holds the edits that would send one
      until a model is picked. A stage switch and a resume send no model. */
-  const modelUnknown = !face.model && !stageRoute && pillSurface !== "resume";
+  const modelUnknown = !face.model && pillSurface !== "resume";
   const effortLocked = modelUnknown;
   const modelLocked = false;
   const speedLocked = modelUnknown;
@@ -686,20 +601,6 @@ export function RuntimePill({
 
   const commit = useCallback((patch: Partial<RuntimeDraft>) => {
     if (!engine) return;
-    if (stageRoute) {
-      revisionRef.current += 1;
-      const current = liveDraftRef.current;
-      const scale = effortScaleForModel(patch.model ?? current.model);
-      const next: RuntimeDraft = {
-        ...current,
-        ...patch,
-        effort: patch.effort ?? (scale.includes(current.effort) ? current.effort : scale[0] ?? current.effort),
-      };
-      liveDraftRef.current = next;
-      setLiveDraft(next);
-      void applyStageSwitch(stageRoute, next, undefined, patch.fast !== undefined);
-      return;
-    }
     if (pillSurface === "live-root" || pillSurface === "structured") {
       revisionRef.current += 1;
       operationRef.current = null;
@@ -752,7 +653,7 @@ export function RuntimePill({
       announceCommit(effectiveProfile(file));
     }
     setVersion((v) => v + 1);
-  }, [engine, pillSurface, file, announceCommit, applyReconfigure, applyStageSwitch, runtimeSession, effortScaleForModel, face, stageRoute]);
+  }, [engine, pillSurface, file, announceCommit, applyReconfigure, runtimeSession, effortScaleForModel, face]);
 
   /**
    * #1846: an account pick for THIS conversation. It is shown in the same frame and sent as the
@@ -762,19 +663,12 @@ export function RuntimePill({
   const pickAccount = useCallback(async (accountId: string) => {
     if (!engine || accountId === nextAccount || (switchApplying && accountId === runsOnAccount)) return;
     /* The move is a reconfigure, and a reconfigure names a model. */
-    if (!stageRoute && !liveDraftRef.current.model) {
+    if (!liveDraftRef.current.model) {
       pushTaskToast("err", modelHoldMessage(t, file, "move") ?? t("runtimeConfig.moveModelUnknown"));
       return;
     }
     const previous = readPickedAccount(cardId);
     setPickedAccount(cardId, accountId);
-    if (stageRoute) {
-      /* A running stage moves at once: the same attempt continues on the picked account. */
-      revisionRef.current += 1;
-      const taken = await applyStageSwitch(stageRoute, liveDraftRef.current, accountId);
-      if (!taken && readPickedAccount(cardId) === accountId) setPickedAccount(cardId, previous);
-      return;
-    }
     /* The pick carries the draft, so a model change still waiting is folded into it and ends quietly. */
     operationRef.current = null;
     localStorage.removeItem(phaseKey(file));
@@ -804,7 +698,7 @@ export function RuntimePill({
       if (readPickedAccount(cardId) === accountId) setPickedAccount(cardId, previous);
       pushTaskToast("err", cause instanceof Error ? cause.message : t("runtimeConfig.failed"));
     }
-  }, [applyStageSwitch, cardId, engine, file, nameOf, nextAccount, runsOnAccount, runtimeConversationId, stageRoute, switchApplying, t]);
+  }, [cardId, engine, file, nameOf, nextAccount, runsOnAccount, runtimeConversationId, switchApplying, t]);
 
   const closePopover = useCallback(() => {
     setOpen(false);
@@ -817,7 +711,7 @@ export function RuntimePill({
         runsOn: runsOnAccount,
         next: nextAccount,
         applying: switchApplying,
-        immediate: Boolean(stageRoute),
+        immediate: false,
         pick: (accountId) => {
           void pickAccount(accountId);
           if (!isMobile) closePopover();
@@ -828,14 +722,13 @@ export function RuntimePill({
   /* The popover opens where the pill is, in viewport coordinates, because it is
      portalled out of the composer's scrolling box (#1629). */
   const openPopover = useCallback(() => {
-    stageSelection.current = stageRoute;
     const rect = pillRef.current?.getBoundingClientRect();
     const view = pillRef.current?.ownerDocument.defaultView;
     if (rect && view) {
       setPopoverAt({ bottom: Math.max(8, view.innerHeight - rect.top + 6), left: Math.max(8, rect.left) });
     }
     setOpen(true);
-  }, [stageRoute]);
+  }, []);
 
   /* «Pick another account» on a held message opens this conversation's account choice (#1846). */
   useEffect(() => {
@@ -892,9 +785,7 @@ export function RuntimePill({
     : serviceTier ? t("composer.speedTierNamed", { tier: namedTier! })
     : face.fast ? t("composer.speedFastTier") : t("composer.speedStandard");
   const tierSuffix = namedTier ? ` · ${namedTier}` : "";
-  const accessibleLabel = stageRoute
-    ? `${t("mobile2.composer.stageSheetTitle")} — ${t("mobile2.composer.stageNow")}`
-    : t("composer.runtimePill");
+  const accessibleLabel = t("composer.runtimePill");
   const faceLabel = `${accessibleLabel} — ${faceModelLong}, ${faceTier}${tierSuffix}`;
   /* At the account's limit the chip stops offering a reasoning tier the next
      message cannot use and names the wall instead (mobile v2 §4.2, §4.4); its
@@ -914,7 +805,7 @@ export function RuntimePill({
         label={limitedAccount
           ? `${accessibleLabel} — ${chipText}`
           : accountChoice && moving
-            ? `${faceLabel} · ${t(stageRoute ? "mobile2.composer.accountRunsOnMoving" : "mobile2.composer.accountRunsOnNext", { account: nameOf(runsOnAccount), next: nameOf(nextAccount) })}`
+            ? `${faceLabel} · ${t("mobile2.composer.accountRunsOnNext", { account: nameOf(runsOnAccount), next: nameOf(nextAccount) })}`
             : faceLabel}
         text={isMobile ? chipText : `${faceModelShort} · ${faceTier}${tierSuffix}`}
         nextAccount={accountChoice && moving ? nameOf(nextAccount) : null}

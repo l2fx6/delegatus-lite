@@ -18,7 +18,7 @@ import { laneRouteNow } from "./routeTypes";
 
 export const NEEDS_YOU_ROW_KINDS = ["decision", "question", "plan", "permission", "delivery", "launch", "memory", "ask", "lane-decision", "lane-review", "prototype", "update"] as const;
 export type NeedsYouRowKind = typeof NEEDS_YOU_ROW_KINDS[number];
-export interface NeedsYouBody { files: readonly FileEntry[]; pipelines: readonly Pipeline[]; tasks: readonly BoardTask[]; workLinks?: import("@/lib/forge/workLinks").FilesWorkLinks;
+export interface NeedsYouBody { files: readonly FileEntry[]; pipelines: readonly Pipeline[]; tasks: readonly BoardTask[];
   /** The orchestrators' own open questions (docs/design/operator-decision-forms.md §2.2). */
   seatDecisions?: readonly import("@/lib/prototypeReview/types").PrototypeReviewNotice[] }
 export interface NeedsYouEvidence { code: string; stale: boolean; at: string | null; detail: string; source: string }
@@ -46,7 +46,6 @@ export interface NeedsYouAnswer {
 export interface NeedsYouEvidencePorts {
   tasks: readonly BoardTask[]; pipelines: readonly Pipeline[]; dismissals: readonly AttentionDismissalV1[];
   reports: BridgeReportLogV1 | null; admissions: readonly { conversationId: string; at: string }[];
-  workLinks?: import("@/lib/forge/workLinks").FilesWorkLinks;
   canonicalConversationId?(id: string): string;
   ended?: ReadonlySet<string>; unavailable: readonly string[];
 }
@@ -102,10 +101,6 @@ export function needsYouEvidence(entry: MobileAttentionEntry, ports: NeedsYouEvi
     }
   } else if (entry.kind === "pipeline") {
     const lane = entry.row.pipeline;
-    const links = ports.workLinks?.pipelines[lane.id];
-    for (const link of links?.links ?? []) {
-      if (link.state === "merged" || link.state === "closed") add(`pr-${link.state}`, true, `The pull request is ${link.state}`, "forge", link.checkedAt);
-    }
     if (lane.merge && (PIPELINE_MERGE_LIVE_STATES.has(lane.merge.state) || lane.merge.state === "refreshing" || lane.merge.state === "merged")) add("merge-queued", true, `Merge ${lane.merge.state}`, "pipelines", lane.merge.updatedAt);
     const tasks = ports.tasks.filter(t => lane.taskIds?.includes(t.id));
     if (ports.pipelines.some(p => p.id !== lane.id && p.taskIds?.some(id => lane.taskIds?.includes(id)) && after(p.createdAt, since)) || tasks.some(t => t.assignments.some(a => after(a.at, since)))) add("newer-work", true, "The task gained newer work after this lane parked", "pipelines/tasks");
@@ -282,6 +277,5 @@ export async function readNeedsYou(project: string, options: NeedsYouReadOptions
   } catch { unavailable.push("liveness"); }
   let decision: AutoView["decision"] = null;
   try { decision = (await selfUpdateService().snapshot()).auto?.decision; } catch { unavailable.push("self-update"); }
-  if (needsYouEntries(body, null, Date.now() / 1000, project).some(entry => entry.kind === "pipeline" && (!body.workLinks?.pipelines[entry.row.pipeline.id] || body.workLinks.pipelines[entry.row.pipeline.id].links.some(link => link.kind === "pr" && link.state === null)))) unavailable.push("forge");
-  return needsYouAnswer(body, decision, Date.now() / 1000, project, { tasks, pipelines, dismissals, reports, admissions, ended, canonicalConversationId, workLinks: body.workLinks, unavailable }, { ...options, locale: options.locale ?? operatorLocale() ?? "en" }, order);
+  return needsYouAnswer(body, decision, Date.now() / 1000, project, { tasks, pipelines, dismissals, reports, admissions, ended, canonicalConversationId, unavailable }, { ...options, locale: options.locale ?? operatorLocale() ?? "en" }, order);
 }

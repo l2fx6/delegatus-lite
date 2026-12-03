@@ -3,9 +3,7 @@ import { claudeAccountsForPrivacy } from "@/lib/accounts/claude";
 import { codexAccountsForPrivacy } from "@/lib/accounts/codex";
 import { evidenceRoots, underRoot } from "@/lib/artifact/localFile";
 import { readBridgeReportLog } from "@/lib/bridge/store";
-import { readForgeCache } from "@/lib/forge/cache";
-import { pipelineRepository } from "@/lib/forge/resolve";
-import { githubRepositoryOfRemote } from "@/lib/forge/workLinks";
+import { githubRepositoryOfRemote } from "@/lib/projects/githubRemote";
 import { readHistory } from "@/lib/limitsHistoryStore";
 import { loadArchivedPipelinesForListAsync, loadPipelinesForListAsync } from "@/lib/pipelines/store";
 import type { Pipeline } from "@/lib/pipelines/types";
@@ -108,7 +106,6 @@ export function productionDoneWorld(options: { recover?: boolean } = {}): DoneWo
     },
     removeFrames: removeDoneMedia,
     now: () => Date.now(),
-    forge: () => quietly(() => readForgeCache().data, { schemaVersion: 1 as const, repositories: {} }),
     pipelines: laneList,
     tasks: () => [...taskList().values()],
     deployments: () => {
@@ -117,7 +114,8 @@ export function productionDoneWorld(options: { recover?: boolean } = {}): DoneWo
     },
     reports: () => quietly(() => readBridgeReportLog().reports, []),
     limits: () => quietly(() => readHistory().series, {}),
-    pipelineRepository: (pipeline) => quietly(() => pipelineRepository(pipeline), null),
+    // No pipeline delivers anywhere in lite.
+    pipelineRepository: () => null,
     repositoryProject(repository) {
       return quietly(() => {
         if (!repositories) {

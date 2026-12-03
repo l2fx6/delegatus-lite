@@ -10,7 +10,7 @@
  * {@link taskKeyProjectName} reads settings.
  */
 import { isOpaqueProjectKey, projectDisplayName } from "@/lib/displayNames";
-import { githubRepositoryOfRemote } from "@/lib/forge/workLinks";
+import { githubRepositoryOfRemote } from "@/lib/projects/githubRemote";
 import { projectAliasSnapshot, recordedProjectRemote } from "@/lib/projects/aliases";
 import type { BoardTask } from "./types";
 

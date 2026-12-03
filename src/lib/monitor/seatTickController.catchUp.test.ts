@@ -78,7 +78,7 @@ test.each(["completed", "open", "split-open"] as const)("native tail without ope
   rig.deps.sources!.seatDeployments = seatDeploymentsFor;
   rig.deps.mcpHealth = () => ({ status: "dead", detail: "predecessor MCP ended at succession" });
   const livenessSources: AgentLivenessSources = {
-    now: () => NOW, pipelines: () => [], flows: () => [], listFiles: async () => [],
+    now: () => NOW, pipelines: () => [], listFiles: async () => [],
     registrySnapshot: () => f.registry.readOnlySnapshot(),
     describeTranscript: async () => ({ path: f.seat.path!, engine: "claude", project: f.project, title: "seat", mtimeMs: Date.parse(at), sizeBytes: fs.statSync(f.seat.path!).size, conversationId: f.seat.conversationId, activity: "idle", activityReason: "fixture" }),
     transcriptEvidence: readLivenessTranscriptEvidence,
@@ -461,7 +461,7 @@ test("targeted production liveness keeps a live alternate owner of the seat tran
       mtimeMs: f.now - MINUTE, sizeBytes: 0, conversationId: f.seat.conversationId, activity: "idle", activityReason: "fixture" }),
     transcriptEvidence: async () => ({ turn: "idle", lastRecordTs: f.now - MINUTE, providerProgressAt: null }),
     probe: { now: () => f.now, pidAlive: pid => pid === owner.pid, processIdentity: pid => pid === owner.pid ? owner.startIdentity : null },
-    listFiles: async () => [], pipelines: () => [], flows: () => [],
+    listFiles: async () => [], pipelines: () => [],
   });
   rig.deps.sources!.liveness = async () => liveness.conversations;
   rig.deps.mcpHealth = () => ({ status: "healthy", detail: "fixture" });

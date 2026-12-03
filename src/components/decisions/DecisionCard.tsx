@@ -5,12 +5,9 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 
 import { ImageGalleryProvider, Lightbox, type GalleryImage } from "@/components/feed/Lightbox";
 import { Check, ChevronDown } from "@/components/icons";
-import { MicButtonView } from "@/components/MicButton";
 import { currentDecisionDraft, initialDraft, saveDecisionDraft, useStoredDecisionDraft, type Draft } from "@/components/prototypeReview/decisionDrafts";
 import { DecisionQuestionLinks, DecisionQuestions, selectPrototypeAnswer } from "@/components/prototypeReview/DecisionQuestions";
 import { roundGallery } from "@/components/prototypeReview/PrototypeReview";
-import { PrototypeTelegramActions } from "@/components/prototypeReview/PrototypeTelegramActions";
-import { useDictation } from "@/hooks/useDictation";
 import { openPrototypeReview } from "@/hooks/usePrototypeReview";
 import { useLocale, type TFunction } from "@/lib/i18n";
 import { modSymbol } from "@/fork/keys/match";
@@ -178,7 +175,6 @@ export function DecisionCard({ decision, narrow = false, columns = 1, onAnswer, 
     saveDecisionDraft(own, change(currentDecisionDraft(own)));
   }, []);
   const [sending, setSending] = useState(false);
-  const [voiceError, setVoiceError] = useState<string | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const errorLine = useRef<HTMLParagraphElement>(null);
   /* A refusal lands under the button, which can sit below the scroll edge of
@@ -186,19 +182,11 @@ export function DecisionCard({ decision, narrow = false, columns = 1, onAnswer, 
   useEffect(() => {
     if (error) errorLine.current?.scrollIntoView?.({ block: "nearest" });
   }, [error]);
-  const insertSpoken = useCallback((spoken: string) => {
-    edit((held) => ({ ...held, comment: held.comment ? `${held.comment.trimEnd()} ${spoken}` : spoken }));
-    setVoiceError(null);
-    requestAnimationFrame(() => field.current?.focus({ preventScroll: true }));
-  }, [edit]);
-  const dictation = useDictation({ onError: setVoiceError, onUnclaimedText: insertSpoken, onLiveCommit: insertSpoken });
-  const recording = dictation.phase === "rec";
-  const shown = dictation.liveText ? (comment ? `${comment.trimEnd()} ` : "") + dictation.liveText : comment;
   let valid = asks;
   if (asks) {
     try { normalizePrototypeAnswers(questions, answers, comment); } catch { valid = false; }
   }
-  const savable = valid && (!reject || Boolean(comment.trim())) && !sending && dictation.phase === "idle";
+  const savable = valid && (!reject || Boolean(comment.trim())) && !sending;
   const send = async () => {
     if (!savable) return;
     setSending(true);
@@ -230,7 +218,6 @@ export function DecisionCard({ decision, narrow = false, columns = 1, onAnswer, 
       ) : null}
       {asks ? (
         <footer data-decision-footer="" className="flex min-w-0 flex-col gap-1.5 p-3">
-          <PrototypeTelegramActions key={decision.id} round={decision} disabled={sending} />
           {decision.variants.length ? (
             <button type="button" role="checkbox" aria-checked={reject} data-decision-reject="" disabled={sending}
               className={`${SECONDARY} self-start ${reject ? "border-warning/60 bg-warning-soft text-warning" : ""}`} onClick={() => edit((held) => ({ ...held, reject: !held.reject, chosen: [] }))}>
@@ -238,24 +225,20 @@ export function DecisionCard({ decision, narrow = false, columns = 1, onAnswer, 
             </button>
           ) : null}
           <div className="flex min-w-0 items-end gap-2">
-            <div className={`flex min-w-0 flex-1 rounded-control border border-border bg-canvas focus-within:border-accent/60 ${recording ? "flex-col gap-1.5 p-2" : "items-center gap-1 py-0.5 pl-2.5 pr-1"}`}>
+            <div className={`flex min-w-0 flex-1 rounded-control border border-border bg-canvas focus-within:border-accent/60 items-center gap-1 py-0.5 pl-2.5 pr-1`}>
               <textarea
                 ref={field}
                 rows={1}
-                value={shown}
-                readOnly={Boolean(dictation.liveText)}
+                value={comment}
                 data-decision-comment=""
                 aria-label={t("proto.comment")}
                 placeholder={t(reject ? "proto.reject.needs" : "proto.q.commentPlaceholder")}
-                className={`max-h-32 min-h-8 resize-none bg-transparent py-1 text-body text-primary outline-none placeholder:text-muted [field-sizing:content] [@media(pointer:coarse)]:min-h-10 ${recording ? "w-full" : "min-w-0 flex-1"}`}
+                className={`max-h-32 min-h-8 resize-none bg-transparent py-1 text-body text-primary outline-none placeholder:text-muted [field-sizing:content] [@media(pointer:coarse)]:min-h-10 min-w-0 flex-1`}
                 onChange={(event) => edit((held) => ({ ...held, comment: event.target.value }))}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); void send(); }
                 }}
               />
-              <span className={recording ? "self-end" : "shrink-0"}>
-                <MicButtonView {...dictation} start={dictation.start} busy={sending} onText={insertSpoken} anchored />
-              </span>
             </div>
             <button type="button" data-decision-send="" title={t("fork.form.sendKeys", { mod: modSymbol() })} aria-keyshortcuts="Meta+Enter Control+Enter" className={reject ? PRIMARY.replace("bg-accent", "bg-warning").replace("text-white", "text-canvas").replace("ring-accent", "ring-warning") : PRIMARY} disabled={!savable} onClick={() => void send()}>
               {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
@@ -265,7 +248,6 @@ export function DecisionCard({ decision, narrow = false, columns = 1, onAnswer, 
           {reject && !comment.trim() ? <p role="status" data-decision-reject-needs="" className="m-0 text-label text-warning">{t("proto.reject.needs")}</p> : null}
           {!valid ? <p role="status" className="m-0 text-label text-muted">{t(answers.some((answer) => answer.other) && !comment.trim() ? "proto.q.otherNeedsComment" : "proto.q.answerAll")}</p> : null}
           {error ? <p ref={errorLine} role="alert" data-decision-error="" className="m-0 scroll-mb-3 text-label font-semibold text-danger">{t("decisions.refused", { error })}</p> : null}
-          {voiceError ? <p role="alert" className="m-0 text-label font-semibold text-danger">{voiceError}</p> : null}
         </footer>
       ) : <div className="h-3" />}
     </section>
@@ -325,7 +307,6 @@ export function DecisionRecord({ decision, onRetry, retrying = false, retryError
       <footer className="flex min-w-0 flex-col gap-2 px-3 pb-2.5">
         {decision.nativeAssociationState === "approved" && onRevoke ? <button type="button" data-native-association-revoke="" className={`${SECONDARY} min-h-11`} onClick={() => void onRevoke()}>{t("decisions.revokeAccess")}</button> : null}
         {revokeError ? <p role="alert" className="m-0 min-w-0 text-label font-semibold text-danger">{t("decisions.revokeFailed", { error: revokeError })}</p> : null}
-        {!decision.nativeAssociationState ? <PrototypeTelegramActions key={decision.id} round={decision} disabled={retrying} /> : null}
         {retry ? (
           <button type="button" data-decision-retry="" className={SECONDARY} disabled={retrying} onClick={onRetry}>
             {retrying ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <RotateCw className="h-3.5 w-3.5" aria-hidden />}

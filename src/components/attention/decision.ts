@@ -1,6 +1,4 @@
 import { roleNameById } from "@/components/builderCopy";
-import { blockAgeSeconds } from "@/components/pipelines/pipelineBlockModel";
-import { stageCardLabel, stageLatestAttemptPlace } from "@/components/pipelines/pipelineModel";
 import { humanizeDuration } from "@/components/turnDuration";
 import type { DismissedBy } from "@/lib/attention/dismissalTypes";
 import type { TFunction } from "@/lib/i18n";
@@ -168,9 +166,18 @@ export function laneStageLabel(t: TFunction, pipeline: Pipeline, stageId: string
   return laneStageName(t, pipeline, stageId);
 }
 
-function laneStageName(t: TFunction, pipeline: Pipeline, stageId: string | null): string {
+/* The lite build has no pipeline UI to name a stage by its role: a lane's stage
+   reads as its own id, in words. */
+function laneStageName(_t: TFunction, pipeline: Pipeline, stageId: string | null): string {
   const stage = stageId ? pipeline.stages.find((entry) => entry.id === stageId) : null;
-  return stage ? stageCardLabel(t, stage, stageLatestAttemptPlace(pipeline, stage.id)).toLocaleLowerCase() : "";
+  return stage ? stage.id.replace(/[-_]+/g, " ").trim().toLocaleLowerCase() : "";
+}
+
+/** An age to the unit that matters ("4m", "1h 5m"): seconds only under a
+    minute, never minutes and seconds together. */
+function blockAgeSeconds(seconds: number): number {
+  const total = Math.max(0, Math.round(seconds));
+  return total >= 60 ? Math.floor(total / 60) * 60 : total;
 }
 
 /** The cleared line both cards draw: who cleared it and how long ago, on the

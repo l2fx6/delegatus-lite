@@ -3,7 +3,6 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 
 import { MAX_SELECTED_TASKS, type SelectedTaskRef } from "@/lib/selection/selectedContext";
-import { designatedManagerConversationId, MANAGER_IDENTITY_TTL_MS } from "@/components/voice/managerIdentity";
 import type { TaskColor } from "@/lib/tasks/types";
 
 /**
@@ -200,16 +199,31 @@ export function useTaskChips(project: string | null | undefined): readonly TaskC
   );
 }
 
+/** How often a composer that is not the seat by construction re-reads who holds the seat. */
+const SEAT_READ_INTERVAL_MS = 30_000;
+
+/** The conversation holding the project's live seat, or null when none does or
+    the seat cannot be read now (failing closed). */
+async function seatConversationId(project: string): Promise<string | null> {
+  try {
+    const response = await fetch("/api/orchestrator/seat?project=" + encodeURIComponent(project));
+    if (!response.ok) return null;
+    const body = await response.json() as { exists?: unknown; seat?: { conversationId?: unknown } | null };
+    return body.exists === true && typeof body.seat?.conversationId === "string" ? body.seat.conversationId : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The project whose chips a composer carries, or null for a composer that is
  * not its project's orchestrator.
  *
  * A surface that is the seat by construction (the dock, the kanban seat, which
  * render the seat's own conversation) names its project and is believed. Any
- * other composer, the phone's conversation screen among them, holds the seat
+ * other composer holds the seat
  * only if the project's seat route names its conversation: checked on mount
- * and chip changes, through the cached read the viewer-context prelude uses, and
- * failing closed, so a worker's composer in the same project never takes a
+ * and chip changes, and failing closed, so a worker's composer in the same project never takes a
  * chip meant for the orchestrator.
  */
 export function useSeatChipProject(conversationId: string, project: string | undefined, explicit: string | undefined): string | null {
@@ -220,12 +234,12 @@ export function useSeatChipProject(conversationId: string, project: string | und
     if (!probe || !conversationId.startsWith("conversation_")) return;
     let live = true;
     const refreshSeat = () => {
-      void designatedManagerConversationId(probe).then((seat) => {
+      void seatConversationId(probe).then((seat) => {
         if (live) setSeatOf(seat === conversationId ? { conversationId, project: probe } : null);
       });
     };
     refreshSeat();
-    const timer = setInterval(refreshSeat, MANAGER_IDENTITY_TTL_MS);
+    const timer = setInterval(refreshSeat, SEAT_READ_INTERVAL_MS);
     return () => { live = false; clearInterval(timer); };
   }, [probe, waitingChips, conversationId]);
   if (explicit) return explicit;

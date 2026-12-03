@@ -79,7 +79,7 @@ const text = (element: Element) => (element.textContent ?? "").replace(/\s+/g, "
 describe("what a toast says", () => {
   const visualCritic = { id: "visual-critic", kind: "run", role: { roleId: "visual-critic" } } as const;
   const cases: Array<[string, Parameters<typeof pushSoundCaption>[0]["sound"], CueCaption, string, string]> = [
-    ["step", "step", { what: "step", subject: "Sound captions", stage: visualCritic as never, target: lane }, "Visual critic passed", "Критик вигляду — пройдено"],
+    ["step", "step", { what: "step", subject: "Sound captions", stage: visualCritic as never, target: lane }, "A stage passed", "Етап пройдено"],
     ["merged", "landed", { what: "merged", subject: "Ship it", pr: 3218, target: lane }, "Merged · PR #3218", "Злито · PR #3218"],
     ["lane-done", "landed", { what: "lane-done", subject: "Ship it", target: lane }, "Lane finished", "Лінію завершено"],
     ["merge-blocked", "fault", { what: "merge-blocked", subject: "Ship it", target: lane }, "Merge blocked", "Злиття заблоковано"],
@@ -114,17 +114,6 @@ describe("what a toast says", () => {
       expect(text(view.toasts()[0]!)).toContain(uk);
     });
   }
-
-  test("a visual critic passing names the stage over the task title", async () => {
-    const view = await mount();
-    await push([{ ...cases[0]![2], subject: "Sound captions each sound" }], "step");
-    const toast = view.toasts()[0]!;
-    expect(toast.querySelector(".sc-line")!.textContent).toBe("Visual critic passed");
-    expect(toast.querySelector(".sc-who")!.textContent).toBe("Visual critic");
-    expect(toast.querySelector(".sc-subject")!.textContent).toBe("Sound captions each sound");
-    await act(async () => { setLocale("uk"); });
-    expect(toast.querySelector(".sc-line")!.textContent).toBe("Критик вигляду — пройдено");
-  });
 
   test("a subject is on one line with the whole text in its title; no subject, no second line", async () => {
     const view = await mount();

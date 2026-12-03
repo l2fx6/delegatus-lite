@@ -4,8 +4,6 @@ import { pipelineReviewSummary } from "@/lib/pipelines/failEdgeBudget";
 import { laneMovedAt } from "@/lib/pipelines/laneMovement";
 import type { Pipeline } from "@/lib/pipelines/types";
 import type { FileEntry } from "@/lib/types";
-import { pipelineHiddenFromBoard } from "@/components/mobile/mobileBoardModel";
-import { mergeNeedsYou, pipelineNeedsYou } from "@/components/pipelines/pipelineBlockModel";
 
 import { attentionReason, type ConversationReason } from "../attention";
 
@@ -142,6 +140,26 @@ function laneMergeNeed(pipeline: Pipeline): { need: NeedReason; cleared: Cleared
   };
   if (mergeNeedsYou(pipeline)) return { need, cleared: null };
   return { need, cleared: { need, at: Date.parse(pipeline.dismissedAt!) / 1000, by: pipeline.dismissedBy ?? LEGACY_DISMISSAL } };
+}
+
+/** A pipeline that waits on the operator. */
+function pipelineNeedsYou(pipeline: Pick<Pipeline, "state">): boolean {
+  return pipeline.state === "needs_decision" || pipeline.state === "needs_review";
+}
+
+/** A parked lane the operator dismissed and that has not moved since. */
+function pipelineHiddenFromBoard(pipeline: Pipeline): boolean {
+  if (!pipelineNeedsYou(pipeline) || !pipeline.dismissedAt) return false;
+  return laneMovedAt(pipeline) <= Date.parse(pipeline.dismissedAt);
+}
+
+/** A completed lane whose merge stopped, not dismissed since it stopped. */
+function mergeNeedsYou(pipeline: Pick<Pipeline, "state" | "merge" | "dismissedAt">): boolean {
+  const merge = pipeline.merge;
+  if (pipeline.state !== "completed" || merge?.state !== "blocked") return false;
+  const dismissed = Date.parse(pipeline.dismissedAt ?? "");
+  const blocked = Date.parse(merge.blockedAt ?? merge.updatedAt);
+  return !(Number.isFinite(dismissed) && dismissed >= blocked);
 }
 
 /** Oldest first, the key as the tie-break: the order the card names them in. */

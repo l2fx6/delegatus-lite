@@ -2,13 +2,11 @@
 
 import { useMemo } from "react";
 
-import type { ReviewGroup as Flow } from "@/components/flows/reviewGroup";
 import { translate, type TFunction, useLocale } from "@/lib/i18n";
 import type { ActionEvent, FileEntry } from "@/lib/types";
 import { cleanTitle } from "@/lib/title";
 
 import { attentionId, stalledAttention } from "@/components/attention";
-import { claimedReviewerPaths } from "@/components/flows/flowModel";
 import { descendantCounts, isAuxTask, isConversation, isSubagent, projectKey } from "@/components/projectModel";
 import { fmtAge } from "@/components/utils";
 
@@ -80,11 +78,9 @@ export function useSwitchboardData(
   query: string,
   now: number,
   archived: ReadonlySet<string> = EMPTY_ARCHIVED,
-  flows: Flow[] = EMPTY_FLOWS,
   enabled = true,
 ): SwitchboardData {
   const { locale } = useLocale();
-  const claimed = useMemo(() => claimedReviewerPaths(flows, files), [flows, files]);
   const counts = useMemo(() => descendantCounts(files), [files]);
   return useMemo(() => {
     if (!enabled) return EMPTY_DATA;
@@ -94,14 +90,12 @@ export function useSwitchboardData(
       const prev = latestByFile.get(event.file);
       if (!prev || event.ts > prev.ts) latestByFile.set(event.file, event);
     }
-    /* Historical memberships keep reviewers folded. Current conversation and
-       delivery evidence alone determine attention and activity. */
+    /* Current conversation and delivery evidence alone determine attention and activity. */
     const normalized = query.trim().toLowerCase();
     const base = files
       .filter(
         (file) =>
           !archived.has(file.path) &&
-          !claimed.has(file.path) &&
           (isConversation(file) ||
             file.activity === "live" ||
             file.activity === "stalled" ||
@@ -143,10 +137,9 @@ export function useSwitchboardData(
     const recent = base.filter((item) => item.kind === "recent").sort(recentBucketSort);
     const older = base.filter((item) => item.kind === "older").sort(recentBucketSort);
     return { waiting, working, recent, older, livePreview: working.slice(0, 3) };
-  }, [files, events, query, now, archived, claimed, counts, locale, enabled]);
+  }, [files, events, query, now, archived, counts, locale, enabled]);
 }
 
 const EMPTY_ARCHIVED: ReadonlySet<string> = new Set();
-const EMPTY_FLOWS: Flow[] = [];
 
 const EMPTY_DATA: SwitchboardData = { waiting: [], working: [], recent: [], older: [], livePreview: [] };

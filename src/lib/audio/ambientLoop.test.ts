@@ -14,7 +14,6 @@ import {
 import { TYPING_GAIN } from "./cues";
 import { AMBIENT_LOOP_ASSET } from "./loopAsset";
 import { DEFAULT_AUDIO_PREFS, type AudioPrefs } from "./prefs";
-import { speakingFromLines } from "./speech";
 
 type Ramp = { gain: number; seconds: number; voice: number };
 
@@ -521,28 +520,3 @@ describe("levels", () => {
   });
 });
 
-describe("who is speaking, read from the call's own transcript", () => {
-  const line = (role: "user" | "assistant" | "progress", final: boolean, id: string = role) => ({ id, role, text: "…", final });
-
-  test("a partial line means that participant is talking", () => {
-    expect(speakingFromLines([line("user", false)])).toBe("operator");
-    expect(speakingFromLines([line("assistant", false)])).toBe("agent");
-  });
-
-  test("a finished line means nobody is", () => {
-    expect(speakingFromLines([line("assistant", true)])).toBe(null);
-    expect(speakingFromLines([])).toBe(null);
-  });
-
-  test("the newest participant line wins", () => {
-    expect(speakingFromLines([line("user", false, "a"), line("assistant", false, "b")])).toBe("agent");
-    expect(speakingFromLines([line("assistant", false, "a"), line("user", true, "b")])).toBe(null);
-  });
-
-  test("relayed worker progress is text, not a voice", () => {
-    /* A delegated worker's commentary streams as `progress`; ducking under it
-       would duck the bed under nobody speaking. */
-    expect(speakingFromLines([line("assistant", true, "a"), line("progress", false, "b")])).toBe(null);
-    expect(speakingFromLines([line("user", false, "a"), line("progress", false, "b")])).toBe("operator");
-  });
-});

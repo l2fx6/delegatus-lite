@@ -61,7 +61,7 @@ function readDraft(project: string): DraftSnapshot {
 }
 
 /**
- * The shared task-creation draft: `useComposer` (text, voice dictation) plus an
+ * The shared task-creation draft: `useComposer` (text) plus an
  * optional deadline and durable, content-addressed image attachments, persisted
  * per project in `localStorage`. Images are uploaded the moment they are picked
  * or pasted (not at commit), so the staged refs — text and deadline alongside —

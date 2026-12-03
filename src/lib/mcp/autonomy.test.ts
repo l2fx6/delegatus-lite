@@ -19,7 +19,7 @@ afterEach(() => setSystemTime());
 afterAll(() => shutdownTaskPageWorker());
 const operator = { kind: "gateway" as const, project: null, conversationId: null, seatEpoch: null };
 function seed(project: string) {
-  const changed = applySeatTickSettingsChange(defaultSeatTickSettings(project), { autonomy: { enabled: true }, release: { enabled: true } }, { at, actor: operator });
+  const changed = applySeatTickSettingsChange(defaultSeatTickSettings(project), { autonomy: { enabled: true } }, { at, actor: operator });
   if (!changed.ok) throw new Error(changed.error);
   writeSeatTickSettings(project, changed.settings);
   return changed.settings;
@@ -83,21 +83,6 @@ test("browser API persists default duration and extension; MCP seat can only sho
   expect(read.autonomy).toMatchObject({ active: false });
 });
 
-test("release askBeforePublish is skipped only during a live episode; stored setting stays true", async () => {
-  setSystemTime(now);
-  const project = "autonomy-release";
-  const api = binding(project);
-  const before = await api.seat_tick_settings({ clientRequestId: "before" });
-  expect(before.release).toMatchObject({ effectiveAskBeforePublish: true });
-  seed(project);
-  expect((await api.seat_tick_settings({ clientRequestId: "active" })).release).toMatchObject({ askBeforePublish: true, effectiveAskBeforePublish: false });
-  setSystemTime(now + 8 * 3_600_000);
-  expect((await api.seat_tick_settings({ clientRequestId: "at-expiry" })).release).toMatchObject({ effectiveAskBeforePublish: true });
-  setSystemTime(now);
-  await api.seat_tick_settings({ clientRequestId: "off", autonomy: { enabled: false, why: "Operator returned" } });
-  expect((await api.seat_tick_settings({ clientRequestId: "off-read" })).release).toMatchObject({ askBeforePublish: true, effectiveAskBeforePublish: true });
-});
-
 test("recording an autonomous decision leaves the operator as the settings' last editor", () => {
   const project = "autonomy-editor";
   const seeded = seed(project);
@@ -129,10 +114,9 @@ test("one ended-episode report survives retry, appears as a Done outcome, and re
   const report = readBridgeReportLog().reports.find(report => report.project === project)!;
   expect(report.outcome?.kind).toBe("autonomy");
   expect(first.chatText).toBe(report.body);
-  const done = doneCandidates({ now: Date.now(), floor: now, forge: { schemaVersion: 1, repositories: {} }, pipelines: [], tasks: [], deployments: [], reports: [report], limits: {}, pipelineRepository: () => null, repositoryProject: () => null });
+  const done = doneCandidates({ now: Date.now(), floor: now, pipelines: [], tasks: [], deployments: [], reports: [report], limits: {}, pipelineRepository: () => null, repositoryProject: () => null });
   expect(done.candidates).toHaveLength(1);
   expect(done.candidates[0]).toMatchObject({ kind: "report", title: "Autonomy finished" });
-  expect(report.telegram).toBeUndefined();
   expect(pendingAutonomyReports(readSeatTickSettings(project), now + 8 * 3_600_000)).toHaveLength(0);
   const replay = await api.bridge_report({ ...args, clientRequestId: "end-report-retry" });
   expect(replay.alreadyRecorded).toBe(true);

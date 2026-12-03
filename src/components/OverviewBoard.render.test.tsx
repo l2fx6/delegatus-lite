@@ -69,10 +69,8 @@ test("overview cards show display names, canonical keys never render as text", (
       projectCatalog={[]}
       projectDisplayNames={{ [LEDGER]: "acme-ledger", [ATLAS]: "dune-atlas" }}
       pipelines={[]}
-      workflows={[]}
       archivedProjects={new Set()}
       tasks={[task("ledger", LEDGER, "/sessions/ledger.jsonl"), task("atlas", ATLAS, "/sessions/atlas.jsonl")]}
-      flows={[]}
       loaded
       now={NOW}
       onSelectProject={() => {}}

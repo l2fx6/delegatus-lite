@@ -18,7 +18,7 @@ import {
 
 const base: ContextModeInputs = {
   reading: "idle", supported: true, autoEnabled: true,
-  lastEditAt: null, composing: false, dictating: false, inFlight: false,
+  lastEditAt: null, composing: false, inFlight: false,
 };
 
 /** Runs the reducer the way the controller does: at each instant given, with
@@ -120,12 +120,6 @@ test("an open composition holds the flip until it closes, then the quiet window 
   const closed = { ...armed.inputs, composing: false, lastEditAt: 5_000 };
   expect(stepContextMode(armed.state, closed, 5_000 + CONTEXT_TYPING_QUIET_MS - 1).shown).toBe("normal");
   expect(stepContextMode(armed.state, closed, 5_000 + CONTEXT_TYPING_QUIET_MS).shown).toBe("context");
-});
-
-test("dictation holds the flip and the flip lands when it ends", () => {
-  const armed = run([[0, { reading: "idle" }], [10, { reading: "running", dictating: true }], [900, { reading: "running", dictating: true }]]);
-  expect(armed.state.shown).toBe("normal");
-  expect(stepContextMode(armed.state, { ...armed.inputs, dictating: false }, 1_000).shown).toBe("context");
 });
 
 test("an injection in flight holds the flip until its answer", () => {

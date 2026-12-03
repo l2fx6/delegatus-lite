@@ -584,18 +584,9 @@ export async function runHeadlessCodexOnce(request: HeadlessCodexRunRequest): Pr
       processIdentity: run.identity, code: exit?.code ?? null, signal: exit?.signal ?? null });
   };
   if (request.autonomousAdmissionHeld?.()) return { status: "failed", stdout: "", stderr: "", finalOutput: "", sessionId: null, processIdentity: null, code: null, signal: null };
-  const { waitForCodexProcess, withCodexCliLaunch } = await import("@/lib/codexUpdate/installation");
-  const launched = await withCodexCliLaunch(request.runtime?.command ?? built.command, async () => launchDetached({
+  const launched = launchDetached({
     key: request.key, built, cwd: request.cwd, stdoutPath, stderrPath, timeoutMs: request.timeoutMs,
     runtime: request.runtime, onTimeout: () => { timedOut = true; }, onExit: settle,
-  }), async result => {
-    if (!result?.pid) return;
-    try { await waitForCodexProcess(result.handle); }
-    catch (error) {
-      const run = headlessRuns.get(request.key);
-      if (run) await terminateHeadlessReviewerGroupAndWait(result.pid, run.identity, { ownedByLiveHandle: true, graceMs: 0, killWaitMs: 1_000 });
-      throw error;
-    }
   });
   if (!launched) return { status: "failed", stdout: "", stderr: "", finalOutput: "", sessionId: null, processIdentity: null, code: null, signal: null };
   return await completed;

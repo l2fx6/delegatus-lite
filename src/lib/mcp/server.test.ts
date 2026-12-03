@@ -9,7 +9,6 @@ import { Database } from "bun:sqlite";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
-import { PIPELINE_ACTIONS } from "@/lib/pipelines/types";
 import { SNAPSHOT_CALLER_KEYS, SNAPSHOT_SCOPE_KEYS, SNAPSHOT_TEXT_KEYS, SNAPSHOT_VIEW_KEYS } from "@/lib/view/types";
 import { DeadlineExceededError } from "@/lib/deadline";
 
@@ -54,7 +53,7 @@ function rewriteReceiptFileAsV1(receiptPath: string): void {
 // speed: process startup under load can take seconds. Pass the child to stop
 // waiting as soon as it exits without reaching the milestone.
 const MILESTONE_TIMEOUT_MS = 60_000;
-const SLOW_FLOW_ACTION_LINE = /^\[mcp slow\] pid=\d+ role=[a-z-]+ tool=flow_action(?: [a-zA-Z]+Ms=\d+)+$/;
+const SLOW_ROLE_PRESETS_LINE = /^\[mcp slow\] pid=\d+ role=[a-z-]+ tool=role_presets(?: [a-zA-Z]+Ms=\d+)+$/;
 
 async function waitForAnyFile(filenames: string[], child?: { exited: Promise<number> }, timeoutMs = MILESTONE_TIMEOUT_MS): Promise<string | null> {
   const deadline = Date.now() + timeoutMs;
@@ -136,9 +135,9 @@ describe("MCP tool service", () => {
       };
     }
     const bulkyResults = [
-      ...Array.from({ length: 22 }, () => ["list_pipelines", "x".repeat(400_000)] as const),
+      ...Array.from({ length: 22 }, () => ["list_tasks", "x".repeat(400_000)] as const),
       ...Array.from({ length: 79 }, () => ["get_conversation", "x".repeat(55_000)] as const),
-      ...Array.from({ length: 6 }, () => ["list_flows", "x".repeat(385_000)] as const),
+      ...Array.from({ length: 6 }, () => ["list_conversations", "x".repeat(385_000)] as const),
       ...Array.from({ length: 393 }, () => ["list_tasks", "x".repeat(8_000)] as const),
     ];
     for (const [index, [toolName, payload]] of bulkyResults.entries()) {
@@ -590,7 +589,7 @@ describe("MCP tool service", () => {
       complete: (key) => { completed.push(key); },
     };
     const bindings = Object.fromEntries(MCP_TOOL_NAMES.map((toolName) => [toolName, async () => ({})])) as unknown as McpToolBindings;
-    bindings.list_pipelines = async (_args, context) => {
+    bindings.list_tasks = async (_args, context) => {
       if (context?.signal?.aborted) throw context.signal.reason;
       return { count: 0, pipelines: [] };
     };
@@ -600,13 +599,13 @@ describe("MCP tool service", () => {
     deadline.abort(new DeadlineExceededError("fixture deadline", 5_000));
     const cancelled = new AbortController();
     cancelled.abort(new DOMException("fixture cancelled", "AbortError"));
-    const timedOut = await service.callTool("list_pipelines", { clientRequestId: "abandoned-deadline" }, { signal: deadline.signal });
-    await service.callTool("list_pipelines", { clientRequestId: "abandoned-cancel" }, { signal: cancelled.signal });
+    const timedOut = await service.callTool("list_tasks", { clientRequestId: "abandoned-deadline" }, { signal: deadline.signal });
+    await service.callTool("list_tasks", { clientRequestId: "abandoned-cancel" }, { signal: cancelled.signal });
     expect(timedOut.ok).toBe(false);
     expect(completed).toEqual([]);
 
-    await service.callTool("list_pipelines", { clientRequestId: "answered" });
-    expect(completed).toEqual(["list_pipelines:answered"]);
+    await service.callTool("list_tasks", { clientRequestId: "answered" });
+    expect(completed).toEqual(["list_tasks:answered"]);
   });
 
   /* The skip is a bounded-read affordance. `pruneBoundedReceipts` sweeps an
@@ -638,9 +637,9 @@ describe("MCP tool service", () => {
       complete: (key) => { completed.push(key); },
     };
     const bindings = Object.fromEntries(MCP_TOOL_NAMES.map((toolName) => [toolName, async () => ({})])) as unknown as McpToolBindings;
-    bindings.list_pipelines = async () => { throw new Error("registry unreadable"); };
-    await createMcpToolService(bindings, store).callTool("list_pipelines", { clientRequestId: "failed" });
-    expect(completed).toEqual(["list_pipelines:failed"]);
+    bindings.list_tasks = async () => { throw new Error("registry unreadable"); };
+    await createMcpToolService(bindings, store).callTool("list_tasks", { clientRequestId: "failed" });
+    expect(completed).toEqual(["list_tasks:failed"]);
   });
 
   test("v1 tools with receipts return structured ids and replay a duplicate clientRequestId", async () => {
@@ -669,21 +668,6 @@ describe("MCP tool service", () => {
       expect(replay).toEqual({ ...first, replayed: true });
       expect(calls.get(toolName)).toBe(1);
     }
-  });
-
-  test("a saved pre-compaction stage_report receipt still replays after a store reopen (#1919)", async () => {
-    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "llv-mcp-stage-report-legacy-"));
-    scratch.push(directory);
-    const receiptPath = path.join(directory, "receipts.json");
-    const bindings = Object.fromEntries(MCP_TOOL_NAMES.map((toolName) => [toolName, async () => ({})])) as unknown as McpToolBindings;
-    const legacyReport = { seq: 1, verdict: { status: "fail", findings: ["P1 — retained old receipt"] }, summary: "retained old summary" };
-    bindings.stage_report = async () => ({ pipelineId: "pipeline_1", stageId: "build", attempt: 1, replaced: false, report: legacyReport });
-    const args = { clientRequestId: "legacy-stage-report", verdict: "fail" };
-    const first = await createMcpToolService(bindings, new FileMcpReceiptStore(receiptPath)).callTool("stage_report", args);
-    const reopenedBindings = { ...bindings, stage_report: async () => { throw new Error("a replay must not report again"); } };
-    const replay = await createMcpToolService(reopenedBindings, new FileMcpReceiptStore(receiptPath)).callTool("stage_report", args);
-    expect(replay).toEqual({ ...first, replayed: true });
-    expect(replay).toMatchObject({ report: legacyReport });
   });
 
   test("a live unfinished claim is uncertain and never promises an executable retry", async () => {
@@ -748,34 +732,6 @@ describe("MCP tool service", () => {
     expect(bindingCalls).toEqual(["archive", "unarchive"]);
   });
 
-  test("only the receipt-keyed pipeline writes recover an interrupted pipeline action receipt (#1938, legacy review conversion)", async () => {
-    const recoverable = ["resolve-decision", "continue-review", "accept-head", "convert-legacy-review", "revert-legacy-review"];
-    const bindings = Object.fromEntries(MCP_TOOL_NAMES.map((toolName) => [toolName, async () => ({})])) as unknown as McpToolBindings;
-    const bindingCalls: string[] = [];
-    bindings.pipeline_action = async (args) => {
-      bindingCalls.push(String(args.action));
-      return { pipelineId: "pipeline_fixture" };
-    };
-    for (const action of PIPELINE_ACTIONS) {
-      const completed: McpToolResult[] = [];
-      const pendingStore: McpReceiptStore = {
-        claim: () => ({ kind: "pending", unfinishedAgeMs: 4_000 }),
-        complete: (_key, _digest, result) => { completed.push(result); },
-      };
-      const result = await createMcpToolService(bindings, pendingStore).callTool("pipeline_action", {
-        clientRequestId: `interrupted-${action}`, pipelineId: "pipeline_fixture", action,
-      });
-      if (recoverable.includes(action)) {
-        expect(result).toMatchObject({ ok: true, pipelineId: "pipeline_fixture" });
-        expect(completed).toEqual([result]);
-      } else {
-        expect(result).toMatchObject({ ok: false, code: "outcome_unknown", replayed: true });
-        expect(completed).toEqual([]);
-      }
-    }
-    expect(bindingCalls).toEqual(recoverable);
-  });
-
   test("agent_activity keeps a durable receipt: it appends to the same journal lifecycle_events does", async () => {
     const directory = fs.mkdtempSync(path.join(os.tmpdir(), "llv-mcp-receipts-"));
     scratch.push(directory);
@@ -785,7 +741,7 @@ describe("MCP tool service", () => {
 
     await service.callTool("agent_activity", { clientRequestId: "activity-durable" });
     await service.callTool("lifecycle_events", { clientRequestId: "events-durable" });
-    await service.callTool("list_pipelines", { clientRequestId: "pipelines-bounded" });
+    await service.callTool("list_tasks", { clientRequestId: "tasks-bounded" });
 
     const stored = JSON.parse(fs.readFileSync(receiptPath, "utf8")) as {
       readReceipts: Record<string, unknown>;
@@ -798,7 +754,7 @@ describe("MCP tool service", () => {
       "agent_activity:activity-durable",
       "lifecycle_events:events-durable",
     ]);
-    expect(Object.keys(stored.readReceipts)).toEqual(["list_pipelines:pipelines-bounded"]);
+    expect(Object.keys(stored.readReceipts)).toEqual(["list_tasks:tasks-bounded"]);
   });
 
   test("a future receipt file fails closed before a mutation binding runs", async () => {
@@ -809,13 +765,13 @@ describe("MCP tool service", () => {
     fs.writeFileSync(receiptPath, original);
     let bindingCalls = 0;
     const bindings = Object.fromEntries(MCP_TOOL_NAMES.map((toolName) => [toolName, async () => ({})])) as unknown as McpToolBindings;
-    bindings.flow_action = async () => {
+    bindings.role_presets = async () => {
       bindingCalls += 1;
       return { operationId: "operation_future_state" };
     };
     const service = createMcpToolService(bindings, new FileMcpReceiptStore(receiptPath));
 
-    await expect(service.callTool("flow_action", {
+    await expect(service.callTool("role_presets", {
       clientRequestId: "request-future-state",
       flowId: "flow_future",
       action: "pause",
@@ -830,24 +786,24 @@ describe("MCP tool service", () => {
     const receiptPath = path.join(directory, "receipts.json");
     let bindingCalls = 0;
     const bindings = Object.fromEntries(MCP_TOOL_NAMES.map((toolName) => [toolName, async () => ({})])) as unknown as McpToolBindings;
-    bindings.flow_action = async () => {
+    bindings.role_presets = async () => {
       bindingCalls += 1;
       return { operationId: "operation_malformed_state" };
     };
     const digest = "0".repeat(64);
     const cases = [
       "{",
-      JSON.stringify({ version: 1, receipts: { "flow_action:request-malformed": { digest: "broken" } } }),
-      JSON.stringify({ version: 2, readReceipts: { "flow_action:request-malformed": { digest } }, mutationReceipts: {} }),
+      JSON.stringify({ version: 1, receipts: { "role_presets:request-malformed": { digest: "broken" } } }),
+      JSON.stringify({ version: 2, readReceipts: { "role_presets:request-malformed": { digest } }, mutationReceipts: {} }),
       JSON.stringify({
         version: 2,
         readReceipts: {},
         mutationReceipts: {
-          "flow_action:request-malformed": {
+          "role_presets:request-malformed": {
             digest,
             result: {
               ok: true,
-              toolName: "flow_action",
+              toolName: "role_presets",
               clientRequestId: "request-other",
               replayed: false,
             },
@@ -860,7 +816,7 @@ describe("MCP tool service", () => {
     for (const original of cases) {
       fs.writeFileSync(receiptPath, original);
       const service = createMcpToolService(bindings, new FileMcpReceiptStore(receiptPath));
-      await expect(service.callTool("flow_action", {
+      await expect(service.callTool("role_presets", {
         clientRequestId: "request-malformed",
         flowId: "flow_malformed",
         action: "pause",
@@ -877,13 +833,13 @@ describe("MCP tool service", () => {
     fs.mkdirSync(receiptPath);
     let bindingCalls = 0;
     const bindings = Object.fromEntries(MCP_TOOL_NAMES.map((toolName) => [toolName, async () => ({})])) as unknown as McpToolBindings;
-    bindings.flow_action = async () => {
+    bindings.role_presets = async () => {
       bindingCalls += 1;
       return { operationId: "operation_unreadable_state" };
     };
     const service = createMcpToolService(bindings, new FileMcpReceiptStore(receiptPath));
 
-    await expect(service.callTool("flow_action", {
+    await expect(service.callTool("role_presets", {
       clientRequestId: "request-unreadable-state",
       flowId: "flow_unreadable",
       action: "pause",
@@ -965,7 +921,7 @@ describe("MCP tool service", () => {
     expect(processResult.exit).toBe(0);
     /* The claimant walks its wait on a stepped clock (server.lockChild.ts), so
        the budget it spent is exact: the whole 5 s, and not one pause past it. */
-    expect(processResult.error).toMatch(/^\[mcp slow\] pid=\d+ role=[a-z-]+ tool=flow_action(?: [a-zA-Z]+Ms=\d+)+\n$/);
+    expect(processResult.error).toMatch(/^\[mcp slow\] pid=\d+ role=[a-z-]+ tool=role_presets(?: [a-zA-Z]+Ms=\d+)+\n$/);
     expect(Number(processResult.error.match(/claimMs=(\d+)/)?.[1])).toBe(5_000);
     expect(JSON.parse(fs.readFileSync(resultPath, "utf8"))).toMatchObject({
       outcome: "failed",
@@ -1435,7 +1391,7 @@ describe("MCP tool service", () => {
     // loaded runner; any other stderr output still fails.
     expect(processes.map(({ exit, error }) => ({
       exit,
-      unexpected: error.split("\n").filter((line) => line && !SLOW_FLOW_ACTION_LINE.test(line)),
+      unexpected: error.split("\n").filter((line) => line && !SLOW_ROLE_PRESETS_LINE.test(line)),
     }))).toEqual([
       { exit: 0, unexpected: [] },
       { exit: 0, unexpected: [] },
@@ -1511,7 +1467,7 @@ describe("MCP tool service", () => {
 
     for (const claimant of claimants) {
       expect(claimant.exit).toBe(0);
-      expect(claimant.error).toMatch(/^\[mcp slow\] pid=\d+ role=[a-z-]+ tool=flow_action(?: [a-zA-Z]+Ms=\d+)+\n$/);
+      expect(claimant.error).toMatch(/^\[mcp slow\] pid=\d+ role=[a-z-]+ tool=role_presets(?: [a-zA-Z]+Ms=\d+)+\n$/);
       // Exact on the claimant's stepped clock: the whole budget, no pause past it.
       expect(Number(claimant.error.match(/claimMs=(\d+)/)?.[1])).toBe(5_000);
     }
@@ -1808,7 +1764,7 @@ describe("MCP tool service", () => {
     const bindings = Object.fromEntries(MCP_TOOL_NAMES.map((toolName) => [toolName, async () => ({})])) as unknown as McpToolBindings;
     const cases = [
       {
-        toolName: "flow_action" as const,
+        toolName: "role_presets" as const,
         args: { clientRequestId: "request-flow-acceptance", flowId: "flow_acceptance", action: "pause" },
         changedArgs: { clientRequestId: "request-flow-acceptance", flowId: "flow_acceptance", action: "resume" },
       },
@@ -1836,7 +1792,7 @@ describe("MCP tool service", () => {
     }
     rewriteReceiptFileAsV1(receiptPath);
     for (let index = 0; index < 501; index += 1) {
-      await service.callTool("list_flows", { clientRequestId: `request-read-${index}`, limit: 1 });
+      await service.callTool("list_conversations", { clientRequestId: `request-read-${index}`, limit: 1 });
     }
 
     const restarted = createMcpToolService(bindings, new FileMcpReceiptStore(receiptPath));
@@ -1934,34 +1890,21 @@ describe("MCP tool service", () => {
       const listed = await client.listTools();
       expect(listed.tools.map((tool) => tool.name)).toEqual([
         "grant_agent_browser_access",
-        "voice_tools",
         "spawn_agent",
         "send_message",
         "message_receipt",
         "create_task",
         "update_task",
-        "create_pipeline",
-        "pipeline_checks",
-        "pipeline_action",
-        "stage_report",
-        "recorded_check",
         "leave_lesson",
         "curate_rules",
-        "link_task_to_pipeline",
         "list_conversations",
-        "search_transcripts",
         "search_memory",
         "backfill_worktree_projects",
         "get_conversation",
         "conversation_deliverability",
         "conversation_messages",
         "deploy_exact_sha",
-        "get_pipeline",
         "board_snapshot",
-        "list_flows",
-        "get_flow",
-        "flow_action",
-        "list_pipelines",
         "conversation_action",
         "operator_snapshot",
         "list_tasks",
@@ -1974,7 +1917,6 @@ describe("MCP tool service", () => {
         "lifecycle_events",
         "request_attention",
         "publish_prototype_review",
-        "resend_prototype_review_telegram",
         "read_prototype_review",
         "dismiss_attention",
         "bridge_report",
@@ -1986,23 +1928,12 @@ describe("MCP tool service", () => {
         "rotate_orchestrator",
         "seat_tick_settings",
         "account_project_binding",
-        "codex_cloud_environment",
         "role_presets",
         "auto_updates",
         "account_limits",
-        "telegram_bot_chats",
-        "telegram_bot_send",
-        "telegram_bot_send_media",
-        "telegram_bot_send_document",
-        "telegram_bot_messages",
-        "relay_owner_history",
-        "relay_answer",
-        "relay_service_tools",
-        "issue_report",
-        "github_app_connect",
       ]);
       expect(listed.tools.map(tool => tool.name)).not.toContain("suggest_replies");
-      const optionalReadKeys = new Set(["codex_cloud_environment", "relay_owner_history", "relay_answer", "relay_service_tools", "backfill_worktree_projects", "message_receipt", "list_conversations", "search_transcripts", "get_conversation", "conversation_deliverability", "conversation_messages", "get_pipeline", "board_snapshot", "list_flows", "get_flow", "list_pipelines", "list_tasks", "get_task", "deployment_status", "resources", "get_orchestrator", "account_limits", "read_prototype_review", "agent_fleet"]);
+      const optionalReadKeys = new Set(["backfill_worktree_projects", "message_receipt", "list_conversations", "get_conversation", "conversation_deliverability", "conversation_messages", "board_snapshot", "list_tasks", "get_task", "deployment_status", "resources", "get_orchestrator", "account_limits", "read_prototype_review", "agent_fleet"]);
       for (const tool of listed.tools) {
         if (optionalReadKeys.has(tool.name)) expect(tool.inputSchema.required ?? []).not.toContain("clientRequestId");
         else expect(tool.inputSchema.required).toContain("clientRequestId");
@@ -2066,48 +1997,9 @@ test("create_task and update_task tell a writer which hold kind a worker slot wa
   }
 });
 
-test("a real MCP client sees typed graph edits and forwards their JSON values", async () => {
-  const seen: Record<string, unknown>[] = [];
-  const bindings = Object.fromEntries(MCP_TOOL_NAMES.map((name) => [name, async () => ({})])) as unknown as McpToolBindings;
-  bindings.pipeline_action = async (args) => { seen.push(args); return { pipelineId: "pipeline_fixture" }; };
-  const server = createViewerMcpServer(createMcpToolService(bindings, new MemoryMcpReceiptStore()));
-  const client = new Client({ name: "graph-edit-test", version: "1.0.0" });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-  try {
-    const schema = (await client.listTools()).tools.find((tool) => tool.name === "pipeline_action")!.inputSchema;
-    expect(schema.properties).toMatchObject({
-      stage: { type: "object" },
-      after: { type: "string" },
-      edge: { enum: ["pass", "fail"] },
-      maxRounds: { type: "integer" },
-      onExhausted: { enum: ["advance", "stop-after-fix", "park"] },
-      role: {},
-      engine: { enum: ["claude", "codex"] },
-      access: { enum: ["read-only", "read-write"] },
-    });
-    expect(JSON.stringify(schema.properties!.to)).toContain("null");
-    const stage = { id: "review", kind: "run", prompt: "Review", next: null, role: { roleId: "reviewer" } };
-    const add = await client.callTool({ name: "pipeline_action", arguments: { clientRequestId: "graph-add", pipelineId: "pipeline_fixture", action: "add-stage", stage, after: "build" } });
-    const edge = await client.callTool({ name: "pipeline_action", arguments: { clientRequestId: "graph-edge", pipelineId: "pipeline_fixture", action: "set-edge", stageId: "review", edge: "pass", to: null } });
-    expect(add.structuredContent).toMatchObject({ ok: true });
-    expect(edge.structuredContent).toMatchObject({ ok: true });
-    expect(seen).toMatchObject([{ stage, after: "build" }, { edge: "pass", to: null }]);
-    expect(typeof seen[0]!.stage).toBe("object");
-    expect(seen[1]!.to).toBeNull();
-  } finally {
-    await client.close();
-    await server.close();
-  }
-});
-
-/* #774: `pipeline_action.action` was `z.string().min(1)` while the PATCH route
-   admitted a fixed set, and `operator_snapshot`'s nested objects were free-form
-   records against an exact-key validator. Both now read from one constant. */
+/* #774: `operator_snapshot`'s nested objects were free-form records against an
+   exact-key validator. They now read from one constant. */
 test("#774 tool schemas publish the closed sets their servers enforce", () => {
-  const pipelineAction = TOOL_INPUT_SCHEMAS.pipeline_action.shape.action;
-  expect(pipelineAction.options).toEqual([...PIPELINE_ACTIONS]);
-
   const snapshot = TOOL_INPUT_SCHEMAS.operator_snapshot.shape;
   expect(Object.keys(snapshot.text.unwrap().shape).sort()).toEqual([...SNAPSHOT_TEXT_KEYS].sort());
   expect(Object.keys(snapshot.view.unwrap().shape).sort()).toEqual([...SNAPSHOT_VIEW_KEYS].sort());
@@ -2202,7 +2094,7 @@ test("async SQLite receipts retry each transition and a contended completion nev
     expect(await contended(() => store.claim(key, digest, "durable"))).toMatchObject({ kind: "replay", result });
     expect(await contended(() => store.claim(key, "changed", "durable"))).toMatchObject({ kind: "conflict" });
 
-    const releaseKey = "list_flows:async-release";
+    const releaseKey = "list_conversations:async-release";
     await store.claim(releaseKey, digest, "bounded");
     expect(await contended(() => store.release!(releaseKey, digest))).toBe(true);
     expect(await store.lookup(releaseKey)).toBeNull();
@@ -2212,14 +2104,14 @@ test("async SQLite receipts retry each transition and a contended completion nev
 
     let effects = 0;
     const bindings = Object.fromEntries(MCP_TOOL_NAMES.map(name => [name, async () => ({})])) as unknown as McpToolBindings;
-    bindings.flow_action = async () => { effects++; holder.exec("BEGIN IMMEDIATE"); return { effect: effects }; };
+    bindings.role_presets = async () => { effects++; holder.exec("BEGIN IMMEDIATE"); return { effect: effects }; };
     const service = createMcpToolService(bindings, store);
     const args = { flowId: "flow_fixture", action: "pause", clientRequestId: "async-completion" };
-    const completed = service.callTool("flow_action", args);
+    const completed = service.callTool("role_presets", args);
     try { await waiting(completed); }
     finally { if (holder.inTransaction) holder.exec("ROLLBACK"); }
     expect(await completed).toMatchObject({ ok: true, effect: 1 });
-    expect(await service.callTool("flow_action", args)).toMatchObject({ ok: true, replayed: true, effect: 1 });
+    expect(await service.callTool("role_presets", args)).toMatchObject({ ok: true, replayed: true, effect: 1 });
     expect(effects).toBe(1);
   } finally { holder.close(); store.close(); }
   // Nothing here measures elapsed time, so the runner's own timeout bounds it.
@@ -3393,17 +3285,3 @@ test("hook transport proof is excluded from logical receipt arguments and downst
 });
 
 
-test("retirement failures keep their terminal code and durable receipt on every mutation path", async () => {
-  for (const tool of ["flow_action", "pipeline_action", "stage_report", "create_pipeline"] as const) {
-    const code = tool === "flow_action" ? "FLOW_RETIRED" : "STAGE_KIND_RETIRED";
-    let calls = 0;
-    const service = createMcpToolService({ [tool]: async () => {
-      calls++;
-      throw new McpToolRefusal("Retired; use pipeline run stages.", { code, status: 410, retryable: false });
-    } } as unknown as McpToolBindings, new MemoryMcpReceiptStore());
-    const args = { clientRequestId: `retired-${tool}`, action: "pause" };
-    expect(await service.callTool(tool, args)).toMatchObject({ ok: false, code, retryable: false, replayed: false });
-    expect(await service.callTool(tool, args)).toMatchObject({ ok: false, code, retryable: false, replayed: true });
-    expect(calls).toBe(1);
-  }
-});

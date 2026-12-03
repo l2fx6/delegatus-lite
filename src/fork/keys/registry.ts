@@ -52,7 +52,6 @@ export const FORK_KEYS: KeyEntry[] = [
   { id: "decision.oldest", keys: [k("A")], scope: "global", label: "fork.keys.action.oldestDecision", owner: "fork" },
   { id: "go.overview", keys: [k("G"), k("O")], sequence: true, scope: "global", label: "fork.keys.action.goOverview", owner: "fork" },
   { id: "go.project", keys: [k("G"), k("1–9")], sequence: true, scope: "global", label: "fork.keys.action.goProject", owner: "fork" },
-  { id: "go.activity", keys: [k("G"), k("A")], sequence: true, scope: "global", label: "fork.keys.action.goActivity", owner: "fork" },
   { id: "go.settings", keys: [k("G"), k("S")], sequence: true, scope: "global", label: "fork.keys.action.goSettings", owner: "fork" },
   { id: "forms.option", keys: [k("1–9"), k("1–9", { alt: true })], scope: "forms", label: "fork.keys.action.formDigit", owner: "fork" },
 ];
@@ -66,7 +65,6 @@ export function upstreamKeys(enterNewline: boolean): KeyEntry[] {
     up("attention.next", "global", "fork.keys.action.attentionNext", [k("N"), k("N", { shift: true })], "src/components/Viewer.tsx:1524"),
     up("needs.filter", "global", "fork.keys.action.needsFilter", [k("F")], "src/components/Viewer.tsx:1530"),
     up("rail.toggle", "global", "fork.keys.action.rail", [k("B")], "src/components/Viewer.tsx:1534"),
-    up("search.messages", "global", "fork.keys.action.searchMessages", [k("/")], "src/components/Viewer.tsx:1540"),
     up("board.find", "board", "fork.keys.action.boardFind", [k("/")], "src/components/kanban/KanbanBoard.tsx:2049"),
     up("board.seat", "board", "fork.keys.action.seat", [k("O")], "src/components/kanban/KanbanBoard.tsx:2058"),
     up("board.undo", "board", "fork.keys.action.undo", [k("U"), k("Z", { mod: true })], "src/components/kanban/KanbanBoard.tsx:2027"),
@@ -91,8 +89,6 @@ export function upstreamKeys(enterNewline: boolean): KeyEntry[] {
     up("forms.send", "forms", "fork.keys.action.formSend", [k("Enter", { mod: true })], "src/components/decisions/DecisionCard.tsx:253"),
     up("forms.choose", "forms", "fork.keys.action.formChoose", [k("ArrowLeft"), k("ArrowRight"), k("ArrowUp"), k("ArrowDown")], "src/components/prototypeReview/DecisionQuestions.tsx:61"),
     up("prototype.variant", "prototype", "fork.keys.action.variant", [k("1–9")], "src/components/prototypeReview/PrototypeReview.tsx:249"),
-    up("search.move", "search", "fork.keys.action.searchMove", [k("ArrowUp"), k("ArrowDown"), k("Home"), k("End")], "src/components/search/GlobalSearch.tsx:133"),
-    up("search.open", "search", "fork.keys.action.searchOpen", [k("Enter"), k("Escape")], "src/components/search/GlobalSearch.tsx:133"),
   ];
 }
 

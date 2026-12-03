@@ -15,11 +15,9 @@ import {
 } from "@/lib/accounts/manager";
 import { AccountProjectBindingsUnreadableError } from "@/lib/accounts/projectBindings";
 import { codexServiceTierRefusal, tierOffers } from "@/lib/accounts/codexServiceTiers";
-import { recordOperatorRequest } from "@/lib/activity/requestLedger";
 import { emptyLaunchProfile } from "@/lib/accounts/migration/contracts";
 import type { AccountContext } from "@/lib/accounts/contracts";
 import { freshSpecFor, type AgentEngine } from "@/lib/agent/cli";
-import { directOperatorActivityAuthority } from "@/lib/agent/operatorAuthority";
 import { recordTeamEvent, refuseAnonymous, teamActor } from "@/lib/team";
 import { reasoningFromBody } from "@/lib/agent/efforts";
 import { modelFromBody, validateLaunchModel } from "@/lib/agent/models";
@@ -30,7 +28,6 @@ import { resolveSpawnedTranscriptPath } from "@/lib/agent/spawnedTranscript";
 import { taskForResponse } from "@/lib/prototypeReview/read";
 import { rejectCrossOrigin } from "@/lib/sameOrigin";
 import { projectInfoFromCwd } from "@/lib/scanner/describe";
-import { ensureTaskPipelineForAssignment } from "@/lib/pipelines/engine";
 import { attachmentPath } from "@/lib/tasks/attachments";
 import { applyAssignmentPatches, pinnedAccountId, type AssignmentPatch, type TaskCommandResult } from "@/lib/tasks/commands";
 import { isoNow } from "@/lib/tasks/helpers";
@@ -74,10 +71,6 @@ interface TaskSpawnDependencies {
   resolveSpawnAccount(engine: Extract<AgentEngine, "claude" | "codex">, preferredAccountId: string | null, project: string | null, model?: string | null): AccountContext;
   spawnAgentWithPrompt: typeof spawnAgentWithPrompt;
   resolveSpawnedTranscriptPath: typeof resolveSpawnedTranscriptPath;
-  ensureTaskPipelineForAssignment?: typeof ensureTaskPipelineForAssignment;
-
-  /** The activity dashboard's request ledger; never throws. */
-  recordOperatorRequest?: typeof recordOperatorRequest;
 }
 
 const productionDependencies: TaskSpawnDependencies = {
@@ -87,9 +80,6 @@ const productionDependencies: TaskSpawnDependencies = {
   resolveSpawnAccount: (engine, preferredAccountId, project, model) => resolveProjectSpawnAccount(engine, project, preferredAccountId, model),
   spawnAgentWithPrompt,
   resolveSpawnedTranscriptPath,
-  ensureTaskPipelineForAssignment,
-
-  recordOperatorRequest,
 };
 
 function cwdFromBody(value: unknown): { cwd?: string; error?: string; status?: number } {
@@ -338,9 +328,6 @@ async function postTaskSpawn(
   const spawnActor = teamActor(req);
   const anonymousSpawn = refuseAnonymous(spawnActor);
   if (anonymousSpawn) return anonymousSpawn;
-  if (directOperatorActivityAuthority(req).ok) {
-    dependencies.recordOperatorRequest?.(req, { kind: "spawn", idempotencyKey: `task-spawn:${clientAttemptId}`, project: task.project });
-  }
   const team = existingTeamStore();
   const workspace = spawnActor.kind === "member" && team ? memberWorkspacePrincipal(team, spawnActor.memberId, project)
     : spawnActor.kind === "agent" ? conversationWorkspacePrincipal((id: string) => registry.conversation(id as `conversation_${string}`), spawnActor.conversationId) : null;
@@ -396,28 +383,7 @@ async function postTaskSpawn(
   }
   let launchReceipt = begun.receipt;
 
-  const pipelineSpawnParams = (srcPath: string | null) => ({
-    repoDir: cwdResult.cwd!,
-    engine,
-    model: launchModel,
-    effort: reasoning.effort,
-    launchId: launchReceipt.launchId,
-    conversationId: launchReceipt.conversationId,
-    srcPath,
-    retryOfLaunchId: retryOf?.launchId ?? null,
-  });
-
   if (begun.kind === "replay") {
-    if (dependencies.ensureTaskPipelineForAssignment) {
-      const binding = await dependencies.ensureTaskPipelineForAssignment(task, pipelineSpawnParams(launchReceipt.artifactPath));
-      if (!binding.pipeline) {
-        const at = isoNow();
-        const patch = assignmentPatch(launchReceipt, at, account.accountId, engine);
-        return NextResponse.json(taskSpawnResponse(req, launchReceipt, task, { ...patch, state: "spawning" }, {
-          error: binding.error ?? "could not bind task to a pipeline",
-        }), { status: 202 });
-      }
-    }
     const claim = (await registry.deliveryWriteOrBusy({ label: "registry.claimTmuxSpawnActuation" }, registry.claimTmuxSpawnActuation.bind(registry, launchReceipt.launchId)));
     launchReceipt = claim.receipt;
     if (!claim.claimed) {
@@ -454,20 +420,6 @@ async function postTaskSpawn(
       return NextResponse.json(taskSpawnResponse(req, failed, task, { ...admittedPatch, state: "failed" }, {
         error: error instanceof Error ? error.message : "task admission could not be persisted",
       }), { status: 500 });
-    }
-
-    if (dependencies.ensureTaskPipelineForAssignment) {
-      const binding = await dependencies.ensureTaskPipelineForAssignment(admittedTask, pipelineSpawnParams(null));
-      if (!binding.pipeline) {
-        await registry.failSpawnOffLoop(launchReceipt.launchId, binding.error ?? "could not reserve task pipeline");
-        const failed = registry.readOnlySnapshot().receipts[launchReceipt.launchId] ?? launchReceipt;
-        const failedAt = isoNow();
-        const failedPatch = assignmentPatch(failed, failedAt, account.accountId, engine);
-        const persisted = persistAssignment(dependencies, id, failedPatch, failedAt);
-        return NextResponse.json(taskSpawnResponse(req, failed, persisted.ok ? persisted.task : admittedTask, failedPatch, {
-          error: binding.error ?? "could not reserve task pipeline",
-        }), { status: binding.status ?? 500 });
-      }
     }
   }
 
@@ -541,14 +493,6 @@ async function postTaskSpawn(
   const completed = registry.readOnlySnapshot().receipts[launchReceipt.launchId] ?? launchReceipt;
   const completedAt = isoNow();
   const completedPatch = assignmentPatch(completed, completedAt, account.accountId, engine);
-  if (dependencies.ensureTaskPipelineForAssignment && completed.artifactPath) {
-    const binding = await dependencies.ensureTaskPipelineForAssignment(admittedTask, pipelineSpawnParams(completed.artifactPath));
-    if (!binding.pipeline) {
-      return NextResponse.json(taskSpawnResponse(req, completed, admittedTask, { ...completedPatch, state: "spawning" }, {
-        error: binding.error ?? "could not bind task to a pipeline",
-      }), { status: 202 });
-    }
-  }
   try {
     const result = persistAssignment(dependencies, id, completedPatch, completedAt);
     if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status });

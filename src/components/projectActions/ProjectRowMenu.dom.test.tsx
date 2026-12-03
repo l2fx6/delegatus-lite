@@ -107,7 +107,6 @@ async function render(extra: Partial<React.ComponentProps<typeof ProjectRail>> =
         files={files}
         projectCatalog={catalog}
         pipelines={[]}
-        workflows={[]}
         archivedProjects={new Set()}
         selected="atlas"
         loaded

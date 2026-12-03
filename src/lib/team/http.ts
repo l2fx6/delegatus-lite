@@ -118,15 +118,8 @@ export function shareableLink(req: NextRequest, pathname: string, { withAccessKe
 }
 
 export async function telegramBot(): Promise<{ available: boolean; botUsername: string | null }> {
-  try {
-    const { telegramBotService } = await import("@/lib/telegram/bot/service");
-    const status = telegramBotService().status();
-    const username = status.bot?.username ?? null;
-    const usable = status.connected && Boolean(username) && status.receiving !== "token_rejected" && status.receiving !== "webhook_elsewhere";
-    return { available: usable, botUsername: usable ? username : null };
-  } catch {
-    return { available: false, botUsername: null };
-  }
+  // Telegram is removed in lite.
+  return { available: false, botUsername: null };
 }
 
 /** The host a person reached this Delegatus by, without its port. */

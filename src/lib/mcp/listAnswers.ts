@@ -10,8 +10,6 @@ export const answerHint = (args: Record<string, unknown>, readMore: string) =>
   args.includeHints === true || fullAnswer(args) ? { readMore } : {};
 export const firstLine = (value: string, max = 160) => value.split("\n", 1)[0]!.slice(0, max);
 
-export { compactFlow } from "@/lib/reviewHistory/listAnswers";
-
 function compactProactive(value: BoardTask["proactive"]) {
   if (!value) return undefined;
   return { episode: value.episode, candidateKey: value.candidateKey, score: value.score,

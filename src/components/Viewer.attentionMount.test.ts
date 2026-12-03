@@ -36,7 +36,7 @@ test("the shell renders the attention host, and does not gate it behind a flag",
   /* Every device that can answer a request has to be able to see one, so the
      mount takes only the surface it renders on. A condition here would be a
      device the root agent can address and never reach. */
-  expect(mounted![0]).toBe("<AttentionHost mobile={isMobile} />");
+  expect(mounted![0]).toBe("<AttentionHost mobile={false} />");
 });
 
 test("the shell registers the navigator half of the handoff", () => {
@@ -54,11 +54,11 @@ test("the shell registers the navigator half of the handoff", () => {
  * inline markup would go on rendering «Agent is waiting for a reply» beside it.
  */
 
-test("the shell renders the attention toast on both surfaces, and no longer inlines its own", () => {
+test("the shell renders the attention toast, and no longer inlines its own", () => {
   expect(code).toMatch(/import\s*\{[^}]*\bAttentionToast\b[^}]*\}\s*from\s*"\.\/attention\/AttentionToast"/);
   const mounted = code.match(/<AttentionToast\b/g) ?? [];
-  /* Desktop floats it under the island; the phone docks it in flow. */
-  expect(mounted).toHaveLength(2);
+  /* It floats under the island. */
+  expect(mounted).toHaveLength(1);
   /* The generic wording is the toast component's own fallback now. The shell
      keeping a copy is how a second, decision-less toast comes back. */
   expect(code).not.toContain("viewer.agentWaiting");

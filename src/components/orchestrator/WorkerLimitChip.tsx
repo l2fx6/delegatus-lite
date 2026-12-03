@@ -3,7 +3,7 @@
 import { Layers } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { useAnchoredBox } from "@/components/feed/SpeakMenu";
+import { useAnchoredBox } from "@/components/anchoredBox";
 import { useModalLayer } from "@/components/modalLayer";
 import { Z } from "@/components/layers";
 import { useLocale } from "@/lib/i18n";

@@ -1,5 +1,4 @@
 import { agentRegistry, conversationRegistryEntries, readOnlyConversationLookupFromSnapshot, type RegistryFile } from "@/lib/agent/registry";
-import { flowRelayedMessageOccurrences } from "@/lib/flows/relayProvenance";
 import { ORCHESTRATOR_PROMPT_VERSION, ORCHESTRATOR_SYSTEM_PROMPT } from "@/lib/orchestrator/prompt";
 import { readOrchestratorSeatFile, type OrchestratorSeat } from "@/lib/orchestrator/seats";
 
@@ -15,8 +14,8 @@ import { parseMessageOrigin, type DeliveredMessageOccurrence, type MandateDelive
  * it keeps three facts past settlement: the admission-stamped origin, the
  * content digest of the delivered text, and the settlement time. Together
  * they name ONE occurrence: the transcript row carrying that text nearest to
- * that time. The flow store contributes the relays the registry never saw
- * (legacy transport, pre-#1117 structured rounds).
+ * that time. An injected relay source contributes the relays the registry
+ * never saw; production has none since the review-loop flow store is gone.
  *
  * The two stores describe the same delivery exactly once, joined by identity:
  * a structured relay reserves its registry record under the round's own
@@ -230,7 +229,7 @@ export function deliveredMessageOccurrences(
   }
   let relayed: DeliveredMessageOccurrence[] = [];
   try {
-    relayed = (dependencies.relayOccurrences ?? flowRelayedMessageOccurrences)(transcriptPath);
+    relayed = dependencies.relayOccurrences?.(transcriptPath) ?? [];
   } catch {
     relayed = [];
   }

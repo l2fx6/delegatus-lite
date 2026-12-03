@@ -1,4 +1,3 @@
-import { recordOperatorRequest } from "@/lib/activity/requestLedger";
 import { agentRegistry } from "@/lib/agent/registry";
 import { canonicalTranscriptTarget, readTranscriptHosts } from "@/lib/agent/transcriptHost";
 import { applyConversationAction, CONVERSATION_ACTIONS } from "@/lib/conversation/actions";
@@ -37,8 +36,6 @@ export interface ConversationHostDependencies {
   resolveTmuxAttach: typeof resolveTmuxAttach;
   tmuxEndpointDescriptor: typeof tmuxEndpointDescriptor;
 
-  /** The activity dashboard's request ledger; never throws. */
-  recordOperatorRequest: typeof recordOperatorRequest;
   /** What the delivery record knows about a submission id before a send
       (sign-in-and-team §7.1); `admitted` when it cannot say. */
   priorSubmission(conversationId: string, clientMessageId: string): PriorSubmission;
@@ -67,7 +64,6 @@ const productionDependencies: ConversationHostDependencies = {
   resolveTmuxAttach,
   tmuxEndpointDescriptor,
 
-  recordOperatorRequest,
   priorSubmission: (conversationId, clientMessageId) => {
     try {
       return agentRegistry().deliveryAdmissionForKey(conversationId, clientMessageId).outcome;

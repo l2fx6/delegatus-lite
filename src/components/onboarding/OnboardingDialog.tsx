@@ -21,24 +21,23 @@ import { OrchestratorStep } from "./OrchestratorStep";
 import { PhoneStep, type PhoneStepOutcome } from "./PhoneStep";
 import type { CreateDraft } from "@/components/ProjectRail";
 import { ProjectStep, type GuideProject } from "./ProjectStep";
-import { RelayStep } from "./RelayStep";
-import { TelegramReportsStep } from "./TelegramReportsStep";
 import { putOnboarding, unfinishedFirstRun, useOnboarding, type OnboardingMarkerStatus, type OnboardingMode } from "./useOnboarding";
-import { VoiceStep } from "./VoiceStep";
 
 /**
  * The setup guide (#1876, design §2–§3; #2166 §2.1): numbered steps, Engines,
- * Project, Reports to Telegram (optional, docs/design/orchestrator-reports.md
- * §5.6) and Orchestrator, that end on a running orchestrator.
- * Agents, Phone, Voice and Check stay in the same dialog under "Later, any
+ * Project and Orchestrator, that end on a running orchestrator.
+ * Agents, Phone and Check stay in the same dialog under "Later, any
  * time": unnumbered, opened from the list, never part of Back or Continue.
  * Nothing is gated: every step closes by Escape, ✕ or "Close, finish later",
- * and nothing in the app waits on it. The "Agent mapping" and "Dictation"
- * menu rows open the Agents table or the Voice step alone in the same shell.
+ * and nothing in the app waits on it. The "Agent mapping" menu row opens the
+ * Agents table alone in the same shell.
  */
 
-const GUIDE: readonly OnboardingGuideStepId[] = ONBOARDING_GUIDE_STEP_IDS;
-const LATER: readonly OnboardingStepId[] = ONBOARDING_LATER_STEP_IDS;
+/* Steps whose features this build does not have (Telegram reports, dictation,
+   the relay service): their ids stay in the marker, but the dialog never shows them. */
+const RETIRED_STEPS: ReadonlySet<OnboardingStepId> = new Set<OnboardingStepId>(["telegram", "voice", "relay"]);
+const GUIDE: readonly OnboardingGuideStepId[] = ONBOARDING_GUIDE_STEP_IDS.filter((id) => !RETIRED_STEPS.has(id));
+const LATER: readonly OnboardingStepId[] = ONBOARDING_LATER_STEP_IDS.filter((id) => !RETIRED_STEPS.has(id));
 
 function isGuideStep(id: OnboardingStepId): id is OnboardingGuideStepId {
   return (GUIDE as readonly string[]).includes(id);
@@ -151,7 +150,8 @@ export function OnboardingDialog({ mode, initialStep, marker, markerStatus = "pe
   const now = useNow();
   const [view, setView] = useState<OnboardingMode>(mode);
   const [current, setCurrent] = useState<OnboardingStepId>(() => {
-    const target = mode === "mapping" ? "agents" : mode === "voice" ? "voice" : initialStep ?? null;
+    const requested = initialStep && !RETIRED_STEPS.has(initialStep) ? initialStep : null;
+    const target = mode === "mapping" ? "agents" : requested;
     return target ?? firstOpenStep(marker);
   });
   /* The guide step a "Later" step returns to. */
@@ -175,10 +175,6 @@ export function OnboardingDialog({ mode, initialStep, marker, markerStatus = "pe
   /* What the Phone step ended on: leaving it counts it done only once phone
      access is on, and skipped otherwise. */
   const phoneOutcome = useRef<PhoneStepOutcome | null>(null);
-  /* Whether the install holds a paired relay, as the relay step last read it;
-     leaving the step without one is a skip, and with one it is done. */
-  const relayPaired = useRef(false);
-  const onHasRelay = useCallback((paired: boolean) => { relayPaired.current = paired; }, []);
   /* The phone state on screen, for who holds the one filled button. */
   const [phoneState, setPhoneState] = useState<PhoneStepOutcome | null>(null);
   /* Every guide step the guide showed; finishing marks the ones never left by
@@ -273,7 +269,6 @@ export function OnboardingDialog({ mode, initialStep, marker, markerStatus = "pe
   /* Leaving a "Later" step records it the way Continue used to. */
   const leaveLater = () => {
     if (current === "phone" && phoneOutcome.current !== "serving") mark("phone", "skipped");
-    else if (current === "relay" && !relayPaired.current) mark("relay", "skipped");
     else markDone(current);
     backToGuide();
   };
@@ -281,9 +276,6 @@ export function OnboardingDialog({ mode, initialStep, marker, markerStatus = "pe
     mark(id, "skipped");
     backToGuide();
   };
-  /* Whether the Telegram step wrote a destination; leaving it by Continue
-     without one is a skip, which writes nothing (§5.6). */
-  const telegramSaved = useRef(false);
   const next = () => {
     if (current === "project" && !chosen) {
       /* A name typed in the New project form is the choice: Continue creates
@@ -297,11 +289,6 @@ export function OnboardingDialog({ mode, initialStep, marker, markerStatus = "pe
         });
         return;
       }
-      goTo("orchestrator");
-      return;
-    }
-    if (current === "telegram" && !telegramSaved.current) {
-      mark("telegram", "skipped");
       goTo("orchestrator");
       return;
     }
@@ -344,7 +331,7 @@ export function OnboardingDialog({ mode, initialStep, marker, markerStatus = "pe
   const dismiss = () => onClose("dismissed");
   useEffect(() => { dismissRef.current = dismiss; });
 
-  const title = view === "mapping" ? t("onboarding.mappingTitle") : view === "voice" ? t("onboarding.voiceTitle") : t("onboarding.title");
+  const title = view === "mapping" ? t("onboarding.mappingTitle") : t("onboarding.title");
   const heading = view === "mapping" ? null : (
     <>
       <h2 className="text-title font-bold text-primary">{t(HEADING_KEY[current])}</h2>
@@ -356,24 +343,12 @@ export function OnboardingDialog({ mode, initialStep, marker, markerStatus = "pe
       {view === "mapping" ? <p className="mb-4 text-body leading-[1.45] text-secondary">{t("onboarding.agents.leadStandalone")}</p> : null}
       <AgentMappingTable statuses={statuses} layout={isMobile ? "card" : "table"} onConnect={onConnect} />
     </>
-  ) : view === "voice" ? (
-    <VoiceStep />
   ) : current === "check" ? (
     <CheckStep noEngine={noEngine} onGoEngines={() => goTo("engines")} onLeave={dismiss} onSkip={() => skipLater("check")} onOwnsPrimary={setCheckOwnsPrimary} />
   ) : current === "phone" ? (
     <PhoneStep onSkip={() => skipLater("phone")} onState={(state) => { phoneOutcome.current = state; setPhoneState(state); }} />
-  ) : current === "voice" ? (
-    <VoiceStep onSkip={() => skipLater("voice")} onGoEngines={() => goTo("engines")} />
-  ) : current === "relay" ? (
-    <RelayStep claude={claude} codex={codex} onGoEngines={() => goTo("engines")} onPaired={() => { relayPaired.current = true; markDone("relay"); }} onHasRelay={onHasRelay} onSkip={() => skipLater("relay")} />
   ) : current === "project" ? (
     <ProjectStep projects={projects} chosen={chosen} onChoose={choose} onCreate={onCreateProject} actionRef={projectAction} onDraftChange={setProjectDraft} />
-  ) : current === "telegram" ? (
-    <TelegramReportsStep
-      project={chosen}
-      onSaved={() => { telegramSaved.current = true; markDone("telegram"); }}
-      onSkip={() => { mark("telegram", "skipped"); goTo("orchestrator"); }}
-    />
   ) : current === "orchestrator" ? (
     <OrchestratorStep
       project={chosen}
@@ -441,9 +416,7 @@ export function OnboardingDialog({ mode, initialStep, marker, markerStatus = "pe
   const stepOwnsPrimary = (current === "check" && checkOwnsPrimary)
     || (current === "phone" && (phoneState === "ready" || phoneState === "serving-other" || phoneState === "exposed"))
     || (current === "project" && !chosen && projectDraft === "taken")
-    || current === "orchestrator"
-    || current === "telegram"
-    || current === "relay";
+    || current === "orchestrator";
   const counter = guideStep ? t("onboarding.stepCounter", { n: guideIndex + 1, total: GUIDE.length }) : t("onboarding.later");
   const bordered = "border border-border bg-card text-primary hover:bg-sunken";
   const filled = "bg-brand text-on-brand hover:opacity-90";

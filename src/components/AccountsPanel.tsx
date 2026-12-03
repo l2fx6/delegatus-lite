@@ -7,7 +7,6 @@ import {
   accountNoticeText,
   claudeLoginErrorText,
   NONTERMINAL_CLAUDE_LOGIN_PHASES,
-  useEngineAccounts,
   type AccountOperation,
   type AccountAuthHealth,
   type AccountOption,
@@ -15,7 +14,6 @@ import {
   type EngineAccountsState,
   type LimitsAction,
 } from "@/hooks/useEngineAccounts";
-import { consumePendingAccountPanel, onAccountPanelRequest } from "@/lib/accounts/openPanel";
 import { claudeTierDisplayName } from "@/lib/agent/models";
 import { type TFunction, useLocale } from "@/lib/i18n";
 import { handleOverlayEscape } from "@/lib/overlay";
@@ -28,13 +26,10 @@ import { AccountRemovalRefusal } from "./AccountRemovalRefusal";
 import { AccountCleanupFailed, AccountCleanupResult, AccountRemovalSummary, HiddenAccountOffer } from "./AccountRemovalSummary";
 import { ArrowRight, ChevronRight, Loader2, RotateCw, SquareTerminal, Trash2, X, Zap } from "./icons";
 import { AccountRowsSkeleton } from "./skeletons";
-import { MobileMeter, meterTone, type MeterTone } from "./mobile/MobileMeter";
-import { receipts as tabReceipts, type ReceiptStore } from "./mobile/MobileReceipt";
 import { Badge } from "./ui/Badge";
 import { formatCheckedClock, formatQuotaAsOf, formatResetClock, formatResetEta, windowLabel } from "./rateLimit";
 import { engineTintOf } from "./utils";
 import { Z } from "@/components/layers";
-import { TransferAccountsChecklist, useImportedAccounts } from "./TransferAccountsChecklist";
 
 /** Amber that clears contrast on the panel background — state legibility never
     leans on color alone, so this pairs with the "needs sign-in" text chip. */
@@ -933,9 +928,6 @@ export function AccountsPanel({
   // aria-live text changes exactly on the code-ready and signed-in transitions —
   // no effect/setState needed, and mount content is never announced.
   const announcement = claudeAnnouncement(engine, accounts, t);
-  /* Accounts an install transfer brought: re-read whenever an account's
-     sign-in state here changes, since a sign-in settles its row. */
-  const imported = useImportedAccounts(engine, accounts.map((account) => `${account.id}:${account.authPresent ? 1 : 0}`).join(","));
   const closeRef = useRef<HTMLButtonElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
   /* The whole dialog stays inside the viewport: it is anchored by one edge
@@ -1045,22 +1037,6 @@ export function AccountsPanel({
         ) : null}
           <>
             <div data-accounts-scroller className="max-h-[min(420px,60vh)] min-h-0 shrink divide-y divide-border/40 overflow-y-auto">
-              {/* Inside the bounded list, so a long import scrolls with the
-                  accounts it brought instead of pushing the dialog off screen. */}
-              <TransferAccountsChecklist
-                engine={engine}
-                rows={imported.rows}
-                onSignIn={async (accountId) => {
-                  if (engine === "claude") await state.retryLogin(accountId);
-                  else await startCodexDeviceSignIn(state, accountId);
-                  await imported.reload();
-                }}
-                onAction={async (body) => {
-                  await imported.post(body);
-                  if (body.action === "verify" || body.action === "retry") await state.refresh();
-                  await imported.reload();
-                }}
-              />
               {status === "loading" ? <AccountRowsSkeleton className="px-1.5 py-1" /> : null}
               {status === "error" && accounts.length === 0 ? <div className="px-3.5 py-2 text-[11px] text-muted">{t("accounts.noAccounts")}</div> : null}
               {rows.map(({ account, quota }) => {
@@ -1168,6 +1144,49 @@ export function AccountsPanel({
  * action asks for confirmation (§2 rule 9). The desktop dialog above is
  * untouched: this is the phone's layout over the same account store.
  */
+
+/* The remaining-quota meter: its fill is what remains, coloured by what
+   remains (accent above 30 %, warning at or under 30 %, danger at or under 10 %). */
+type MeterTone = "accent" | "warning" | "danger";
+const METER_FILL: Record<MeterTone, string> = { accent: "bg-accent", warning: "bg-warning", danger: "bg-danger" };
+
+function clampPercent(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.min(100, Math.max(0, Math.round(value)));
+}
+
+function meterTone(left: number): MeterTone {
+  const pct = clampPercent(left);
+  if (pct <= 10) return "danger";
+  if (pct <= 30) return "warning";
+  return "accent";
+}
+
+function MobileMeter({ left, label }: { left: number; label?: string }) {
+  const pct = clampPercent(left);
+  const tone = meterTone(pct);
+  return (
+    <span
+      role="meter"
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={pct}
+      aria-label={label}
+      data-mobile2-meter
+      data-mobile2-meter-tone={tone}
+      className="block h-[5px] w-full overflow-hidden rounded-[3px] border border-border bg-sunken"
+    >
+      <span data-mobile2-meter-fill className={`block h-full rounded-[3px] ${METER_FILL[tone]}`} style={{ width: `${pct}%` }} />
+    </span>
+  );
+}
+
+/** Where a row's short confirmation («Switched to …») goes. The phone drew
+    these as a receipt bar; the desktop has none, so the default drops them. */
+export interface ReceiptStore {
+  show(text: string, inverse?: { kind: string; run: () => void } | null): void;
+}
+const tabReceipts: ReceiptStore = { show: () => {} };
 
 export type MobileAccountState = "active" | "ready" | "needsSignIn" | "error" | "pending";
 
@@ -1599,9 +1618,6 @@ function MobileEngineSection({ state, now, focusAccountId, receipts }: { state: 
     setChallenge((current) => (current?.accountId === account.id ? null : current));
     void cancelCodexDeviceSignIn(state, account.id);
   };
-  /* Accounts an install transfer brought, as on the desktop dialog: re-read
-     whenever a sign-in here changes, since a sign-in settles its row. */
-  const imported = useImportedAccounts(engine, accounts.map((account) => `${account.id}:${account.authPresent ? 1 : 0}`).join(","));
 
   return (
     <section data-mobile2-accounts-engine={engine} aria-label={t("accounts.titleFor", { engine: engineName })}>
@@ -1611,21 +1627,6 @@ function MobileEngineSection({ state, now, focusAccountId, receipts }: { state: 
       </div>
       {/* The phone has no footer slot: the removal answer leads the section. */}
       <RemovalOutcome state={state} phone />
-      <TransferAccountsChecklist
-        variant="phone"
-        engine={engine}
-        rows={imported.rows}
-        onSignIn={async (accountId) => {
-          const account = accounts.find((candidate) => candidate.id === accountId);
-          if (account) signIn(account);
-          await imported.reload();
-        }}
-        onAction={async (body) => {
-          await imported.post(body);
-          if (body.action === "verify" || body.action === "retry") await state.refresh();
-          await imported.reload();
-        }}
-      />
       {status === "loading" && accounts.length === 0 ? <AccountRowsSkeleton className="px-1 pb-2" /> : null}
       {status !== "loading" && accounts.length === 0 ? <div className="px-3 pb-2 text-label text-muted">{t("mobile2.accounts.noAccounts", { engine: engineName })}</div> : null}
       {ordered.map((account) => (
@@ -1688,68 +1689,4 @@ export function MobileAccountsBody({ engines, now, focusAccountId = null, receip
       {projected.map((state) => <MobileEngineSection key={state.engine} state={state} now={now} focusAccountId={focusAccountId} receipts={receipts} />)}
     </div>
   );
-}
-
-/** Keeps the project's read-only router choice aligned with the account rows
-    shown on the phone. A new reading, account set, or presentation minute
-    invalidates the prior response while the route is re-read. */
-export function ProjectAwareMobileAccountsBody({ engines, now, project, focusAccountId = null, receipts = tabReceipts }: {
-  engines: EngineAccountsState[];
-  now: number;
-  project?: string | null;
-  focusAccountId?: string | null;
-  receipts?: ReceiptStore;
-}) {
-  const [nextChoice, setNextChoice] = useState<{ key: string; ids: Partial<Record<"claude" | "codex", string | null>> } | null>(null);
-  const key = project ? JSON.stringify([project, now, ...engines.map((state) => [state.engine, state.identityVersion, state.limitsVersion,
-    state.accounts.map((account) => [account.id, account.authPresent, account.authHealth, account.loginState])])]) : "";
-  useEffect(() => {
-    if (!project) return;
-    let live = true;
-    void (async () => {
-      try {
-        const response = await fetch(`/api/account-project-bindings?project=${encodeURIComponent(project)}`, { cache: "no-store" });
-        if (!response.ok) return;
-        const payload: unknown = await response.json();
-        if (!payload || typeof payload !== "object") return;
-        const blocks = (payload as { engines?: unknown }).engines;
-        if (!blocks || typeof blocks !== "object") return;
-        const ids: Partial<Record<"claude" | "codex", string | null>> = {};
-        for (const engine of ["claude", "codex"] as const) {
-          const block = (blocks as Record<string, unknown>)[engine];
-          if (block && typeof block === "object") {
-            const id = (block as { nextChosenAccountId?: unknown }).nextChosenAccountId;
-            if (typeof id === "string" || id === null) ids[engine] = id;
-          }
-        }
-        if (live) setNextChoice({ key, ids });
-      } catch {
-        // Keep account rows usable when the project view is unavailable.
-      }
-    })();
-    return () => { live = false; };
-  }, [key, project]);
-  const ids = nextChoice?.key === key && project ? nextChoice.ids : undefined;
-  return <MobileAccountsBody engines={engines} now={now} focusAccountId={focusAccountId} receipts={receipts} nextChosenAccountIds={ids} />;
-}
-
-/** The screen the shell mounts under its bar: both engines' stores, the
-    presentation clock, and the focus a badge asked for. */
-export function MobileAccountsPanel({ receipts, project }: { receipts?: ReceiptStore; project?: string | null }) {
-  const claude = useEngineAccounts("claude");
-  const codex = useEngineAccounts("codex");
-  const [focus, setFocus] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000));
-  useEffect(() => {
-    const id = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 30_000);
-    return () => clearInterval(id);
-  }, []);
-  useEffect(() => {
-    const pending = consumePendingAccountPanel("claude") ?? consumePendingAccountPanel("codex");
-    // This mount-only value comes from the external account-navigation queue.
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- restore focus from the surface that opened this screen.
-    if (pending) setFocus(pending.accountId);
-    return onAccountPanelRequest((request) => setFocus(request.accountId));
-  }, []);
-  return <ProjectAwareMobileAccountsBody engines={[claude, codex]} now={now} project={project} focusAccountId={focus} receipts={receipts} />;
 }

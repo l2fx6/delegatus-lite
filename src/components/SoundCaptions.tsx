@@ -14,9 +14,7 @@ import {
 } from "@/lib/audio/captions";
 import type { EventSoundId } from "@/lib/audio/synth";
 import { useLocale, type MessageKey, type TFunction } from "@/lib/i18n";
-import type { PipelineStage } from "@/lib/pipelines/types";
 
-import { stageDisplayName } from "./pipelines/pipelineModel";
 import { placeStack, readObstacles, WIDE_WINDOW } from "./soundCaptionPlacement";
 import { SOUND_CAPTION_CSS } from "./soundCaptionStyles";
 
@@ -83,11 +81,8 @@ export interface CaptionText {
 }
 
 function lineOf(t: TFunction, caption: CueCaption): { headline: string; emphasis: string | null } {
-  if (caption.what === "step") {
-    if (!caption.stage) return { headline: t("soundCaption.stepGeneric"), emphasis: null };
-    const stage = stageDisplayName(t, caption.stage as PipelineStage);
-    return { headline: t("soundCaption.step", { stage }), emphasis: stage };
-  }
+  /* Pipeline stages are gone from the lite build: a step reads generically. */
+  if (caption.what === "step") return { headline: t("soundCaption.stepGeneric"), emphasis: null };
   if (caption.what === "merged") {
     return { headline: caption.pr ? t("soundCaption.mergedPr", { pr: caption.pr }) : t("soundCaption.merged"), emphasis: null };
   }

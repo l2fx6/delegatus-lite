@@ -151,9 +151,6 @@ function mount(tasks: BoardTask[], options: { ports?: TaskMutationPorts; seat?: 
         groups={[]}
         manual={options.manual ?? []}
         files={options.files ?? []}
-        flows={[]}
-        pipelines={[]}
-        tasks={[]}
         allTasks={current}
         drafts={[]}
         now={NOW}

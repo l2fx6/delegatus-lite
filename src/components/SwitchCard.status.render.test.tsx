@@ -153,7 +153,6 @@ test("dead and reused structured-host identities keep stalled card rendering", (
       pid: null,
       authoritativeTurn: { state: "busy", source: "lifecycle", terminalAt: null },
     })),
-    [],
     snapshot,
     NOW_S * 1000,
     (entry) => {

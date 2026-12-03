@@ -21,9 +21,6 @@
  *     `imageSendBlocked` true and the whole message — text included — cannot
  *     leave.
  *
- *  C. DICTATION BLOCKED. `ComposerBar` passes `busy={voiceSending || sendBlocked}`
- *     to `MicButtonView`, so gate A takes the mic down with Send.
- *
  * The server side is not the constraint: `deliverStructuredMessage` classifies
  * exactly these conversations `reclaimed`, raises the host itself
  * (`requiresDeadConversationRecovery` → `recoverDeadStructuredConversation`),
@@ -324,20 +321,6 @@ test.each(["en", "uk"] as const)(
     }
   },
 );
-
-/* ── GATE C: dictation on the same surface ──────────────────────────────────── */
-
-test("gate C — a reclaimed host leaves dictation available", async () => {
-  quietWire();
-  const { host, root } = await renderInto(<TmuxComposer file={conversationFile("conv-reclaimed")} deadHost />);
-  try {
-    const mic = host.querySelector(`button[aria-label="${translate("en", "mic.dictate")}"]`) as HTMLButtonElement;
-    expect(mic).toBeTruthy();
-    expect(mic.disabled).toBe(false);
-  } finally {
-    await act(async () => root.unmount());
-  }
-});
 
 /* ── GATE B: the whole message, images included, leaves in one press ─────────── */
 

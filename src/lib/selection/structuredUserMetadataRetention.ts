@@ -3,7 +3,7 @@ import { createReadStream } from "node:fs";
 import { link, lstat, mkdir, open, opendir, readFile, realpath, rename, stat, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { statePath } from "@/lib/configDir";
-import type { TranscriptIndexFeed } from "@/lib/search/transcriptFeed";
+import type { TranscriptIndexFeed } from "@/lib/scanner/discover";
 import { structuredUserReferenceKey } from "@/lib/runtime/codexStructuredUserText";
 import { withFileTransactionAsync } from "@/lib/state/fileTransaction";
 import { withViewerOperation } from "@/lib/viewerLoopMonitor";

@@ -3,11 +3,25 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { checkEnvironment } from "../../scripts/gate-cache";
-import { createGateSandbox, isolatedEnvironment } from "../../scripts/local-gate";
 import { ensureCanonicalMirror, resolveCanonicalRevision } from "./canonicalMirror";
 
 const sandboxes: string[] = [];
+
+/** An environment whose home, config, temp and state roots all live under
+    `root`, so the children never touch the operator's own state. */
+function isolatedEnvironment(root: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith("GIT_")) delete env[key];
+  for (const key of ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "LLV_STATE_DIR", "TMPDIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "LLV_CODEX_HOME", "LLV_CLAUDE_HOME"]) {
+    env[key] = path.join(root, key.toLowerCase());
+    fs.mkdirSync(env[key]!, { recursive: true });
+  }
+  for (const key of ["LLV_STATE_OWNER", "LLV_INBOX_DIR", "DELEGATUS_STATE_DIR", "LLV_TOKEN"]) delete env[key];
+  env.CLAUDE_CODE_TMPDIR = env.TMPDIR;
+  (env as Record<string, string | undefined>).NODE_ENV = "test";
+  env.LLV_VIEWER_CONTROL_URL = "http://127.0.0.1:1";
+  return env;
+}
 
 afterEach(() => {
   for (const sandbox of sandboxes.splice(0)) fs.rmSync(sandbox, { recursive: true, force: true });
@@ -94,9 +108,9 @@ test("a request that names neither a branch of the canonical repository nor a SH
    "Could not resolve host: github.com". The mirror is real here, fetched from
    a local canonical repository, and only the resolver's answer is injected. */
 function canonicalFixture() {
-  const root = createGateSandbox();
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "llv-canonical-fixture-"));
   sandboxes.push(root);
-  const env = isolatedEnvironment(root, checkEnvironment(process.env));
+  const env = isolatedEnvironment(root);
   env.GIT_CONFIG_NOSYSTEM = "1";
   env.GIT_CONFIG_GLOBAL = path.join(env.HOME!, ".gitconfig");
   env.GIT_AUTHOR_DATE = env.GIT_COMMITTER_DATE = "2026-01-01T00:00:00Z";

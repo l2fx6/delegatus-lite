@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 
-import type { PatchPipelineRequest, Pipeline } from "@/lib/pipelines/types";
 import type { ConversationMigration } from "@/lib/types";
 
 import { RUNTIME_HOST_UNAVAILABLE_CODE as SERVER_RUNTIME_HOST_UNAVAILABLE_CODE } from "@/lib/runtime/structuredControls";
@@ -17,139 +16,12 @@ import {
   switchCancelTarget,
   parseProjectPolicy,
   postConversationSwitch,
-  StageAccounts,
-  stageAccountKey,
-  stagePin,
   switchView,
   type SwitchRequest,
 } from "./accountChoice";
-import type { PipelinePorts, PipelineWriteResult } from "./pipelinePorts";
 
-/* Account choice on the kanban board (#1695 K6): what a waiting stage's
-   account write sends and settles on, and what the board may say about a
-   conversation's switch. Invented records; the routes answer from stubs. */
-
-const role = { roleId: "cleaner", engine: "claude", model: "opus", effort: "high", access: "read-write", promptScaffold: null };
-function pipeline(over: { account?: string | null; started?: boolean; state?: string } = {}): Pipeline {
-  return {
-    id: "p-search", project: "fixture", state: over.state ?? "running",
-    stages: [{ id: "merge", kind: "run", role: { roleId: "cleaner" }, prompt: "{{prev.output}}\n\nMerge.", next: null, onFail: null, effectiveRole: role, ...(over.account !== undefined ? { account: over.account } : {}) }],
-    runs: over.started ? [{ stageId: "merge", attempts: [{ n: 1, state: "running" }] }] : [],
-    cursor: null,
-  } as unknown as Pipeline;
-}
-
-function ports(records: Array<Pipeline | null>, answers: PipelineWriteResult[] = [], digests = true) {
-  const patches: PatchPipelineRequest[] = [];
-  let reads = 0;
-  let refreshes = 0;
-  const port: PipelinePorts = {
-    read: async () => {
-      const record = records[Math.min(reads, records.length - 1)] ?? null;
-      reads += 1;
-      const stageDigests: Record<string, string> = digests ? { merge: `digest-${reads}` } : {};
-      return record ? { pipeline: record, stageDigests } : null;
-    },
-    patch: async (_id, body) => {
-      patches.push(body);
-      return answers.shift() ?? { ok: true, pipeline: records.at(-1)! };
-    },
-    refresh: () => { refreshes += 1; },
-  };
-  return { port, patches, reads: () => reads, refreshes: () => refreshes };
-}
-
-const KEY = stageAccountKey("p-search", "merge");
-
-test("a stage's pin is its trimmed account; absent, null and blank are the project's choice", () => {
-  expect(stagePin({ account: " account-c " })).toBe("account-c");
-  expect(stagePin({ account: null })).toBeNull();
-  expect(stagePin({ account: "  " })).toBeNull();
-  expect(stagePin({})).toBeNull();
-});
-
-test("choosing an account writes that account alone, guarded by the digest of the read it came from", async () => {
-  const stages = new StageAccounts();
-  const route = ports([pipeline()]);
-  const outcome = await stages.choose("p-search", "merge", "account-c", route.port);
-  expect(outcome).toEqual({ kind: "saved", account: "account-c" });
-  expect(route.patches).toEqual([{ action: "override-stage", stageId: "merge", account: "account-c", expectedStageDigest: "digest-1" }]);
-  expect(stages.get(KEY)).toBeNull();
-});
-
-test("the project's choice clears the pin with null", async () => {
-  const stages = new StageAccounts();
-  const route = ports([pipeline({ account: "account-c" })]);
-  expect(await stages.choose("p-search", "merge", null, route.port)).toEqual({ kind: "saved", account: null });
-  expect(route.patches).toEqual([{ action: "override-stage", stageId: "merge", account: null, expectedStageDigest: "digest-1" }]);
-});
-
-test("nothing is written for a stage that already runs on the choice, has started, is gone, or whose digest the read lacks", async () => {
-  const same = ports([pipeline({ account: "account-c" })]);
-  expect(await new StageAccounts().choose("p-search", "merge", "account-c", same.port)).toEqual({ kind: "same", account: "account-c" });
-  const started = ports([pipeline({ started: true })]);
-  expect(await new StageAccounts().choose("p-search", "merge", "account-c", started.port)).toEqual({ kind: "started" });
-  const ended = ports([pipeline({ state: "closed" })]);
-  expect(await new StageAccounts().choose("p-search", "merge", "account-c", ended.port)).toEqual({ kind: "started" });
-  const unread = ports([null]);
-  expect(await new StageAccounts().choose("p-search", "merge", "account-c", unread.port)).toEqual({ kind: "unread" });
-  const undigested = ports([pipeline()], [], false);
-  expect(await new StageAccounts().choose("p-search", "merge", "account-c", undigested.port)).toEqual({ kind: "unread" });
-  const gone = ports([{ ...pipeline(), stages: [] } as unknown as Pipeline]);
-  expect(await new StageAccounts().choose("p-search", "merge", "account-c", gone.port)).toEqual({ kind: "missing" });
-  expect([same, started, ended, unread, undigested, gone].flatMap((route) => route.patches)).toEqual([]);
-});
-
-test("a stage another client changed after the read is refused by the engine; the choice says what the stage holds now and is not resent", async () => {
-  const stages = new StageAccounts();
-  const route = ports([pipeline(), pipeline({ account: "account-e" })], [{ ok: false, status: 409, error: "the stage changed", code: "STAGE_CHANGED", field: "expectedStageDigest" }]);
-  expect(await stages.choose("p-search", "merge", "account-c", route.port)).toEqual({ kind: "changed", account: "account-e" });
-  expect(route.patches).toHaveLength(1);
-  expect(route.reads()).toBe(2);
-
-  const already = ports([pipeline(), pipeline({ account: "account-c" })], [{ ok: false, status: 409, error: "the stage changed", code: "STAGE_CHANGED", field: "expectedStageDigest" }]);
-  expect(await new StageAccounts().choose("p-search", "merge", "account-c", already.port)).toEqual({ kind: "saved", account: "account-c" });
-
-  const startedBetween = ports([pipeline(), pipeline({ started: true })], [{ ok: false, status: 409, error: "stage has already started" }]);
-  expect(await new StageAccounts().choose("p-search", "merge", "account-c", startedBetween.port)).toEqual({ kind: "started" });
-});
-
-test("the binding's refusal keeps the server's words", async () => {
-  const route = ports([pipeline()], [{ ok: false, status: 409, error: "claude account account-g is not allowed on project fixture (allowed: default, account-c)" }]);
-  expect(await new StageAccounts().choose("p-search", "merge", "account-g", route.port)).toEqual({ kind: "refused", error: "claude account account-g is not allowed on project fixture (allowed: default, account-c)" });
-});
-
-test("a write with no answer stays unconfirmed; Check again settles only on what the stage holds", async () => {
-  const stages = new StageAccounts();
-  const lost: PipelineWriteResult = { ok: false, status: 0, error: "Failed to fetch", unknown: true };
-  const route = ports([pipeline(), pipeline(), pipeline({ account: "account-c" })], [lost]);
-  expect(await stages.choose("p-search", "merge", "account-c", route.port)).toEqual({ kind: "unknown", account: "account-c" });
-  expect(stages.get(KEY)).toEqual({ pipelineId: "p-search", stageId: "merge", account: "account-c", phase: "unconfirmed" });
-  /* The stage does not hold it yet: that proves nothing either way. */
-  expect(await stages.check(KEY, route.port)).toEqual({ kind: "unknown", account: "account-c" });
-  expect(stages.get(KEY)?.phase).toBe("unconfirmed");
-  expect(await stages.check(KEY, route.port)).toEqual({ kind: "saved", account: "account-c" });
-  expect(stages.get(KEY)).toBeNull();
-  expect(route.patches).toHaveLength(1);
-
-  const startedRoute = ports([pipeline(), pipeline({ started: true })], [lost]);
-  const other = new StageAccounts();
-  await other.choose("p-search", "merge", "account-c", startedRoute.port);
-  /* An override is refused once the stage has an attempt: a start without the pin never took it. */
-  expect(await other.check(KEY, startedRoute.port)).toEqual({ kind: "started" });
-});
-
-test("a choice still saving is not sent twice", async () => {
-  const stages = new StageAccounts();
-  let release = () => {};
-  const route = ports([pipeline()]);
-  const held: PipelinePorts = { ...route.port, read: async (id) => { await new Promise<void>((resolve) => { release = resolve; }); return route.port.read(id); } };
-  const first = stages.choose("p-search", "merge", "account-c", held);
-  expect(await stages.choose("p-search", "merge", "account-e", held)).toBeNull();
-  release();
-  expect(await first).toEqual({ kind: "saved", account: "account-c" });
-  expect(route.patches).toHaveLength(1);
-});
+/* Account choice on the kanban board (#1695 K6): what the board may say
+   about a conversation's switch. Invented records; the routes answer from stubs. */
 
 test("the project's accounts: a bound engine allows its accounts, an unbound one every account, an unread record decides nothing", () => {
   const policy = parseProjectPolicy({ engines: { claude: { restricted: true, allowed: [{ accountId: "default" }, { accountId: "account-c" }] }, codex: { restricted: false, allowed: [] } } });

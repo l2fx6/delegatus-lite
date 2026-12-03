@@ -226,8 +226,6 @@ function structuredSnapshot(conversation: RegistryConversation, turn: RuntimeTur
     attentions: [],
     recentOperations: [],
     edges: [],
-    flows: [],
-    workflows: [],
     tasks: [],
     deployments: [],
   } as unknown as RuntimeSnapshot;

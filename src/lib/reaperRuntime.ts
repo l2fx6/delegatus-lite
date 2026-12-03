@@ -1,7 +1,4 @@
-import { FLOW_ARCHIVE } from "@/lib/flows/retirement";
 import { registryRowsMatching } from "@/lib/agent/sqliteRegistryStore";
-import { realExec } from "@/lib/workflows/provision";
-import { spawn } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -20,9 +17,6 @@ import { readTranscriptHosts, type TranscriptHost, type TranscriptHostSnapshot }
 import { boardFor } from "@/lib/board/store";
 import { statePath } from "@/lib/configDir";
 import { forEachCooperatively } from "@/lib/cooperative";
-import { resolveFlowMergeIdentity } from "@/lib/flows/git";
-import { loadFlows, saveFlows } from "@/lib/flows/store";
-import type { Flow, FlowMergeEvidence } from "@/lib/flows/types";
 import { reconcileMigrationInventory } from "@/lib/accounts/migration/coordinator";
 import {
   MIGRATION_INTENT_PROGRESS_TIMEOUT_MS,
@@ -43,7 +37,6 @@ import type { FileEntry } from "@/lib/types";
 import {
   evaluateReaper,
   runEvaluatedReaper,
-  type HeadlessReviewerProcess,
   type ReaperAgentReport,
   type ReaperInput,
   type ReaperJournalRecord,
@@ -120,234 +113,6 @@ function updateObservationState(hosts: TranscriptHost[], now: number): ReaperSta
   return state;
 }
 
-async function checkoutClean(flow: Flow): Promise<boolean | null> {
-  const result = await realExec("git", ["status", "--porcelain=v1", "--untracked-files=all"], flow.cwd, undefined, { timeoutMs: 2_000 });
-  if (result.code !== 0) return null;
-  return result.stdout.trim().length === 0;
-}
-
-async function localBranchMerged(flow: Flow, reviewedHeadSha: string): Promise<boolean> {
-  if (await checkoutClean(flow) !== true) return false;
-  const head = await realExec("git", ["rev-parse", "HEAD"], flow.cwd, undefined, { timeoutMs: 2_000 });
-  if (head.code !== 0 || head.stdout.trim() !== reviewedHeadSha) return false;
-  for (const branch of ["origin/main", "origin/master", "main", "master"]) {
-    const result = await realExec("git", ["merge-base", "--is-ancestor", reviewedHeadSha, branch], flow.cwd, undefined, { timeoutMs: 2_000 });
-    if (result.code === 0) return true;
-  }
-  return false;
-}
-
-type PullRequestProbe = { number: number; mergedAt: string | null; headRefOid: string | null };
-
-const MERGE_PROBE_TIMEOUT_MS = 5_000;
-const MERGE_PROBE_CONCURRENCY = 4;
-
-function probePullRequest(evidence: FlowMergeEvidence, timeoutMs = MERGE_PROBE_TIMEOUT_MS): Promise<PullRequestProbe | null> {
-  if (!evidence.repository || !evidence.headRef) return Promise.resolve(null);
-  const args = evidence.prNumber
-    ? ["pr", "view", String(evidence.prNumber), "--repo", evidence.repository, "--json", "number,mergedAt,headRefOid"]
-    : ["pr", "list", "--repo", evidence.repository, "--head", evidence.headRef, "--state", "all", "--json", "number,mergedAt,headRefOid", "--limit", "1"];
-  return new Promise((resolve) => {
-    const child = spawn("gh", args, { stdio: ["ignore", "pipe", "ignore"] });
-    let stdout = "";
-    let settled = false;
-    const finish = (value: PullRequestProbe | null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      resolve(value);
-    };
-    const timer = setTimeout(() => {
-      child.kill("SIGKILL");
-      finish(null);
-    }, timeoutMs);
-    child.stdout.setEncoding("utf8");
-    child.stdout.on("data", (chunk: string) => {
-      if (stdout.length <= 1024 * 1024) stdout += chunk;
-    });
-    child.on("error", () => finish(null));
-    child.on("close", (code) => {
-      if (code !== 0 || stdout.length > 1024 * 1024) return finish(null);
-      try {
-        const parsed = JSON.parse(stdout) as unknown;
-        const item = (Array.isArray(parsed) ? parsed[0] : parsed) as { number?: unknown; mergedAt?: unknown; headRefOid?: unknown } | undefined;
-        if (!item || !Number.isInteger(item.number)) return finish(null);
-        const mergedAt = typeof item.mergedAt === "string" && item.mergedAt ? item.mergedAt : null;
-        const headRefOid = typeof item.headRefOid === "string" && item.headRefOid ? item.headRefOid : null;
-        if (mergedAt && (!evidence.headSha || headRefOid !== evidence.headSha)) return finish(null);
-        finish({ number: item.number as number, mergedAt, headRefOid });
-      } catch {
-        finish(null);
-      }
-    });
-  });
-}
-
-const MERGE_CHECK_INTERVAL_MS = 5 * 60_000;
-
-function reviewedHeadSha(flow: Flow, evidence: FlowMergeEvidence | null): string | null {
-  const reviewed = [...flow.rounds].reverse().find((round) => round.verdict === "APPROVE");
-  if (reviewed?.reviewHeadSha) return reviewed.reviewHeadSha;
-  return evidence?.source === "github-pr" && evidence.mergedAt ? evidence.headSha : null;
-}
-
-async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(fallback), timeoutMs);
-    promise.then(
-      (value) => { clearTimeout(timer); resolve(value); },
-      () => { clearTimeout(timer); resolve(fallback); },
-    );
-  });
-}
-
-async function mapWithConcurrency<T>(items: T[], concurrency: number, task: (item: T) => Promise<void>): Promise<void> {
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next;
-      next += 1;
-      await task(items[index]!);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));
-}
-
-/** Everything about a flow EXCEPT its merge evidence, serialized: the evidence
-    is what this pass is refreshing, so including it would make every flow look
-    concurrently modified by the refresh itself. Dropping the key by filtering
-    rather than by destructuring it into an unused binding keeps the same own
-    enumerable keys in the same order — the serialization is unchanged. */
-function flowTransitionRevision(flow: Flow): string {
-  return JSON.stringify(Object.fromEntries(
-    Object.entries(flow).filter(([key]) => key !== "mergeEvidence"),
-  ));
-}
-
-function cloneMergeEvidence(evidence: FlowMergeEvidence | null | undefined): FlowMergeEvidence | null {
-  return evidence ? { ...evidence } : null;
-}
-
-function persistRefreshedMergeEvidence(
-  flows: Flow[],
-  changedFlowIds: ReadonlySet<string>,
-  initialRevisions: ReadonlyMap<string, string>,
-  overrides: ReaperActuationOverrides,
-): void {
-  if (changedFlowIds.size === 0 || (overrides.loadFlows && !overrides.saveFlows)) return;
-  const latest = overrides.loadFlows ? overrides.loadFlows() : overrides.saveFlows ? flows : loadFlows();
-  let applied = false;
-  for (const candidate of flows) {
-    if (!changedFlowIds.has(candidate.id)) continue;
-    const current = latest.find((flow) => flow.id === candidate.id);
-    if (!current || flowTransitionRevision(current) !== initialRevisions.get(candidate.id)) continue;
-    current.mergeEvidence = cloneMergeEvidence(candidate.mergeEvidence);
-    applied = true;
-  }
-  if (applied) (overrides.saveFlows ?? saveFlows)(latest);
-}
-
-export async function refreshMergedFlowIds(flows: Flow[], overrides: ReaperActuationOverrides = {}): Promise<Set<string>> {
-  if (FLOW_ARCHIVE.retired) return new Set();
-  const now = (overrides.now ?? Date.now)();
-  const merged = new Set<string>();
-  const initialRevisions = new Map(flows.map((flow) => [flow.id, flowTransitionRevision(flow)]));
-  const changedFlowIds = new Set<string>();
-  const markChanged = (flow: Flow) => { changedFlowIds.add(flow.id); };
-  const timeoutMs = overrides.mergeProbeTimeoutMs ?? MERGE_PROBE_TIMEOUT_MS;
-  const concurrency = Math.max(1, overrides.mergeProbeConcurrency ?? MERGE_PROBE_CONCURRENCY);
-  await mapWithConcurrency(flows, concurrency, async (flow) => {
-    let evidence = flow.mergeEvidence ?? null;
-    const clean = await (overrides.checkoutClean ?? checkoutClean)(flow);
-    if (clean === false || (clean === null && fs.existsSync(flow.cwd))) {
-      if (evidence?.mergedAt || evidence?.source) {
-        evidence.mergedAt = null;
-        evidence.checkedAt = null;
-        evidence.source = null;
-        markChanged(flow);
-      }
-      return;
-    }
-    const reviewedSha = reviewedHeadSha(flow, evidence);
-    if (!reviewedSha) return;
-    const identity = await (overrides.resolveMergeIdentity ?? resolveFlowMergeIdentity)(flow.cwd);
-    if (!identity && fs.existsSync(flow.cwd)) {
-      if (evidence?.mergedAt || evidence?.source) {
-        evidence.mergedAt = null;
-        evidence.checkedAt = null;
-        evidence.source = null;
-        markChanged(flow);
-      }
-      return;
-    }
-    if (identity) {
-      if (identity.headSha !== reviewedSha) {
-        if (evidence?.mergedAt || evidence?.source) {
-          evidence.mergedAt = null;
-          evidence.checkedAt = null;
-          evidence.source = null;
-          markChanged(flow);
-        }
-        return;
-      }
-      if (!evidence || evidence.repository !== identity.repository || evidence.headRef !== identity.headRef || evidence.headSha !== reviewedSha) {
-        evidence = { ...identity, headSha: reviewedSha, prNumber: null, mergedAt: null, checkedAt: null, source: null };
-        flow.mergeEvidence = evidence;
-        markChanged(flow);
-      }
-    } else if (evidence?.headSha !== reviewedSha) {
-      evidence = evidence ? { ...evidence, headSha: reviewedSha, prNumber: null, mergedAt: null, checkedAt: null, source: null } : null;
-      flow.mergeEvidence = evidence;
-      markChanged(flow);
-    }
-    if (evidence?.mergedAt) {
-      merged.add(flow.id);
-      return;
-    }
-    const checkedAt = evidence?.checkedAt ? Date.parse(evidence.checkedAt) : Number.NaN;
-    if (Number.isFinite(checkedAt) && now - checkedAt < MERGE_CHECK_INTERVAL_MS) return;
-    let confirmed: FlowMergeEvidence | null = null;
-    if (evidence?.repository && evidence.headRef) {
-      const probe = overrides.probePullRequest
-        ? Promise.resolve(overrides.probePullRequest(evidence))
-        : probePullRequest(evidence, timeoutMs);
-      const pullRequest = await withTimeout(probe, timeoutMs, null);
-      if (pullRequest?.mergedAt && pullRequest.headRefOid === evidence.headSha) {
-        confirmed = {
-          ...evidence,
-          prNumber: pullRequest.number,
-          mergedAt: pullRequest.mergedAt,
-          headSha: pullRequest.headRefOid ?? evidence.headSha,
-          checkedAt: new Date(now).toISOString(),
-          source: "github-pr",
-        };
-      } else {
-        if (pullRequest) evidence.prNumber = pullRequest.number;
-        evidence.checkedAt = new Date(now).toISOString();
-        markChanged(flow);
-      }
-    }
-    if (!confirmed && await (overrides.localBranchMerged ?? localBranchMerged)(flow, reviewedSha)) {
-      confirmed = {
-        repository: evidence?.repository ?? null,
-        headRef: evidence?.headRef ?? null,
-        headSha: reviewedSha,
-        prNumber: evidence?.prNumber ?? null,
-        mergedAt: new Date(now).toISOString(),
-        checkedAt: new Date(now).toISOString(),
-        source: "git-ancestor",
-      };
-    }
-    if (confirmed) {
-      flow.mergeEvidence = confirmed;
-      merged.add(flow.id);
-      markChanged(flow);
-    }
-  });
-  persistRefreshedMergeEvidence(flows, changedFlowIds, initialRevisions, overrides);
-  return merged;
-}
-
 function profileForPath(snapshot: ReturnType<AgentRegistry["snapshot"]>, pathname: string) {
   return Object.values(snapshot.entries).find((entry) => entry.artifactPath === pathname)?.launchProfile
     ?? Object.values(snapshot.conversations)
@@ -362,49 +127,6 @@ function hasViewerWorkerLaunchPrompt(snapshot: ReturnType<AgentRegistry["snapsho
     && receipt.artifactPath === pathname
     && receipt.launchProfile.role === "worker"
     && receipt.state === "completed");
-}
-
-function viewerFlowMessageAllowance(flows: Flow[], pathname: string): number {
-  let count = 0;
-  for (const flow of flows) {
-    if (flow.kickoffDelivery?.path === pathname) count += 1;
-    count += flow.rounds.filter((round) => round.relayDelivery?.path === pathname).length;
-  }
-  return count;
-}
-
-/* A HEADLESS reviewer is launched straight through the CLI (startHeadlessReview),
-   not a Viewer spawn receipt, so its automated review instruction lands in the
-   transcript as one user-role message that no launch/delivery allowance covers.
-   Left uncounted, that single automated prompt would mark every finished headless
-   reviewer owner-authored and pin it forever — the exact opposite of the
-   immediate reviewer collapse #112 exists for. Grant the round's reviewer
-   transcript one allowance for that startup prompt; a genuine owner message on
-   top is the second and still trips the exemption.
-
-   PANE reviewers are excluded: they launch through `spawnAgentWithPrompt`, whose
-   completed worker receipt already grants the launch allowance via
-   `hasViewerWorkerLaunchPrompt`. Adding a second allowance would let a pane
-   reviewer carrying one automated prompt AND one genuine owner follow-up scan
-   clean, collapsing an owner-touched card — a hard-constraint violation.
-
-   The allowance is granted only with DETERMINISTIC launch provenance: the
-   round's reviewer transcript basename must contain the round's own sessionId
-   (claude pre-chooses it at spawn, codex reports it in the first event). A
-   reviewerPath claimed by the same-CWD/latest-mtime heuristic
-   (`maybeClaimReviewerPathByHeuristic`) can misattribute an owner-created
-   transcript; discounting there would eat that owner's first genuine message.
-   Absent/mismatched sessionId → no allowance → the automated prompt counts and
-   the path stays protected (the safe side). */
-function viewerReviewerLaunchAllowance(flows: Flow[], pathname: string): number {
-  for (const flow of flows) {
-    if (flow.reviewerMode !== "headless") continue;
-    for (const round of flow.rounds) {
-      if (round.reviewerPath !== pathname || !round.sessionId) continue;
-      if (path.basename(pathname).includes(round.sessionId)) return 1;
-    }
-  }
-  return 0;
 }
 
 /* A native subagent (a Claude `agent-*` session, or a Codex thread with a
@@ -426,7 +148,6 @@ function viewerNativeSubagentAllowance(file: FileEntry | undefined): number {
 async function authorshipEvidence(
   snapshot: ReturnType<AgentRegistry["snapshot"]>,
   hosts: TranscriptHost[],
-  flows: Flow[],
   files: FileEntry[],
   missingTranscriptPaths: ReadonlySet<string>,
   priorUserAuthoredPaths: Readonly<Record<string, true>>,
@@ -483,8 +204,6 @@ async function authorshipEvidence(
     if (userAuthoredPaths.has(pathname) || unverifiedPaths.has(pathname)) return;
     if (missingTranscriptPaths.has(pathname)) return;
     const viewerMessageAllowance = (hasViewerWorkerLaunchPrompt(snapshot, pathname) ? 1 : 0)
-      + viewerFlowMessageAllowance(flows, pathname)
-      + viewerReviewerLaunchAllowance(flows, pathname)
       + viewerNativeSubagentAllowance(fileByPath.get(pathname));
     /* Stamp the mtime BEFORE reading: a transcript that grows during the scan
        ends up with a newer on-disk mtime than we record, so the board re-pins it
@@ -576,16 +295,13 @@ async function makeInput(
   now: number,
   overrides: ReaperActuationOverrides = {},
 ): Promise<ReaperInput> {
-  const flows = (overrides.loadFlows ?? loadFlows)();
   const processIdentity = overrides.processIdentity ?? ((pid: number) => procBackend.processIdentity(pid));
-  const mergedFlowIds = await refreshMergedFlowIds(flows, overrides);
   const snapshot = registry.readOnlySnapshot();
   const missingTranscriptPaths = new Set(hosts.flatMap((host) =>
     host.primaryPath && !fs.existsSync(host.primaryPath) ? [host.primaryPath] : []));
   const authorship = await authorshipEvidence(
     snapshot,
     hosts,
-    flows,
     files,
     missingTranscriptPaths,
     state.userAuthoredPaths,
@@ -612,79 +328,15 @@ async function makeInput(
     registry: snapshot,
     hosts,
     tmuxEvidenceByHost: new Map(hosts.map((host) => [hostKey(host), evidenceFor(host, processIdentity)])),
-    reviewerProcesses: observeHeadlessReviewers(flows, overrides),
     viewerOwnedPaths: viewerOwnedPaths(snapshot, hosts),
     authorshipUnverifiedPaths: authorship.unverifiedPaths,
     files,
-    flows,
     manualPaths: manualPaths(snapshot, hosts, files),
     userAuthoredPaths: protectedAuthorship,
     missingTranscriptPaths,
-    mergedFlowIds,
     firstObservedAt: state.firstObservedAt,
     enabled: process.env.LLV_REAPER_ENABLED === "1",
   };
-}
-
-function observeHeadlessReviewers(flows: Flow[], overrides: ReaperActuationOverrides): HeadlessReviewerProcess[] {
-  const pidAlive = overrides.pidAlive ?? ((pid: number) => procBackend.pidAlive(pid));
-  const processIdentity = overrides.processIdentity ?? ((pid: number) => procBackend.processIdentity(pid));
-  const processes: HeadlessReviewerProcess[] = [];
-  for (const flow of flows) {
-    if (flow.reviewerMode !== "headless") continue;
-    for (const round of flow.rounds) {
-      const pid = round.reviewerPid ?? null;
-      const identity = round.reviewerIdentity ?? null;
-      if (!pid || !identity || !pidAlive(pid) || processIdentity(pid) !== identity) continue;
-      processes.push({ flowId: flow.id, round: round.n, pid, identity, path: round.reviewerPath });
-    }
-  }
-  return processes;
-}
-
-interface HeadlessReviewerKillDeps {
-  pidAlive(pid: number): boolean;
-  processIdentity(pid: number): string | null;
-  signal(pid: number, signal: NodeJS.Signals): void;
-  sleep(milliseconds: number): Promise<void>;
-  maxVerifyAttempts: number;
-}
-
-function signalProcessGroup(pid: number, signal: NodeJS.Signals): void {
-  try {
-    process.kill(-pid, signal);
-  } catch {
-    process.kill(pid, signal);
-  }
-}
-
-export async function killHeadlessReviewerIfMatches(
-  expected: { pid: number; identity: string },
-  overrides: Partial<HeadlessReviewerKillDeps> = {},
-): Promise<boolean> {
-  const deps: HeadlessReviewerKillDeps = {
-    pidAlive: (pid) => procBackend.pidAlive(pid),
-    processIdentity: (pid) => procBackend.processIdentity(pid),
-    signal: signalProcessGroup,
-    sleep: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
-    maxVerifyAttempts: 20,
-    ...overrides,
-  };
-  const gone = () => !deps.pidAlive(expected.pid) || deps.processIdentity(expected.pid) !== expected.identity;
-  if (gone()) return false;
-  for (const signal of ["SIGTERM", "SIGKILL"] as const) {
-    try {
-      deps.signal(expected.pid, signal);
-    } catch {
-      if (gone()) return true;
-      return false;
-    }
-    for (let attempt = 0; attempt < deps.maxVerifyAttempts; attempt += 1) {
-      if (gone()) return true;
-      if (attempt + 1 < deps.maxVerifyAttempts) await deps.sleep(25);
-    }
-  }
-  return false;
 }
 
 function sameTmuxEvidence(left: TmuxHostEvidence, right: TmuxHostEvidence): boolean {
@@ -746,17 +398,6 @@ async function actuateCandidate(
   agent: ReaperAgentReport,
   overrides: ReaperActuationOverrides = {},
 ): Promise<boolean> {
-  if (agent.targetKind === "process") {
-    if (!agent.flowId || agent.round === null || !agent.processIdentity) return false;
-    const current = evaluateReaper(await makeInput(registry, [], files, state, (overrides.now ?? Date.now)(), overrides));
-    const candidate = current.agents.find((item) => item.targetKind === "process"
-      && item.flowId === agent.flowId
-      && item.round === agent.round
-      && item.agentPid === agent.agentPid
-      && item.processIdentity === agent.processIdentity);
-    if (!candidate?.eligible) return false;
-    return (overrides.killProcess ?? killHeadlessReviewerIfMatches)({ pid: agent.agentPid, identity: agent.processIdentity });
-  }
   const paneId = agent.paneId;
   const expectedEvidence = agent.tmuxEvidence;
   if (paneId === null || !expectedEvidence || !completeTmuxEvidence(expectedEvidence)) return false;
@@ -801,18 +442,8 @@ async function actuateCandidate(
 export interface ReaperActuationOverrides {
   readHosts?: (fresh?: boolean) => Promise<TranscriptHostSnapshot>;
   kill?: typeof killTmuxHostIfMatches;
-  loadFlows?: typeof loadFlows;
-  pidAlive?: (pid: number) => boolean;
   processIdentity?: (pid: number) => string | null;
-  killProcess?: typeof killHeadlessReviewerIfMatches;
   refreshLifecycle?: typeof refreshLifecycle;
-  resolveMergeIdentity?: (cwd: string) => Awaited<ReturnType<typeof resolveFlowMergeIdentity>> | ReturnType<typeof resolveFlowMergeIdentity>;
-  probePullRequest?: (evidence: FlowMergeEvidence) => PullRequestProbe | null | Promise<PullRequestProbe | null>;
-  localBranchMerged?: (flow: Flow, sha: string) => boolean | Promise<boolean>;
-  checkoutClean?: (flow: Flow) => boolean | null | Promise<boolean | null>;
-  mergeProbeTimeoutMs?: number;
-  mergeProbeConcurrency?: number;
-  saveFlows?: typeof saveFlows;
   now?: () => number;
   runtimeClient?: typeof runtimeHostClient;
   terminalizeStaleSpawns?: typeof terminalizeStaleStructuredSpawns;

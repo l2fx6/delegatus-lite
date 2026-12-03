@@ -67,9 +67,6 @@ let structuredControlRequest: Record<string, unknown> | null = null;
 let interruptCalls = 0;
 let structuredMessageCalls = 0;
 let structuredMessageRequest: Record<string, unknown> | null = null;
-let operatorActivityRequests: Record<string, unknown>[] = [];
-/* Set by a test that needs the REAL recording boundary — the stub below cannot
-   reproduce a storage outage, which is the thing under test. */
 let collectedImages: Array<{ base64: string; mime: string }> = [];
 let deletedImagePaths: string[][] = [];
 let structuredMessageResult:
@@ -135,7 +132,6 @@ beforeAll(() => {
       structuredMessageRequest = { ...request };
       return structuredMessageResult as never;
     },
-    recordOperatorRequest: (_request, input) => { operatorActivityRequests.push({ ...input }); return null; },
     deliverConversationMessage: (message: unknown) => delivery(message),
     reconfigureConversation: async () => ({ ok: true, outcome: "reconfigured", target: "agents:4.0" }),
     conversationActions: ["interrupt", "kill", "resume", "compact", "dialog-key"],
@@ -237,7 +233,6 @@ test("/api/tmux records a validated direct browser message and refuses an agent 
   const { VIEWER_SPAWN_CAPABILITY_HEADER } = await import("@/lib/agent/spawnPolicy");
   const agentCapability = "a".repeat(43);
   delivery = async () => ({ ok: true, outcome: "delivered-to-live", target: "agents:4.0" });
-  operatorActivityRequests = [];
   setCallerConversationResolverForTests(() => "conversation_agent");
   try {
     const direct = await POST(post({
@@ -253,11 +248,6 @@ test("/api/tmux records a validated direct browser message and refuses an agent 
 
     expect(direct.status).toBe(200);
     expect(agent.status).toBe(200);
-    expect(operatorActivityRequests).toHaveLength(1);
-    expect(operatorActivityRequests[0]).toMatchObject({
-      path: PATHNAME,
-      idempotencyKey: "direct-message-one",
-    });
   } finally {
     setCallerConversationResolverForTests(null);
   }
@@ -289,7 +279,6 @@ test.each(["interrupt", "kill"].flatMap(action => ["browser", "service", "api-cl
 
 test("/api/tmux excludes authenticated monitor and MCP producers while one browser gesture records once", async () => {
   const { internalServiceHeaders } = await import("@/lib/agent/operatorAuthority");
-  operatorActivityRequests = [];
 
   const bodies = [
     ["browser-message", {}],
@@ -303,10 +292,6 @@ test("/api/tmux excludes authenticated monitor and MCP producers while one brows
   }
 
   expect(responses.map((response) => response.status)).toEqual([200, 200, 200, 200]);
-  expect(operatorActivityRequests).toEqual([
-    expect.objectContaining({ idempotencyKey: "browser-message" }),
-    expect.objectContaining({ idempotencyKey: "forged-service-message" }),
-  ]);
 });
 
 test("the operator's own message records its admission, with no pane mounted anywhere", async () => {
@@ -368,7 +353,6 @@ test("/api/tmux records an authorized dialog answer once and excludes an agent c
   const { setCallerConversationResolverForTests } = await import("@/lib/agent/operatorAuthority");
   const { VIEWER_SPAWN_CAPABILITY_HEADER } = await import("@/lib/agent/spawnPolicy");
   const agentCapability = "d".repeat(43);
-  operatorActivityRequests = [];
   setCallerConversationResolverForTests(() => "conversation_agent");
   try {
     const body = {
@@ -383,34 +367,15 @@ test("/api/tmux records an authorized dialog answer once and excludes an agent c
 
     expect(direct.status).toBe(200);
     expect(agent.status).toBe(200);
-    expect(operatorActivityRequests).toEqual([expect.objectContaining({
-      path: PATHNAME,
-      idempotencyKey: "dialog-answer-one",
-    })]);
   } finally {
     setCallerConversationResolverForTests(null);
   }
-});
-
-test("/api/tmux gives each id-less request a hash-only fallback with no message text", async () => {
-  operatorActivityRequests = [];
-  const body = { path: PATHNAME, text: "legacy retry payload" };
-
-  const first = await POST(post(body));
-  const retry = await POST(post(body));
-  const distinct = await POST(post({ ...body, text: "another intentional payload" }));
-
-  expect([first.status, retry.status, distinct.status]).toEqual([200, 200, 200]);
-  expect(operatorActivityRequests).toHaveLength(3);
-  expect(operatorActivityRequests[0]?.idempotencyKey).toBeNull();
-  expect(JSON.stringify(operatorActivityRequests)).not.toContain("legacy retry payload");
 });
 
 test("/api/tmux attributes by path before a recycled pid and rejects conflicting strong evidence", async () => {
   const unrelated = { path: "/sessions/unrelated.jsonl", conversationId: "conversation_unrelated", pid: 77 };
   const exact = { path: PATHNAME, conversationId: "conversation_exact", pid: 42 };
   completedFiles = [unrelated, exact];
-  operatorActivityRequests = [];
   try {
     const exactResponse = await POST(post({ path: PATHNAME, pid: 77, text: "attribute exactly", clientMessageId: "exact-target" }));
     const conflictResponse = await POST(post({
@@ -421,9 +386,7 @@ test("/api/tmux attributes by path before a recycled pid and rejects conflicting
     }));
 
     expect(exactResponse.status).toBe(200);
-    expect(operatorActivityRequests[0]?.fallbackEntry).toEqual(exact);
     expect(conflictResponse.status).toBe(409);
-    expect(operatorActivityRequests).toHaveLength(1);
   } finally {
     completedFiles = [{ path: PATHNAME }];
   }

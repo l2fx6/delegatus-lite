@@ -7,7 +7,7 @@ import path from "node:path";
 
 import { emptySeatTickState, type SeatTickProjectState } from "@/lib/monitor/types";
 import { resetOperatorSettingsForTests, updateOperatorSettings } from "@/lib/operator/settings";
-import { setBridgeReports, setReportTelegram } from "@/lib/projects/settings";
+import { setBridgeReports } from "@/lib/projects/settings";
 
 import { viewerMcpBindings, type CallerAttribution } from "./bindings";
 import { operatorLanguageInstruction, TOOL_INPUT_SCHEMAS, viewerMcpInstructions } from "./server";
@@ -38,12 +38,10 @@ const PROJECT = "repo-project-a";
 const SEAT = "conversation_seat";
 const MANAGER: CallerAttribution = { kind: "manager", conversationId: SEAT, role: "orchestrator" };
 
-/* The bot has exactly one chat agents may post in; every other Viewer control
-   read is refused, so no revision reaches a live Viewer. */
+/* Every Viewer control read is refused, so no revision reaches a live Viewer. */
 const CONTROL = {
   get: async (pathname: string) => {
-    if (pathname !== "/api/telegram/bot/agent?op=chats") throw new Error(`unexpected Viewer control read ${pathname}`);
-    return { chats: [{ chat: "team-reports", postAllowed: true }] };
+    throw new Error(`unexpected Viewer control read ${pathname}`);
   },
   post: async () => ({ ok: true }),
 };
@@ -59,22 +57,6 @@ function bindings(over: Record<string, unknown> = {}) {
     ...over,
   } as never);
 }
-
-test("get_orchestrator carries the interface language and the Telegram destination, null until set", async () => {
-  expect(await bindings().get_orchestrator({ clientRequestId: "o-1", project: PROJECT })).toMatchObject({ operatorLocale: null, reportTelegram: null });
-  updateOperatorSettings({ locale: "uk", source: "chosen" });
-  setReportTelegram(PROJECT, { chat: "team-reports", name: "Delegatus" }, "operator");
-  expect(await bindings().get_orchestrator({ clientRequestId: "o-2", project: PROJECT })).toMatchObject({ operatorLocale: "uk", reportTelegram: { chat: "team-reports", name: "Delegatus" } });
-  expect(await bindings().get_orchestrator({ clientRequestId: "o-3", project: PROJECT, full: true })).toMatchObject({ operatorLocale: "uk", reportTelegram: { chat: "team-reports", name: "Delegatus" } });
-});
-
-test("get_orchestrator shows no Telegram destination until the operator chooses a chat, and none after Log only", async () => {
-  expect(await bindings().get_orchestrator({ clientRequestId: "f-1", project: PROJECT })).toMatchObject({ reportTelegram: null });
-  setReportTelegram(PROJECT, null, "operator");
-  expect(await bindings().get_orchestrator({ clientRequestId: "f-3", project: PROJECT })).toMatchObject({ reportTelegram: null });
-  setReportTelegram(PROJECT, { chat: "design-lounge", name: "Atlas" }, "operator");
-  expect(await bindings().get_orchestrator({ clientRequestId: "f-4", project: PROJECT, full: true })).toMatchObject({ reportTelegram: { chat: "design-lounge", name: "Atlas", source: "chosen" } });
-});
 
 test("the session instructions name the interface language once a client reported it, and say nothing before", () => {
   expect(operatorLanguageInstruction(null)).toBe("");

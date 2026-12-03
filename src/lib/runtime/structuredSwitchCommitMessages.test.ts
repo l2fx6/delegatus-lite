@@ -439,7 +439,7 @@ function journalClient(fixture: Switch, journal: RuntimeJournal): RuntimeHostCli
       provenance: "structured", revision: 1, attentionIds: [], recentReceipts: [], accountId: "account-b", parentConversationId: null, flowId: null, workflowId: null,
       cwd: "/repo", artifactPath: fixture.successorPath, capabilities: { steer: false, structuredAttention: true }, activeTurnId: null,
     }],
-    attentions: [], recentOperations: [], edges: [], flows: [], workflows: [], tasks: [], deployments: [],
+    attentions: [], recentOperations: [], edges: [], tasks: [], deployments: [],
   }) as unknown as RuntimeSnapshot;
   return {
     snapshot: async () => snapshot(),

@@ -5,10 +5,7 @@ import { NextRequest, NextResponse } from "next/server";
 
 import { agentRegistry } from "@/lib/agent/registry";
 import { dismissAttention } from "@/lib/attention/dismissals";
-import { headCwd } from "@/lib/agent/transcript";
-import { ensureTaskPipelineForAssignment } from "@/lib/pipelines/engine";
 import { loadPipelinesForProjection } from "@/lib/pipelines/store";
-import type { TaskPipelineSpawnParams } from "@/lib/pipelines/taskBinding";
 import { taskForResponse } from "@/lib/prototypeReview/read";
 import { rejectCrossOrigin } from "@/lib/sameOrigin";
 import { applyAssignmentPatches, assignmentRefFromBody, dismissUnstartedLaunch, removeAssignment, type AssignmentPatch } from "@/lib/tasks/commands";
@@ -27,31 +24,11 @@ type TaskRouteContext = {
 interface AssignmentRouteDependencies {
   loadTasks: typeof loadTasksForList;
   mutateTasks: typeof mutateTasks;
-  spawnParamsForPath(pathname: string): TaskPipelineSpawnParams | null;
-  ensureTaskPipelineForAssignment: typeof ensureTaskPipelineForAssignment;
-}
-
-function spawnParamsForPath(pathname: string): TaskPipelineSpawnParams | null {
-  const registry = agentRegistry();
-  const conversation = registry.conversationForPath(pathname);
-  const profile = registry.launchProfileForPath(pathname);
-  const repoDir = profile?.cwd || headCwd(pathname);
-  /* Copilot is not a task-pipeline engine yet (design slice 4). */
-  if (!conversation || !repoDir || conversation.engine === "copilot") return null;
-  return {
-    repoDir,
-    engine: conversation.engine,
-    model: profile?.model ?? null,
-    effort: profile?.effort ?? null,
-    srcPath: pathname,
-  };
 }
 
 const productionDependencies: AssignmentRouteDependencies = {
   loadTasks: loadTasksForList,
   mutateTasks,
-  spawnParamsForPath,
-  ensureTaskPipelineForAssignment,
 };
 
 function pathFromBody(body: unknown): string | null {
@@ -85,15 +62,6 @@ async function postAssignment(
   const { id } = await ctx.params;
   const task = dependencies.loadTasks().find((candidate) => candidate.id === id);
   if (!task) return NextResponse.json({ error: "task not found" }, { status: 404 });
-  const existingAssignment = task.assignments.some((assignment) => assignment.path === path);
-  if (!existingAssignment) {
-    const spawnParams = dependencies.spawnParamsForPath(path);
-    if (!spawnParams) return NextResponse.json({ error: "assignment path does not resolve to an agent profile" }, { status: 400 });
-    const binding = await dependencies.ensureTaskPipelineForAssignment(task, spawnParams);
-    if (!binding.pipeline) {
-      return NextResponse.json({ error: binding.error ?? "could not bind task to a pipeline" }, { status: binding.status ?? 400 });
-    }
-  }
   const at = isoNow();
   const patch: AssignmentPatch = { path, panePid: null, state: "handoff", error: null, at };
   const result = dependencies.mutateTasks((tasks) => {

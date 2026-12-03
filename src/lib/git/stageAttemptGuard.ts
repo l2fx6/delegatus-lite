@@ -2,10 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import { statePath } from "@/lib/configDir";
-import type { ExecPort } from "@/lib/workflows/provision";
-import type { ReleaseTagPolicy } from "@/lib/pipelines/releaseTagPolicy";
-import { isForgeAppRepository } from "./agentForgeCredentials";
-import { FORGE_PUSH_BASE, parseRepository } from "../../../bin/forge-app-token.mjs";
+import type { ExecPort } from "@/lib/proc/exec";
 
 export function stageGitReceiptDirectory(launchId: string): string {
   return statePath("pipeline-git-attempts", crypto.createHash("sha256").update(launchId).digest("hex"));
@@ -26,82 +23,6 @@ export async function restoreStageGitGuard(launchId: string | null | undefined, 
   const ownerFile = path.join(gitDirectory.stdout.trim(), "delegatus-stage-owner");
   if (await fs.readFile(path.join(directory, "owner"), "utf8") !== ownerFile
     || await fs.readFile(ownerFile, "utf8") !== directory) throw new Error("stage Git rehost was superseded by another attempt");
-  return { LLV_STAGE_GIT_RECEIPT: directory, LLV_STAGE_GIT_WORKTREE: worktree };
-}
-
-export async function prepareStageGitGuard(launchId: string, worktree: string, exec: ExecPort, now: string, assertActivation: () => void | Promise<void>, releasePolicy: ReleaseTagPolicy | null = null): Promise<Record<string, string>> {
-  const directory = stageGitReceiptDirectory(launchId);
-  const gitDirectory = await exec("git", ["rev-parse", "--absolute-git-dir"], worktree);
-  if (gitDirectory.code !== 0 || !path.isAbsolute(gitDirectory.stdout.trim())) throw new Error("stage Git guard cannot read the worktree Git directory");
-  // A linked worktree owns its own Git directory. Removing it also removes
-  // this fence; sibling worktrees and unrelated fixture repositories keep theirs.
-  const ownerFile = path.join(gitDirectory.stdout.trim(), "delegatus-stage-owner");
-  const readOwner = async () => {
-    try { return await fs.readFile(ownerFile, "utf8"); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
-  };
-  // The Git-directory lookup can outlive the activation that authorized this
-  // preparation. Never adopt a successor as our expected predecessor.
-  await assertActivation();
-  const previousOwner = await readOwner();
-  const head = await exec("git", ["rev-parse", "HEAD"], worktree);
-  if (head.code !== 0 || !/^[0-9a-f]{40}$/.test(head.stdout.trim())) throw new Error("stage Git guard cannot read the starting head");
-  await fs.mkdir(directory, { recursive: true, mode: 0o700 });
-  let releaseTag: { head: string; remote: string; branch: string; tag: string; pushRemote: string } | { refused: string } | null = null;
-  if (releasePolicy) {
-    if ("refused" in releasePolicy) releaseTag = releasePolicy;
-    else {
-      const manifest = await exec("git", ["--no-replace-objects", "show", `${releasePolicy.head}:package.json`], worktree);
-      let version: unknown;
-      try { version = JSON.parse(manifest.stdout).version; } catch { /* Refuse an unreadable release version below. */ }
-      const repository = parseRepository(releasePolicy.remote);
-      const pushRemote = repository && isForgeAppRepository(releasePolicy.remote)
-        ? `${FORGE_PUSH_BASE}/${repository}.git` : releasePolicy.remote;
-      releaseTag = manifest.code === 0 && typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version)
-        && releasePolicy.head === head.stdout.trim()
-        ? { ...releasePolicy, tag: `v${version}`, pushRemote }
-        : { refused: "release tag requires HEAD at the reviewed commit with a stable package version" };
-    }
-  }
-  let start = { launchId, worktree, head: head.stdout.trim(), startedAt: now, commitReceiptVersion: 1, previousOwner, releaseTag };
-  try { await fs.writeFile(path.join(directory, "start.json"), JSON.stringify(start), { flag: "wx", mode: 0o600 }); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
-    const prior = JSON.parse(await fs.readFile(path.join(directory, "start.json"), "utf8"));
-    if (prior.launchId !== launchId || prior.worktree !== worktree || prior.head !== start.head) throw new Error("stage Git guard starting head changed before dispatch");
-    if (JSON.stringify(prior.releaseTag ?? null) !== JSON.stringify(releaseTag)) throw new Error("stage Git guard release binding changed before dispatch");
-    start = prior;
-  }
-  // Plain files let the native hooks run without starting another interpreter.
-  await fs.writeFile(path.join(directory, "base"), start.head, { mode: 0o600 });
-  if (start.releaseTag) {
-    const binding = start.releaseTag;
-    await fs.writeFile(path.join(directory, "release-mode"), "refused" in binding ? binding.refused : "", { mode: 0o600 });
-    if (!("refused" in binding)) {
-      for (const [key, value] of Object.entries(binding)) {
-        if (/[\r\n]/.test(value)) throw new Error("stage Git guard release binding contains a line break");
-        await fs.writeFile(path.join(directory, `release-${key}`), value, { mode: 0o600 });
-      }
-    }
-  }
-  // Git's lock-file convention supplies exclusive admission and an atomic
-  // handoff. A replay can finish its own interrupted claim, never reclaim a
-  // worktree another attempt has since taken.
-  const lock = ownerFile + ".lock";
-  const handle = await fs.open(lock, "wx", 0o600);
-  let handedOver = false;
-  try {
-    // Recheck durable activation under the exclusive claim lock, before any
-    // owner mutation. The saved predecessor also fences interrupted replays.
-    await assertActivation();
-    const current = await readOwner();
-    if (current !== directory && current !== (start.previousOwner ?? null)) throw new Error("stage Git guard was superseded by another attempt");
-    await fs.writeFile(path.join(directory, "owner"), ownerFile, { mode: 0o600 });
-    await handle.writeFile(directory);
-    await handle.close();
-    await fs.rename(lock, ownerFile);
-    handedOver = true;
-  } finally { await handle.close(); if (!handedOver) await fs.rm(lock, { force: true }); }
   return { LLV_STAGE_GIT_RECEIPT: directory, LLV_STAGE_GIT_WORKTREE: worktree };
 }
 

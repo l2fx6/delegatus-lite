@@ -3,8 +3,6 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { useImageAttachments } from "@/components/imageAttachments";
-import { performVoiceSend } from "@/hooks/composerVoiceSend";
-import { useDictation } from "@/hooks/useDictation";
 import { useIsMobile } from "@/hooks/useIsMobile";
 import { cardComposerCeiling, keyboardInset, mobileComposerCeiling, visibleViewportHeight, wholeLineCeiling } from "@/lib/composerScroll";
 import type { RuntimeImageCapability } from "@/lib/runtime/structuredContent";
@@ -67,11 +65,10 @@ export interface UseComposerOptions {
   /** Persist the draft after every edit; called with "" when the draft empties
       so each caller can drop its own storage key. */
   persistText: (value: string) => void;
-  /** Delivers the current draft with the caller's own send semantics. The hook
-      only invokes it from the one-tap voice path; the form/Enter path reads it
-      back off the returned object. */
+  /** Delivers the current draft with the caller's own send semantics; the
+      form/Enter path reads it back off the returned object. */
   submit: (overrideText?: string) => void | Promise<void>;
-  /** An extra reason the fields are locked beyond a send/voice in flight (e.g.
+  /** An extra reason the fields are locked beyond a send in flight (e.g.
       a draft pane waiting on the agent it just spawned). Folds into
       `fieldsDisabled` and `canSend` exactly like the in-flight flags. */
   disabled?: boolean;
@@ -109,17 +106,14 @@ export interface UseComposerOptions {
 
 /**
  * The composer state machine shared by the pane composer and the spawn draft:
- * the ref-backed draft with persistence, dictation wiring (batch + realtime
- * overlay), image attachments, the auto-growing textarea measurement, one-tap
- * voice send, and the busy/status/canSend derivations. Each caller keeps its
+ * the ref-backed draft with persistence, image attachments, the auto-growing
+ * textarea measurement, and the busy/status/canSend derivations. Each caller keeps its
  * own delivery (`submit`) and its own surrounding chrome; everything below the
  * text lives in `ComposerBar`.
  */
 export function useComposer({ initialText, persistText, submit, disabled = false, imageCapability = null, acceptFiles = false, holdInputWhileBusy = true, viewActive = true, accessorySurfaces = 0, boxHeight = 0, boxBudget = null, innerRows = 0 }: UseComposerOptions) {
   /* A remount mid-typing (column reshuffles, draft handovers) restores the
-     draft from storage; the ref always holds the latest text so async
-     dictation callbacks append to what the user typed meanwhile instead of
-     overwriting it.
+     draft from storage; the ref always holds the latest text.
 
      The draft is NOT React state of whoever called this hook. A keystroke
      re-rendered the owner of that state, which for the pane composer is the
@@ -153,7 +147,6 @@ export function useComposer({ initialText, persistText, submit, disabled = false
   const hasText = useSyncExternalStore(subscribeText, readHasText, readHasText);
 
   const [busy, setBusy] = useState(false);
-  const [voiceSending, setVoiceSending] = useState(false);
   const [status, setStatus] = useState<ComposerStatus | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
@@ -180,10 +173,9 @@ export function useComposer({ initialText, persistText, submit, disabled = false
      outlive any single render, so they read the latest `setText` through a ref
      kept current in an effect.
 
-     Attached through a callback ref rather than a mount-time effect: the voice
-     card's `ComposerBar` moves between the card and the floating PiP document
-     mid-call, which remounts the textarea while this hook stays put — a one-shot
-     effect would leave the new element without its IME mirror. */
+     Attached through a callback ref rather than a mount-time effect: a
+     remounted textarea (while this hook stays put) gets its IME mirror again,
+     which a one-shot effect would miss. */
   const setTextRef = useRef(setText);
   useLayoutEffect(() => { setTextRef.current = setText; });
   const detachInput = useRef<(() => void) | null>(null);
@@ -255,80 +247,21 @@ export function useComposer({ initialText, persistText, submit, disabled = false
     acceptFiles,
   });
 
-  const insertSpoken = (spoken: string) => {
-    setText((prev) => (prev ? prev.trimEnd() + " " + spoken : spoken));
-    setStatus(null);
-    /* After the state-driven value updates, drop the caret at the end and
-       scroll the newest words into view — an insert always follows the text,
-       so the batch/unclaimed transcript never lands off-screen.
-
-       `preventScroll` is what keeps that promise to the field alone (#1483):
-       an unqualified focus() lets the browser scroll every ancestor to bring
-       the field into view, and dictation calls this on EVERY segment, so each
-       chunk yanked the operator's viewport back up — off the Stop control they
-       had just scrolled down to reach. The field's own scrollTop below shows
-       the newest words without moving anything outside the textarea. */
-    requestAnimationFrame(() => {
-      const el = inputRef.current;
-      if (!el) return;
-      el.focus({ preventScroll: true });
-      const end = el.value.length;
-      el.setSelectionRange(end, end);
-      el.scrollTop = el.scrollHeight;
-    });
-  };
-  /* onUnclaimedText catches the cap auto-stop, whose transcript no stop()
-     promise waits for — it goes into the input for review, never auto-sent.
-     onLiveCommit lands realtime segments in the draft while still talking. */
-  const dictation = useDictation({
-    onError: (message) => setStatus({ kind: "err", text: message }),
-    onUnclaimedText: insertSpoken,
-    onLiveCommit: insertSpoken,
-  });
-
-  /* Realtime dictation overlays the in-flight transcript on the draft; the
-     draft itself stays clean until stop() resolves and insertSpoken appends
-     the final text, so the two never double up. The textarea composes the
-     overlay with the live draft (`ComposerBar`).
-
-     Grow-to-max plus pin-to-newest also runs there, beside the text it
-     measures (`autosize`): while a live dictation overlays the draft the field
-     pins to the bottom on every update so the latest spoken words stay visible;
-     while typing it pins only when the caret is at the end. */
+  /* Grow-to-max plus pin-to-newest runs in `ComposerBar`, beside the text it
+     measures (`autosize`): while typing it pins only when the caret is at the end. */
   const autosize = useMemo(
-    () => ({ active: viewActive, field, maxPx, pinned: Boolean(dictation.liveText) }),
-    [viewActive, field, maxPx, dictation.liveText],
+    () => ({ active: viewActive, field, maxPx, pinned: false }),
+    [viewActive, field, maxPx],
   );
 
-  /* One-tap voice send: stop the recording in flight, wait for the transcript,
-     append it to whatever is already typed, then hand off to submit — no
-     second tap on a separate send button. A transcription failure leaves the
-     typed text untouched and never submits; useDictation already reported the
-     error through onError above. The orchestration lives in a pure, injected
-     helper (`performVoiceSend`) so the "same submit as click/Enter" unification
-     is provable without a leaky useDictation module mock (round-1 P1#1). The
-     draft is read live through the ref: realtime commits and typing may have
-     grown it while this closure's render was in flight. */
-  const stopAndSend = () => performVoiceSend({
-    busy,
-    voiceSending,
-    setVoiceSending,
-    stop: dictation.stop,
-    currentText: () => textRef.current,
-    setText,
-    submit,
-  });
-
-  const dictationRecording = dictation.phase === "rec";
-  const dictationBusy = dictation.phase === "busy";
-  const fieldsDisabled = (holdInputWhileBusy && busy) || voiceSending || disabled;
+  const fieldsDisabled = (holdInputWhileBusy && busy) || disabled;
   /* An attachment still decoding, or one that failed to read, blocks Send with a
      visible reason (issue #419): a send now would silently drop that image, so
      the composer waits for every slot to settle (or be removed/retried). */
   const attachmentsBlocked = attachments.hasReading || attachments.hasError;
   const canSend =
-    !fieldsDisabled && !dictationBusy && !attachmentsBlocked
-    && (dictationRecording || hasText || attachments.images.length > 0 || attachments.files.length > 0);
+    !fieldsDisabled && !attachmentsBlocked
+    && (hasText || attachments.images.length > 0 || attachments.files.length > 0);
 
   return {
     /* Whether the draft holds anything but whitespace — the only fact about the
@@ -351,14 +284,8 @@ export function useComposer({ initialText, persistText, submit, disabled = false
     setStatus,
     busy,
     setBusy,
-    voiceSending,
-    dictation,
     attachments,
-    insertSpoken,
-    stopAndSend,
     submit,
-    dictationRecording,
-    dictationBusy,
     fieldsDisabled,
     canSend,
     attachmentsBlocked,

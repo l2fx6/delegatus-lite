@@ -1,8 +1,30 @@
 import { conversationIdentity, conversationFileIndex } from "@/lib/accounts/identity";
-import type { ReviewGroup as Flow } from "@/components/flows/reviewGroup";
 import type { Pipeline, PipelineStageAttempt } from "@/lib/pipelines/types";
 import type { BoardTask } from "@/lib/tasks/types";
 import type { FileEntry } from "@/lib/types";
+
+/** A review group a task's work may carry: an implementer and its review
+    rounds. The lite build runs no review flows, so callers pass none; the
+    shape stays so the projection keeps one signature. */
+export interface TaskReviewGroup {
+  id: string;
+  state: string;
+  project?: string;
+  implementerConversationId?: string | null;
+  implementerPath: string | null;
+  rounds: readonly {
+    n: number;
+    reviewerBindingId?: string | null;
+    verdict: string | null;
+    terminalAt?: string | null;
+    reviewerConversationId?: string | null;
+    reviewerPath: string | null;
+    reviewHeadSha?: string | null;
+    findingsCount: number | null;
+    error?: string | null;
+  }[];
+}
+type Flow = TaskReviewGroup;
 
 export type RelationBasis = "explicit" | "assignment";
 export interface WorkReference {

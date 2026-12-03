@@ -162,7 +162,6 @@ async function launch(
         spawnCalls += 1;
         throw new Error("the pane must stay unreachable");
       },
-      ensureTaskPipelineForAssignment: undefined,
     },
   );
   const payload = await response.json() as { error?: string };

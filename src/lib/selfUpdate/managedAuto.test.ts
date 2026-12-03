@@ -68,7 +68,7 @@ test("automatic waiting protects busy turns until the cohort finishes", async ()
   } finally { service.stop(); }
 });
 
-test.each((["pipeline", "flow"] as const).flatMap(kind => [2 * 60_000, DRAIN_LEASE_MS - 30_000].flatMap(elapsed =>
+test.each((["pipeline"] as const).flatMap(kind => [2 * 60_000, DRAIN_LEASE_MS - 30_000].flatMap(elapsed =>
   (["completed", "removed", "during-probe"] as const).map(ending => ({ kind, elapsed, ending })))))(
 "a $ending $kind admits at the safe boundary after $elapsed ms without starts", async ({ kind, elapsed, ending }) => {
   const h = scenario(); h.setTurns(1);
@@ -86,8 +86,6 @@ test.each((["pipeline", "flow"] as const).flatMap(kind => [2 * 60_000, DRAIN_LEA
   h.deps.quiet!.pipelines = () => kind === "pipeline" && !(completed && ending !== "completed") ? [{ id: "cohort", state: completed ? "completed" : "running",
     cursor: { stageId: "build", state: completed ? "completed" : "running" },
     runs: [{ stageId: "build", attempts: [{ n: 1, conversationId: "conversation_0", launchId: "cohort-launch" }] }] }] as never : [];
-  h.deps.quiet!.flows = () => kind === "flow" && !(completed && ending !== "completed") ? [{ id: "cohort-flow", state: completed ? "completed" : "reviewing",
-    rounds: [{ n: 1, reviewerConversationId: "conversation_0", launchId: "cohort-review" }] }] as never : [];
   const service = h.service();
   try {
     await service.autoTick();

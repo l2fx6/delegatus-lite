@@ -89,7 +89,6 @@ async function renderRail(): Promise<HTMLElement> {
         files={files}
         projectCatalog={[]}
         pipelines={[]}
-        workflows={[]}
         archivedProjects={new Set()}
         selected="atlas"
         loaded

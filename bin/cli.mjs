@@ -34,7 +34,7 @@ let probeHeadersFrom, viewerBootGateKey, findLegacySystemdUnits, legacySystemdNo
 let createRelaunch, relaunch;
 let assertLauncherAvailable, ensureWebPortFree, takeOverOrphanHost;
 let lockLauncherStartup;
-let retireTelegramConnector, retireViewerGroup, retireViewerHelpers, viewerGeneration, viewerGenerationSpawnOptions;
+let retireViewerGroup, retireViewerHelpers, viewerGeneration, viewerGenerationSpawnOptions;
 let stopStartedProcesses;
 
 /* The launcher is one of the process kinds that may resolve the operator's own
@@ -507,30 +507,6 @@ function buildChildEnv(options, runtime, packageRoot, runtimeHostEnvironment, ex
     HOSTNAME: options.hostname,
   };
 
-  // The standalone server runs with cwd inside dist/standalone, so the
-  // Telegram connector assets (issue #1059) are pinned to the package root
-  // explicitly; a pre-set override always wins.
-  const telegramVendor = join(packageRoot, "vendor", "telegram-mcp");
-  if (!env.LLV_TELEGRAM_VENDOR_DIR && existsSync(telegramVendor)) {
-    env.LLV_TELEGRAM_VENDOR_DIR = telegramVendor;
-  }
-  const telegramBridge = join(packageRoot, "bin", "telegram-login-bridge.py");
-  if (!env.LLV_TELEGRAM_BRIDGE && existsSync(telegramBridge)) {
-    env.LLV_TELEGRAM_BRIDGE = telegramBridge;
-  }
-  const telegramServerBridge = join(packageRoot, "bin", "telegram-mcp-server.py");
-  if (!env.LLV_TELEGRAM_SERVER_BRIDGE && existsSync(telegramServerBridge)) {
-    env.LLV_TELEGRAM_SERVER_BRIDGE = telegramServerBridge;
-  }
-  const telegramSessionReader = join(packageRoot, "bin", "telegram-session-reader.mjs");
-  if (!env.LLV_TELEGRAM_SESSION_READER && existsSync(telegramSessionReader)) {
-    env.LLV_TELEGRAM_SESSION_READER = telegramSessionReader;
-  }
-  const telegramProvisioner = join(packageRoot, "bin", "provision-telegram-connector.mjs");
-  if (!env.LLV_TELEGRAM_PROVISIONER && existsSync(telegramProvisioner)) {
-    env.LLV_TELEGRAM_PROVISIONER = telegramProvisioner;
-  }
-
   /* A local-only start never advertises a tailnet link it inherited from the
      shell that launched it. */
   if (runtime.tailnetSkipped) {
@@ -562,7 +538,7 @@ function buildChildEnv(options, runtime, packageRoot, runtimeHostEnvironment, ex
    (#2007): until it is ready, its exit is the restart's failure to handle,
    never a reason to stop the whole launcher. */
 /* Everything an exited Viewer generation started that is not an agent: its
-   Telegram connector, its leased and recorded helpers, and every process left
+   leased and recorded helpers, and every process left
    in the process group it led. All of it must be gone before this launcher
    starts the next Viewer or exits and the service manager starts the next
    generation: with KillMode=process, a process left in the service's cgroup
@@ -570,12 +546,10 @@ function buildChildEnv(options, runtime, packageRoot, runtimeHostEnvironment, ex
 async function retireViewerGeneration(stateDirectory, generation) {
   if (!generation) return;
   const owners = [generation];
-  const [connector, helpers, group] = await Promise.all([
-    stateDirectory ? retireTelegramConnector(stateDirectory, owners) : "none",
+  const [helpers, group] = await Promise.all([
     stateDirectory ? retireViewerHelpers(stateDirectory, owners) : { survived: [] },
     retireViewerGroup(generation),
   ]);
-  if (connector === "survived") console.error("[delegatus] the Telegram connector did not stop with the Viewer");
   if (helpers.survived.length) console.error(`[delegatus] helpers did not stop with the Viewer: ${helpers.survived.join(", ")}`);
   if (group.survived.length) console.error(`[delegatus] processes did not stop with the Viewer: ${group.survived.join(", ")}`);
 }
@@ -1132,17 +1106,6 @@ async function prepareRuntime(options) {
 }
 
 async function main() {
-  /* `delegatus team …` (sign-in-and-team §5.5): the host's recovery of a
-     team's sign-in. It touches the team file only and starts nothing. */
-  if (process.argv[2] === "team") {
-    const packageRoot = launcherCheckout || findPackageRoot(cliDir);
-    const { runTeamCommand } = await import("./team.mjs");
-    process.exitCode = await runTeamCommand(process.argv.slice(3), {
-      stateDirectory: cliRuntimeHostConfig(packageRoot).stateDirectory,
-      port: DEFAULT_PORT,
-    });
-    return;
-  }
   /* `delegatus stop --all`: stops every recorded launcher on this state
      directory, the Viewer and runtime host each started, and every agent host
      the registry records, each by its recorded identity (bin/stop-all.mjs).
@@ -1152,16 +1115,6 @@ async function main() {
     process.exitCode = await runStopCommand(process.argv.slice(3), {
       stateDirectory: cliRuntimeHostConfig(launcherCheckout || findPackageRoot(cliDir)).stateDirectory,
       lang: LANG,
-    });
-    return;
-  }
-  /* `delegatus export` / `delegatus import` (install-memory-transfer §4.2): a
-     loopback client of the running Viewer. It starts nothing. */
-  if (process.argv[2] === "export" || process.argv[2] === "import") {
-    const packageRoot = launcherCheckout || findPackageRoot(cliDir);
-    const { runTransferCommand } = await import("./transfer.mjs");
-    process.exitCode = await runTransferCommand(process.argv[2], process.argv.slice(3), {
-      stateDirectory: cliRuntimeHostConfig(packageRoot).stateDirectory,
     });
     return;
   }
@@ -1691,7 +1644,7 @@ function handOffLauncher({ checkout, entry, record }) {
       if (child.pid) {
         try { recorded = JSON.parse(readFileSync(record, "utf8"))?.launcher?.pid === child.pid; } catch { /* no record */ }
       }
-      const oneShot = ["team", "stop", "export", "import"].includes(process.argv[2]) || process.argv.slice(2).some((arg) => ["-v", "--version", "-h", "--help"].includes(arg));
+      const oneShot = ["stop"].includes(process.argv[2]) || process.argv.slice(2).some((arg) => ["-v", "--version", "-h", "--help"].includes(arg));
       if (!recorded && !forwarded && !oneShot) {
         console.error(`[self-update] installed launcher could not start (${spawnError?.message || `exit ${status}`}); using the checkout launcher.`);
         done(false);
@@ -1742,7 +1695,6 @@ async function checkoutLauncher() {
   ({ createRelaunch } = await import("./launcher-relaunch.mjs"));
   ({ assertLauncherAvailable, ensureWebPortFree, takeOverOrphanHost } = await import("./launcher-adoption.mjs"));
   ({ lockLauncherStartup } = await import("./launcher-lock.mjs"));
-  ({ retireTelegramConnector } = await import("./telegram-connector-retire.mjs"));
   ({ retireViewerGroup, retireViewerHelpers, viewerGeneration, viewerGenerationSpawnOptions } = await import("./viewer-helpers-retire.mjs"));
   delete process.env.LLV_LAUNCHER_REEXEC;
   delete process.env.LLV_LAUNCHER_CHECKOUT;
@@ -1762,7 +1714,7 @@ if (process.argv[2] === "doctor") {
   const custodyModule = join(cliDir, "launcher-credentials.mjs");
   if (existsSync(custodyModule)) {
     const { restoreLauncherCredentials } = await import("./launcher-credentials.mjs");
-    const oneShot = ["team", "stop", "export", "import"].includes(process.argv[2]) || process.argv.slice(2).some((arg) => ["-v", "--version", "-h", "--help"].includes(arg));
+    const oneShot = ["stop"].includes(process.argv[2]) || process.argv.slice(2).some((arg) => ["-v", "--version", "-h", "--help"].includes(arg));
     restoreLauncherCredentials(launcherCheckout || findPackageRoot(cliDir), process.env, { launch: !oneShot });
   } else if (process.env.LLV_LAUNCHER_CREDENTIAL_HANDOFF === "1") throw new Error("This launcher cannot read protected handoff credentials; keep the current launcher running.");
   const selectedLauncher = releaseLauncher();

@@ -3,7 +3,6 @@ import fs from "node:fs/promises";
 
 import { NextRequest, NextResponse } from "next/server";
 
-import { feedPathAllowed } from "@/lib/externalRelay/feedAccess";
 import { historyReadBytes, readHistoryChunk, readTailChunk } from "@/lib/logRead";
 import { rejectCrossOrigin } from "@/lib/sameOrigin";
 import { listFiles } from "@/lib/scanner";
@@ -35,7 +34,7 @@ async function workspaceGET(
   req: NextRequest,
 ): Promise<NextResponse<LogChunk | ApiError>> {
   const path = req.nextUrl.searchParams.get("path") ?? "";
-  const allowed = feedPathAllowed(req);
+  const allowed = pathAllowed;
 
   const beforeParam = req.nextUrl.searchParams.get("before");
   if (beforeParam !== null) {

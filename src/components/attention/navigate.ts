@@ -1,4 +1,3 @@
-import { openReviewHistory } from "@/components/flows/ReviewHistory";
 import { frameWasRead } from "@/lib/attention/frames";
 import { navigableAnchorKeys, resolveFocusTarget, type FocusFrameIndex } from "@/lib/attention/resolve";
 import { focusTargetAnchorKeys, isGeometricTarget } from "@/lib/attention/targets";
@@ -185,11 +184,6 @@ export async function runFocusHandoff(
   if (shell && shell.project !== project) {
     if (conversationHandoff) shell.openConversation(project, null);
     else shell.openProject(project);
-  }
-
-  // Archive reading is independent of board placement and camera support.
-  if (request.intent === "open" && request.target.kind === "flowRound") {
-    openReviewHistory(request.target.flowId, request.target.round);
   }
 
   let board = await boardForProject(bus, project, timing);

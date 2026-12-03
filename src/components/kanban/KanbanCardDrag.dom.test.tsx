@@ -105,7 +105,7 @@ function mountLive() {
       task("b", "blocked", blockedText),
     ];
     flushSync(() => root.render(
-      <KanbanBoard project="fixture" groups={[]} manual={[worker]} files={[worker]} flows={[]} pipelines={[]} tasks={[]} allTasks={allTasks} drafts={[]}
+      <KanbanBoard project="fixture" groups={[]} manual={[worker]} files={[worker]} allTasks={allTasks} drafts={[]}
         now={now} loaded catalogFailures={0} selection={new Set()} onOpenConversations={() => {}} seatRefs={null} mutationPorts={ports} />,
     ));
   };

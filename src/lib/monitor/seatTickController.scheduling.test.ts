@@ -137,7 +137,7 @@ test("a deploy settling during an overlong pass revives its gone seat before one
   rig.deps.recordSuccessions = () => [];
   rig.deps.workClock = clock.now;
   rig.deps.workScheduler = clock.scheduler;
-  rig.deps.release = rig.deps.curation = rig.deps.maintenance = null;
+  rig.deps.curation = rig.deps.maintenance = null;
   let callback!: () => void;
   let pollMs = 0;
   const longPass = deferred();
@@ -186,7 +186,7 @@ test("one project's deadline and late preparation cannot starve or overwrite ano
   rig.deps.sources!.seatFor = project => project === PROJECT ? seatFor(project) : { active: null, pending: null, history: [] };
   Object.assign(rig.deps, { ownsTraffic: () => true, recordSuccessions: () => [],
     workClock: clock.now, workScheduler: clock.scheduler, workBudgetMs: 100,
-    curation: null, release: null, maintenance: null });
+    curation: null, maintenance: null });
   const delivered = deferred();
   const append = rig.deps.appendRecord!;
   rig.deps.appendRecord = record => { append(record); if (record.verdict === "wake") delivered.resolve(); };
@@ -219,7 +219,7 @@ test("callbacks during one project check coalesce one owed check with fresh stat
     if (++preparations === 1) { entered.resolve(); await preparing.promise; }
   };
   Object.assign(rig.deps, { ownsTraffic: () => true, recordSuccessions: () => [],
-    workStarted: () => { checks++; }, curation: null, release: null, maintenance: null });
+    workStarted: () => { checks++; }, curation: null, maintenance: null });
   const append = rig.deps.appendRecord!;
   rig.deps.appendRecord = record => { append(record); if (checks === 2) finished.resolve(); };
   const first = reconcileSeatTick(rig.deps);

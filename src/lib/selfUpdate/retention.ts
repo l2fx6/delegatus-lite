@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import { statePath } from "@/lib/configDir";
 import { writeJsonDurably } from "@/lib/state/durableJson";
 import { inspectTree, matchesSnapshot, mountPointsUnder, resolvePhysicalPath, type ProcessScan } from "@/lib/tempSweep";
-import { classifyStatus, disposableGeneratedTree, disposableIgnoredPath, keptIgnored, lockCheckoutHead, parseWorktreeList } from "@/lib/pipelines/worktreeSweep";
+import { classifyStatus, disposableGeneratedTree, disposableIgnoredPath, keptIgnored, lockCheckoutHead, parseWorktreeList, recoverCheckoutHeadLocks } from "./checkoutStatus";
 import { runGit } from "./git";
 import { builtRevision } from "./steps";
 import { adoptLegacyTrash, isGatedTrashRow, quarantineTree, reopenGate, settleGatedTrash } from "./gatedTrash";
@@ -324,7 +324,7 @@ export async function retainReleases(record: LauncherRecord, inputs: RetentionIn
         }
         let releaseHead: (() => void) | null = null;
         if (record.checkout) {
-          releaseHead = (ports.lockHead ?? (directory => lockCheckoutHead(directory, entry => entry, report.errors)))(candidate.dir);
+          releaseHead = (ports.lockHead ?? (directory => { recoverCheckoutHeadLocks(report.errors); return lockCheckoutHead(directory, report.errors); }))(candidate.dir);
           if (!releaseHead) { report.kept.push({ dir: candidate.dir, reason: "locked", bytes: 0 }); continue; }
         }
         try {

@@ -158,18 +158,8 @@ async function liveCandidates(project: string): Promise<TurboCandidate[]> {
     const legacy = !hosted && !!entry?.host && entry.status === "live";
     if (!hosted && !legacy) continue;
     if (conversationProjectKey(conversation.projectOwnership, generation.launchProfile) !== project) continue;
-    const membership = (snapshot.memberships[conversation.id] ?? []).find(item => item.kind === "pipeline" && item.stageId);
-    let stage: TurboCandidate["stage"];
-    if (membership) {
-      const { findControllerPipeline } = await import("@/lib/pipelines/store");
-      const { openRuntimeSwitch } = await import("@/lib/pipelines/runtimeSwitch");
-      const pipeline = await findControllerPipeline(membership.containerId);
-      const run = pipeline?.runs.find(item => item.stageId === membership.stageId);
-      const attempt = run?.attempts.findLast(item => item.conversationId === conversation.id && item.state === "running");
-      if (!pipeline || !attempt) continue;
-      stage = { pipelineId: pipeline.id, stageId: membership.stageId!, attempt: attempt.n,
-        definitionTier: pipeline.stages.find(item => item.id === membership.stageId)?.serviceTier ?? null, switchOpen: !!openRuntimeSwitch(attempt) };
-    }
+    // Pipeline stages are removed in lite: a conversation is never a stage attempt.
+    const stage: TurboCandidate["stage"] = undefined;
     out.push({ conversationId: conversation.id, accountId: generation.accountId, model: generation.launchProfile.model,
       tier: launchServiceTier(generation.launchProfile) ?? null, ...(seat && registry.canonicalConversationId(seat as ViewerConversationId) === conversation.id ? { seat: true } : {}),
       ...(stage ? { stage } : {}), ...(legacy ? { legacy: true } : {}), busy: entry?.structuredHost?.activeTurnRef != null });
@@ -246,47 +236,10 @@ function productionPorts(): TurboSweepPorts {
         origin: delegatusMessageOrigin("turbo", conversationProjectKey(conversation.projectOwnership, generation.launchProfile), generation.launchProfile.cwd) });
       if (!result?.ok) throw new Error(result && "error" in result ? String(result.error) : "the continuation was not accepted");
     },
-    stageTier: async (stage, tier, cut, episode) => {
-      const { patchPipeline, defaultPipelinePorts } = await import("@/lib/pipelines/engine");
-      const { findControllerPipeline } = await import("@/lib/pipelines/store");
-      if (cut === "none") {
-        const pipeline = await findControllerPipeline(stage.pipelineId);
-        const attempt = pipeline?.runs.find(item => item.stageId === stage.stageId)?.attempts.find(item => item.n === stage.attempt);
-        const { openRuntimeSwitch, switchOperationKey } = await import("@/lib/pipelines/runtimeSwitch");
-        const pending = attempt && openRuntimeSwitch(attempt);
-        if (pending?.inPlace && pending.turbo === episode) {
-          const { cancelTierCut } = await import("@/lib/runtime/tierSwitch");
-          await cancelTierCut(stage.conversationId, switchOperationKey(pending, "tier"));
-          if (pending.cut === "none" && pending.to.serviceTier === tier) return { ok: true };
-          return { ok: false, reason: "the previous Turbo switch is settling without a cut" };
-        }
-        const definition = pipeline?.stages.find(item => item.id === stage.stageId)?.serviceTier ?? null;
-        if (definition !== stage.definitionTier) return { ok: false, reason: "the stage's speed was changed since; that choice is kept" };
-      }
-      const result = await withViewerOperation("turbo.sweep.apply", () => patchPipeline(stage.pipelineId, { action: "override-stage", stageId: stage.stageId, serviceTier: tier,
-        applyNow: true, applyNowCut: cut, expectedAttempt: stage.attempt, expectedConversationId: stage.conversationId, turbo: episode }, defaultPipelinePorts()));
-      return result.error ? { ok: false, reason: result.error } : { ok: true, ...(result.appliedNow === "already-current" ? { settled: true as const } : {}) };
-    },
-    stageState: async (stage, conversationId, tier) => {
-      const { findControllerPipeline } = await import("@/lib/pipelines/store");
-      const pipeline = await withViewerOperation("turbo.sweep.settle", () => findControllerPipeline(stage.pipelineId));
-      const attempt = pipeline?.runs.find(item => item.stageId === stage.stageId)?.attempts.find(item => item.n === stage.attempt);
-      const record = attempt?.runtimeSwitches?.findLast(item => item.from.conversationId === conversationId && item.inPlace && (tier === undefined || item.to.serviceTier === tier));
-      if (!record) return { state: "failed", reason: "the stage switch is not recorded" };
-      if (record.phase === "committed") return { state: "committed", appliedTier: record.appliedServiceTier };
-      if (["failed", "rolled-back", "superseded"].includes(record.phase)) return { state: "failed", reason: record.outcome ?? record.phase };
-      return { state: record.phase === "switching" && record.tierCut === "armed" ? "armed" : "pending" };
-    },
-    restoreStageDefinition: async (stage, from, expected, episode) => {
-      const { patchPipeline, defaultPipelinePorts } = await import("@/lib/pipelines/engine");
-      const { findControllerPipeline } = await import("@/lib/pipelines/store");
-      const pipeline = await findControllerPipeline(stage.pipelineId);
-      const definition = pipeline?.stages.find(item => item.id === stage.stageId);
-      if (!definition || (definition.serviceTier ?? null) !== expected) return;
-      const { stageDigest } = await import("@/lib/pipelines/stageDigest");
-      const result = await patchPipeline(stage.pipelineId, { action: "override-stage", stageId: stage.stageId, serviceTier: from, expectedStageDigest: stageDigest(definition), turbo: episode }, defaultPipelinePorts());
-      if (result.error) throw new Error(result.error);
-    },
+    // No pipeline stage exists in lite, so no stage switch can be applied or read.
+    stageTier: async () => ({ ok: false, reason: "pipelines are not available" }),
+    stageState: async () => ({ state: "failed", reason: "pipelines are not available" }),
+    restoreStageDefinition: async () => {},
     notify: (project, key, text) => deliverTurboSeatNotice(project, key, text),
   };
 }

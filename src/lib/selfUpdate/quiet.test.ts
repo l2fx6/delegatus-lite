@@ -101,31 +101,6 @@ test.each([1024, 8192])("quiet admission awaits asynchronous memory (%s MB) and 
   expect(observed.blockers).toMatchObject({ turns: 1, memoryMb: mb < 4096 ? mb : null });
 });
 
-test("held review flows stop blocking deployment while admitted reviewers and relays remain blockers", async () => {
-  const p = ports();
-  p.pipelines = () => [{ id: "lane", state: "running", cursor: { stageId: "review", state: "reviewing" },
-    runs: [{ stageId: "review", attempts: [{ flowId: "review-flow", conversationId: null }] }] }] as never;
-  let state: "spawning" | "relaying" = "spawning";
-  let started = false;
-  let mode: "auto" | "manual" = "auto";
-  const withFlows = { ...p, flows: () => [{ id: "review-flow", state, mode,
-    rounds: [{ spawnStartedAt: state === "spawning" && started ? "started" : null,
-      relayStartedAt: state === "relaying" && started ? "started" : null, relayedAt: null }] }] as never };
-  for (state of ["spawning", "relaying"] as const) {
-    expect((await probeQuiet(snapshot, withFlows, NOW, true)).quiet).toBe(true);
-    expect((await probeQuiet(snapshot, withFlows, NOW, false)).quiet).toBe(false);
-    started = true;
-    expect((await probeQuiet(snapshot, withFlows, NOW, true)).quiet).toBe(false);
-    started = false;
-    mode = "manual";
-    expect((await probeQuiet(snapshot, withFlows, NOW, true)).quiet).toBe(false);
-    mode = "auto";
-    withFlows.runtimeSnapshot = async () => ({ sessions: [{ conversationId: "operator-turn", host: "hosted", turn: "running" }] }) as never;
-    expect((await probeQuiet(snapshot, withFlows, NOW, true)).quiet).toBe(false);
-    withFlows.runtimeSnapshot = p.runtimeSnapshot;
-  }
-});
-
 test("live turns and transitioning hosts block either restart", async () => {
   for (const turn of ["running", "interrupt_requested"]) expect((await probeQuiet(snapshot, ports(turn), NOW)).quiet).toBe(false);
   for (const host of ["registering", "recovering"]) expect((await probeQuiet(snapshot, ports("idle", host), NOW)).quiet).toBe(false);
@@ -369,7 +344,7 @@ test("production fallback projection keeps a live registry process without an at
     const p = ports();
     p.runtimeSnapshot = async () => ({ sessions });
     const production = ownerCensusReader(() => ({ ...productionLivenessSources(),
-      registrySnapshot: () => registry.readOnlySnapshot(), pipelines: () => [], flows: () => [] }), { readEvents: async () => ({ reset: false, floorSeq: 0, events: [] }), readSession: async () => null });
+      registrySnapshot: () => registry.readOnlySnapshot(), pipelines: () => [] }), { readEvents: async () => ({ reset: false, floorSeq: 0, events: [] }), readSession: async () => null });
     p.owners = async (rows, probe) => {
       reads++;
       expect(structuredDeliveryHeldHosts().size).toBe(0);

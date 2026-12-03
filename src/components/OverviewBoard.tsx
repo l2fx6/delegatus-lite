@@ -1,29 +1,22 @@
 "use client";
 
-import { Bot, EyeOff } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Bot } from "lucide-react";
+import { useMemo } from "react";
 
-import { useIsMobile } from "@/hooks/useIsMobile";
 import { reachLineText, useServerReach } from "@/hooks/serverReach";
 import { projectDisplayName } from "@/lib/displayNames";
 import { useLocale } from "@/lib/i18n";
-import type { ReviewGroup as Flow } from "@/components/flows/reviewGroup";
 import type { BoardTask } from "@/lib/tasks/types";
 import type { FileEntry, ProjectCatalogEntry } from "@/lib/types";
 import type { Pipeline } from "@/lib/pipelines/types";
-import type { Workflow } from "@/lib/workflows/types";
 
 import { CatalogFailureNotice } from "./CatalogFailureNotice";
-import { KanbanSkeleton, PhoneKanbanSkeleton } from "./skeletons";
-import { FolderPlus, Search } from "./icons";
-import { HeaderMenuSheet } from "./headerMenu/HeaderMenu";
-import type { MobileMenuEntry } from "./mobile/MobileMenuSheet";
+import { KanbanSkeleton } from "./skeletons";
+import { FolderPlus } from "./icons";
 import { openOnboarding } from "./onboarding/useOnboarding";
 import { StartSchematic } from "./onboarding/TourSchematics";
 import { useSeatConversations } from "./orchestrator/useOrchestratorSeat";
-import { MobileAccountsScreen, MobileBarTitle, MobileShell, type MobileShellHost } from "./mobile/MobileShell";
-import { topScreen, useMobileNav, useMobileNavStore, type MobileSheetName } from "./mobile/mobileNav";
-import { OverviewKanban, type OverviewPhoneDoors } from "./OverviewKanban";
+import { OverviewKanban } from "./OverviewKanban";
 import { buildProjectSummaries } from "./projectModel";
 import type { WorkspaceRailState } from "./team/WorkspaceSwitch";
 import { workspaceScope } from "./team/workspaceFilter";
@@ -36,25 +29,16 @@ interface Props {
   projectCatalog: ProjectCatalogEntry[];
   projectDisplayNames?: Readonly<Record<string, string>>;
   pipelines: Pipeline[];
-  /** Active workflows: their stamped projects get a card even without files. */
-  workflows: Workflow[];
   /** Shelved projects: their cards stay off the board until unarchived or live again. */
   archivedProjects: ReadonlySet<string>;
   /** Every stored task the Viewer polls, for every project (#1820). The board
       below takes them as one payload; nothing here fetches per project. */
   tasks?: readonly BoardTask[];
-  /** The review flows the Viewer already resolved. */
-  flows?: Flow[];
   /** Whether the scan has settled; the board holds a skeleton until it has. */
   loaded?: boolean;
   /** The rows are a restored earlier answer, not yet confirmed (#2071): the
       board draws them, and the first run still waits for `loaded`. */
   cached?: boolean;
-  /** Whether a screen stacked over the phone's Overview that no project draws
-      is truly unplaceable: the answer that names every task, lane and
-      conversation is in, and no link is still resolving. Until then a stack
-      restored by a reload (#2105) is only waiting for its data. */
-  placesKnown?: boolean;
   /** Attention clock owned by Viewer — keeps summary badges in step with the queue. */
   now: number;
   /** Each project's needs-you count, from the one queue the header and the
@@ -64,25 +48,12 @@ interface Props {
       showing an unconfirmed catalog, so the idle empty-state copy is a lie. */
   catalogFailures?: number;
   onSelectProject: (project: string) => void;
-  /** Opens the global message search (issue #1054). The affordance sits in the
-      board chrome on every screen, so the operator never has to be somewhere
-      particular to search what they have sent. */
-  onOpenSearch?: () => void;
-  /** The phone shell's host (mobile v2 lane 1): the queue count for the bar's
-      badge, the arrival for the banner slot and the sheets the Viewer owns.
-      Absent on the desktop. */
-  mobileShell?: MobileShellHost | null;
-  /** The Viewer's half of a conversation a card opens on the phone (#2098):
-      it pushes the conversation's screen over the Overview and puts the
-      conversation on its own project's board, which draws that screen. */
-  onOpenConversation?: (file: FileEntry) => void;
   /** A team install's workspaces (docs/design/workspaces.md §13.4): the board
       shows the chosen workspace's projects. Absent, it shows them all. */
   workspace?: WorkspaceRailState;
 }
 
 const NO_TASKS: readonly BoardTask[] = [];
-const NO_FLOWS: Flow[] = [];
 
 /**
  * The Overview (#1820): the kanban board a project renders, over every
@@ -94,11 +65,8 @@ const NO_FLOWS: Flow[] = [];
  * that used to live here was a second, smaller board beside the real one, and
  * the rail already lists the projects it listed.
  */
-export function OverviewBoard({ files, projectCatalog, projectDisplayNames = {}, pipelines, workflows, archivedProjects, tasks = NO_TASKS, flows = NO_FLOWS, loaded = true, cached = false, placesKnown = loaded, now, needsYouCounts, catalogFailures = 0, onSelectProject, onOpenSearch, mobileShell = null, onOpenConversation, workspace }: Props) {
+export function OverviewBoard({ files, projectCatalog, projectDisplayNames = {}, pipelines, archivedProjects, tasks = NO_TASKS, loaded = true, cached = false, now, needsYouCounts, catalogFailures = 0, onSelectProject, workspace }: Props) {
   const { t, locale } = useLocale();
-  const isMobile = useIsMobile();
-  const mobileNav = useMobileNavStore();
-  const mobileNavState = useMobileNav();
   /* A reconnect in progress with a board on screen is said quietly (#2071
      D7); the failure notice and the red line are for a long outage, or for
      an empty screen that has nothing else to say. */
@@ -107,8 +75,8 @@ export function OverviewBoard({ files, projectCatalog, projectDisplayNames = {},
   const degraded = catalogFailures > 0;
   const scope = useMemo(() => (workspace ? workspaceScope(workspace.view, workspace.chosen) : null), [workspace]);
   const everySummary = useMemo(
-    () => buildProjectSummaries(files, now, workflows, projectCatalog, pipelines, projectDisplayNames, needsYouCounts, workingAgentCounts(files, now)),
-    [files, now, workflows, projectCatalog, pipelines, projectDisplayNames, needsYouCounts],
+    () => buildProjectSummaries(files, now, projectCatalog, pipelines, projectDisplayNames, needsYouCounts, workingAgentCounts(files, now)),
+    [files, now, projectCatalog, pipelines, projectDisplayNames, needsYouCounts],
   );
   const allSummaries = useMemo(() => (scope ? everySummary.filter((summary) => scope.has(summary.project)) : everySummary), [everySummary, scope]);
   /* The tasks of the projects shown; the board narrows them again by project. */
@@ -136,40 +104,6 @@ export function OverviewBoard({ files, projectCatalog, projectDisplayNames = {},
     [summaries, projectDisplayNames],
   );
 
-  /* The phone's Overview is the phone kanban (#2098), and a card opens what
-     a project's card opens: its task, its pipeline or its conversation, each
-     a screen pushed over the Overview, so ‹ comes back to this column. The
-     board tells the ⋯ menu how many tasks it is not drawing. */
-  const [hiddenCount, setHiddenCount] = useState(0);
-  /* The phone kanban is drawn once there are projects and an answer, the
-     condition `OverviewKanban` holds its skeleton on; the Hidden tasks sheet
-     is the board's, so its ⋯ row waits for it. */
-  const boardDrawn = projects.length > 0 && (loaded || cached);
-  /* A screen over the Overview is drawn by its own project's dashboard. One
-     the Viewer cannot place (a task deleted while its screen sat in the
-     history, reached again by Forward) leaves the Overview drawn under a
-     stack that names it, and every later door would land above it and never
-     show: the stack goes home instead. Nothing opened on purpose lands here
-     before its data does: a task and a lane come from the payload the door
-     was drawn from, and a conversation opened over the Overview carries its
-     project from the open (`openOverOverview`), whether or not the poll has
-     carried its file yet. A reload is the one arrival ahead of its data: the
-     stack comes back from the entry before any answer names its projects, so
-     it is judged only once the answer is in (#2105). */
-  const stranded = isMobile && placesKnown && !["board", "accounts"].includes(topScreen(mobileNavState).kind);
-  useEffect(() => {
-    if (stranded) mobileNav.home();
-  }, [stranded, mobileNav]);
-  const phoneDoors = useMemo<OverviewPhoneDoors | null>(
-    () => (isMobile ? {
-      onOpenTask: (task) => mobileNav.push({ kind: "task", id: task.id }),
-      onOpenPipeline: (pipeline) => mobileNav.push({ kind: "pipeline", id: pipeline.id }),
-      onOpenConversation: (file) => (onOpenConversation ? onOpenConversation(file) : mobileNav.push({ kind: "chat", id: file.path })),
-      onHiddenCount: setHiddenCount,
-    } : null),
-    [isMobile, mobileNav, onOpenConversation],
-  );
-
   /* Before any orchestrator exists on this install, the Overview leads with
      one (#2166 §3.5). "Exists" is the seat record's whole history, every
      project's active, pending and revoked seats: the band goes away for good
@@ -191,23 +125,17 @@ export function OverviewBoard({ files, projectCatalog, projectDisplayNames = {},
       {degraded && !(reconnecting && projects.length) ? (
         <CatalogFailureNotice failures={catalogFailures} className={`shrink-0 px-3 ${projects.length ? "pt-2" : "mt-[12vh]"}`} />
       ) : null}
-      {/* The phone's band sits above the tabs; the desktop's rides the board's
-          own slot above its columns, where a project draws its seat. */}
-      {isMobile && projects.length > 0 && noSeatEver ? <OrchestratorBand phone /> : null}
       {projects.length ? (
         <OverviewKanban
           projects={projects}
           displayNames={names}
           files={files}
           tasks={scopedTasks}
-          flows={flows}
-          pipelines={pipelines}
           loaded={loaded || cached}
           catalogFailures={catalogFailures}
           onSelectProject={onSelectProject}
-          onOpenConversations={onOpenSearch ?? noop}
-          phone={phoneDoors}
-          lead={!isMobile && noSeatEver ? <OrchestratorBand phone={false} /> : null}
+          onOpenConversations={noop}
+          lead={noSeatEver ? <OrchestratorBand /> : null}
         />
       ) : scope && everySummary.length && !allSummaries.length ? (
         /* A workspace with nothing in it yet; the installation has projects,
@@ -216,7 +144,7 @@ export function OverviewBoard({ files, projectCatalog, projectDisplayNames = {},
       ) : degraded || allSummaries.length ? null : !loaded ? (
         /* Not answered yet (#2071): the shape of the board, never the first
            run, which is a claim that nothing exists. */
-        isMobile ? <PhoneKanbanSkeleton seat={false} /> : <KanbanSkeleton overview />
+        <KanbanSkeleton overview />
       ) : (
         /* First run (issue #1162). A board with nothing on it used to state
            the fact and stop there; it now says where sessions come from and
@@ -257,52 +185,6 @@ export function OverviewBoard({ files, projectCatalog, projectDisplayNames = {},
     </div>
   );
 
-  if (isMobile) {
-    /* The phone (mobile v2 lane 1): the shell's bar with «Overview» as the
-       title cell (it opens the project switcher), the badge, search and ⋯; the
-       menu holds the hidden tasks (#2098, as a project's does), the
-       header's entries (docs/design/header-menu.md). */
-    const renderSheet = (name: MobileSheetName, close: () => void) => {
-      if (name === "menu") {
-        const entries: MobileMenuEntry[] = [
-          ...(boardDrawn ? [
-            {
-              kind: "row" as const,
-              key: "hidden",
-              icon: <EyeOff className="h-[18px] w-[18px]" aria-hidden />,
-              label: t("kanban.hiddenTitle"),
-              trailing: hiddenCount ? String(hiddenCount) : undefined,
-              opens: "hidden" as const,
-              onSelect: () => mobileNav.openSheet("hidden"),
-            },
-          ] : []),
-        ];
-        /* The header's entries follow the hidden tasks; the overview has no project, so Settings holds no memory row. */
-        return <HeaderMenuSheet title={t("rail.overview")} project={null} nav={mobileNav} board={entries} onClose={close} />;
-      }
-      return mobileShell?.renderSheet(name, close) ?? null;
-    };
-    if (topScreen(mobileNavState).kind === "accounts") return <MobileAccountsScreen host={mobileShell} renderSheet={renderSheet} />;
-    return (
-      <MobileShell
-        screen="board"
-        /* The board under the title is narrowed to live work, for good
-           (#1820): the bar says so once, where a project names its state. */
-        /* With workspaces, the line above names the one shown and takes the
-           place of «working now»: the bar holds two lines. */
-        title={<MobileBarTitle meta={cached && !loaded ? t("dash.updating") : projects.length && !mobileShell?.workspaceEyebrow ? t("mobile2.overview.workingNow") : undefined} eyebrow={mobileShell?.workspaceEyebrow}>{t("rail.overview")}</MobileBarTitle>}
-        titleLabel={t("mobile2.bar.switchProject")}
-        titleOpens={mobileShell ? "projects" : undefined}
-        host={mobileShell}
-        onOpenSearch={onOpenSearch}
-        searchTestId="overview-search"
-        renderSheet={renderSheet}
-      >
-        {grid}
-      </MobileShell>
-    );
-  }
-
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
       {/* Issue #701 kept the 320px reflow out; the clip is x-only so it cannot
@@ -340,20 +222,6 @@ export function OverviewBoard({ files, projectCatalog, projectDisplayNames = {},
               keeps «3 of 41» in a column head from reading as a bug (#1820). */}
           {!degraded && projects.length ? ` · ${t("overview.workingOnly")}` : ""}
         </span>
-        <span className="ml-auto flex shrink-0 items-center gap-2">
-          {onOpenSearch ? (
-            <button
-              type="button"
-              data-testid="overview-search"
-              className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[8px] border border-border bg-canvas text-muted hover:border-accent/45 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
-              aria-label={t("search.open")}
-              title={t("search.open")}
-              onClick={onOpenSearch}
-            >
-              <Search className="h-4 w-4" aria-hidden />
-            </button>
-          ) : null}
-        </span>
       </div>
       {grid}
     </div>
@@ -369,23 +237,19 @@ export function OverviewBoard({ files, projectCatalog, projectDisplayNames = {},
  * One inset for the whole band (#2185): 12 px on every side, the schematic, the
  * text and the button 12 px apart. On the desktop it stands on the board's own
  * edges, the columns' left and right and the board's stack gap above it, and
- * `kb-lead` keeps the board's button reset off its button, as `.seat` does; on
- * the phone it sits above the tabs, the button under the text at full width
- * and 44 px tall.
+ * `kb-lead` keeps the board's button reset off its button, as `.seat` does.
  */
-function OrchestratorBand({ phone }: { phone: boolean }) {
+function OrchestratorBand() {
   const { t } = useLocale();
   return (
     <section
       data-overview-orchestrator-band=""
       aria-labelledby="overview-orchestrator-band-title"
-      className={`flex shrink-0 gap-3 rounded-[12px] border border-accent/35 bg-accent-soft/40 p-3 ${phone ? "mx-3 mt-2 flex-col" : "kb-lead mx-[var(--kb-edge)] mt-[var(--kb-stack)] items-center"}`}
+      className="kb-lead mx-[var(--kb-edge)] mt-[var(--kb-stack)] flex shrink-0 items-center gap-3 rounded-[12px] border border-accent/35 bg-accent-soft/40 p-3"
     >
-      {phone ? null : (
-        <div className="h-[60px] w-24 shrink-0 overflow-hidden rounded-[8px] bg-sunken">
-          <StartSchematic />
-        </div>
-      )}
+      <div className="h-[60px] w-24 shrink-0 overflow-hidden rounded-[8px] bg-sunken">
+        <StartSchematic />
+      </div>
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <h2 id="overview-orchestrator-band-title" className="text-ui font-semibold text-primary">{t("overview.bandTitle")}</h2>
         <p className="text-ui leading-[1.45] text-secondary">{t("orchPanel.intro")}</p>
@@ -396,7 +260,7 @@ function OrchestratorBand({ phone }: { phone: boolean }) {
         /* The guide at the first of Engines, Project and Orchestrator that
            is not done (#2166 §3.5): it ends on this orchestrator. */
         onClick={() => openOnboarding("guide")}
-        className={`inline-flex shrink-0 items-center justify-center gap-1.5 rounded-[8px] bg-brand px-4 text-ui font-semibold text-on-brand hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${phone ? "h-11" : "h-9"}`}
+        className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-[8px] bg-brand px-4 text-ui font-semibold text-on-brand hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"
       >
         <Bot className="h-4 w-4" aria-hidden /> {t("overview.bandCreate")}
       </button>

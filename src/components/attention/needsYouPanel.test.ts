@@ -89,7 +89,7 @@ test("the queue is grouped by project: the project on screen first, rows oldest 
 
 test("the sections after the project on screen follow the rail's order, crowned projects first", () => {
   /* The rail as it lists these projects: beta crowned, then the rest by its own rule. */
-  const summaries = buildProjectSummaries(FILES, NOW, [], [], PIPELINES, {}, needsYouCounts(QUEUE));
+  const summaries = buildProjectSummaries(FILES, NOW, [], PIPELINES, {}, needsYouCounts(QUEUE));
   const rail = railProjectOrder(summaries, new Set(["beta"]), new Set());
   expect(rail[0]).toBe("beta");
   const overview = needsYouSections(QUEUE, null, rail).map((section) => section.project);
@@ -126,11 +126,11 @@ test("«Dismiss» names exactly what the row drew: a report by seq, a conversati
 test("the rail's ⏸ reads the panel's grouping: one number per project, a dismissed lane counted nowhere", () => {
   const counts = needsYouCounts(QUEUE);
   expect(Object.fromEntries(counts)).toEqual({ gamma: 1, alpha: 4, beta: 1 });
-  const summaries = Object.fromEntries(buildProjectSummaries(FILES, NOW, [], [], PIPELINES, {}, counts).map((summary) => [summary.project, summary.attentionCount]));
+  const summaries = Object.fromEntries(buildProjectSummaries(FILES, NOW, [], PIPELINES, {}, counts).map((summary) => [summary.project, summary.attentionCount]));
   expect(summaries).toEqual({ gamma: 1, alpha: 4, beta: 1 });
   /* Without the grouping the rail counted the dismissed lane and one row for
      a seat with two questions. */
-  const legacy = Object.fromEntries(buildProjectSummaries(FILES, NOW, [], [], PIPELINES, {}).map((summary) => [summary.project, summary.attentionCount]));
+  const legacy = Object.fromEntries(buildProjectSummaries(FILES, NOW, [], PIPELINES, {}).map((summary) => [summary.project, summary.attentionCount]));
   expect(legacy).not.toEqual(summaries);
 });
 

@@ -1,7 +1,6 @@
 import type { FileEntry, ProjectCatalogEntry } from "@/lib/types";
 import { projectDisplayName } from "@/lib/displayNames";
 import type { Pipeline } from "@/lib/pipelines/types";
-import type { Workflow } from "@/lib/workflows/types";
 
 import { attentionId } from "./attention";
 
@@ -183,7 +182,6 @@ export interface ProjectSummary {
 export function buildProjectSummaries(
   files: FileEntry[],
   now: number = Date.now() / 1000,
-  workflows: Workflow[] = [],
   projectCatalog: ProjectCatalogEntry[] = [],
   pipelines: Pipeline[] = [],
   projectDisplayNames: Readonly<Record<string, string>> = {},
@@ -195,7 +193,7 @@ export function buildProjectSummaries(
   /** Each project's working agents: `workingAgentCounts(files, now)` over the
       same files, the selector the board header reads. It is handed in because
       this module is also loaded by server code, which the selector's row-state
-      reading cannot join. A workflow or a lane is not an agent, so neither adds
+      reading cannot join. A lane is not an agent, so it does not add
       to it: the conversation it starts counts once its turn runs, under the key
       the scanner gave it. */
   working: ReadonlyMap<string, number> = new Map(),
@@ -224,16 +222,6 @@ export function buildProjectSummaries(
     summary.conversations = Math.max(summary.conversations, entry.conversations);
     summary.smt = Math.max(summary.smt, entry.smt);
     if (entry.recent) summary.catalogOnly = false;
-  }
-  /* Workflows keep their stamped project reachable even before any transcript
-     exists (provisioning, a parked setup): the row must be there for the
-     strip's retry/close controls to be reachable at all. */
-  for (const wf of workflows) {
-    if (wf.state === "closed" || !wf.project) continue;
-    const summary = summaryFor(wf.project, projectDisplayName(wf.project, projectDisplayNames[wf.project]));
-    summary.catalogOnly = false;
-    if (wf.state === "needs_decision" || wf.state === "paused") summary.attentionCount += 1;
-    summary.smt = Math.max(summary.smt, (Date.parse(wf.createdAt) || 0) / 1000);
   }
   for (const pipeline of pipelines) {
     if ((pipeline.state === "closed" && !pipeline.restored) || !pipeline.project) continue;

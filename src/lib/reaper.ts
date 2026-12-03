@@ -1,10 +1,9 @@
 import type { LaunchProfile } from "@/lib/accounts/migration/contracts";
 import type { RegistryConversation, RegistryFile, TmuxHostEvidence } from "@/lib/agent/registry";
 import type { TranscriptHost } from "@/lib/agent/transcriptHost";
-import type { Flow, Round } from "@/lib/flows/types";
 import type { FileEntry } from "@/lib/types";
 
-export type ReaperClass = "flow-worker" | "headless-reviewer" | "probe" | "duplicate-resume" | "dead-transcript";
+export type ReaperClass = "probe" | "duplicate-resume" | "dead-transcript";
 export type ReaperProtection =
   | "user-authored-message"
   | "authorship-unverified"
@@ -12,30 +11,17 @@ export type ReaperProtection =
   | "manual-board-placement"
   | "migration-in-progress"
   | "newest-duplicate"
-  | "flow-in-progress"
-  | "flow-not-merged"
-  | "review-verdict-pending"
   | "idle-ttl"
   | "observation-pending"
   | "unclassified";
 
-export interface HeadlessReviewerProcess {
-  flowId: string;
-  round: number;
-  pid: number;
-  identity: string;
-  path: string | null;
-}
-
 export interface ReaperAgentReport {
-  targetKind: "tmux" | "process";
+  targetKind: "tmux";
   paneId: string | null;
   panePid: number | null;
   agentPid: number;
   processIdentity: string | null;
   tmuxEvidence: TmuxHostEvidence | null;
-  flowId: string | null;
-  round: number | null;
   path: string | null;
   conversationId: string | null;
   class: ReaperClass | null;
@@ -59,22 +45,19 @@ export interface ReaperInput {
   registry: RegistryFile;
   hosts: TranscriptHost[];
   tmuxEvidenceByHost?: ReadonlyMap<string, TmuxHostEvidence>;
-  reviewerProcesses: HeadlessReviewerProcess[];
   viewerOwnedPaths: ReadonlySet<string>;
   authorshipUnverifiedPaths: ReadonlySet<string>;
   files: FileEntry[];
-  flows: Flow[];
   manualPaths: ReadonlySet<string>;
   userAuthoredPaths: ReadonlySet<string>;
   missingTranscriptPaths: ReadonlySet<string>;
-  mergedFlowIds: ReadonlySet<string>;
   firstObservedAt: Readonly<Record<string, string>>;
   enabled: boolean;
 }
 
 export interface ReaperJournalRecord {
   at: string;
-  targetKind: "tmux" | "process";
+  targetKind: "tmux";
   paneId: string | null;
   agentPid: number;
   path: string | null;
@@ -84,8 +67,6 @@ export interface ReaperJournalRecord {
 }
 
 const TTL_SECONDS: Record<ReaperClass, number> = {
-  "flow-worker": 30 * 60,
-  "headless-reviewer": 5 * 60,
   probe: 60 * 60,
   "duplicate-resume": 0,
   "dead-transcript": 30 * 60,
@@ -125,34 +106,6 @@ function fileIdleSeconds(now: number, entry: FileEntry | undefined): number | nu
   return entry ? Math.max(0, Math.floor(now / 1000 - entry.mtime)) : null;
 }
 
-function flowForPath(flows: Flow[], pathname: string): { flow: Flow; round: Round | null; role: "implementer" | "reviewer" } | null {
-  const matches: { flow: Flow; round: Round | null; role: "implementer" | "reviewer"; order: number }[] = [];
-  for (const [order, flow] of flows.entries()) {
-    if (flow.implementerPath === pathname) matches.push({ flow, round: null, role: "implementer", order });
-    const round = flow.rounds.find((candidate) => candidate.reviewerPath === pathname);
-    if (round) matches.push({ flow, round, role: "reviewer", order });
-  }
-  const active = (flow: Flow) => !["approved", "done_comment", "closed"].includes(flow.state);
-  const createdAt = (flow: Flow) => Date.parse(flow.createdAt) || 0;
-  const match = matches.sort((left, right) => Number(active(right.flow)) - Number(active(left.flow))
-    || createdAt(right.flow) - createdAt(left.flow)
-    || right.order - left.order)[0];
-  return match ? { flow: match.flow, round: match.round, role: match.role } : null;
-}
-
-function flowIdleSeconds(now: number, flow: Flow): number | null {
-  return secondsSince(now, flow.closedAt ?? flow.rounds.at(-1)?.reviewedAt ?? null);
-}
-
-function reviewerIdleSeconds(now: number, round: Round): number | null {
-  if (!round.error) return secondsSince(now, round.reviewedAt);
-  const legacyFallback = [round.reviewedAt, round.relayedAt, round.relayStartedAt, round.spawnStartedAt, round.startedAt]
-    .map((value) => value ? Date.parse(value) : Number.NaN)
-    .filter(Number.isFinite)
-    .sort((left, right) => right - left)[0];
-  return secondsSince(now, round.terminalAt ?? (legacyFallback === undefined ? null : new Date(legacyFallback).toISOString()));
-}
-
 function probeProfile(profile: LaunchProfile | null, host: TranscriptHost): boolean {
   const text = [profile?.title, profile?.project, profile?.goal?.objective, host.windowName, ...host.agentArgv].filter(Boolean).join(" ");
   return /\b(?:probe|soak)\b/i.test(text);
@@ -187,7 +140,6 @@ export function evaluateReaper(input: ReaperInput): ReaperReport {
     const fileEntry = pathname ? files.get(pathname) : undefined;
     const conversation = pathname ? conversationForPath(input.registry, pathname) : null;
     const profile = pathname ? profileForPath(input.registry, pathname) : null;
-    const flowMatch = pathname ? flowForPath(input.flows, pathname) : null;
     const group = pathname ? groups.get(`${host.engine}:${pathname}`) ?? [] : [];
     const newestDuplicate = group.length > 1
       ? [...group].sort((left, right) => paneNumber(right.paneId) - paneNumber(left.paneId))[0]
@@ -201,11 +153,6 @@ export function evaluateReaper(input: ReaperInput): ReaperReport {
       agentClass = "duplicate-resume";
       idleSeconds = 0;
       if (newestDuplicate?.paneId === host.paneId) protectedReasons.push("newest-duplicate");
-    } else if (flowMatch) {
-      agentClass = "flow-worker";
-      idleSeconds = flowIdleSeconds(input.now, flowMatch.flow);
-      if (!new Set(["approved", "closed"]).has(flowMatch.flow.state)) protectedReasons.push("flow-in-progress");
-      if (!input.mergedFlowIds.has(flowMatch.flow.id)) protectedReasons.push("flow-not-merged");
     } else if (pathname && input.viewerOwnedPaths.has(pathname) && probeProfile(profile, host)) {
       agentClass = "probe";
       idleSeconds = pathname ? fileIdleSeconds(input.now, files.get(pathname)) : null;
@@ -240,8 +187,6 @@ export function evaluateReaper(input: ReaperInput): ReaperReport {
       agentPid: host.agentPid,
       processIdentity: host.agentIdentity,
       tmuxEvidence: input.tmuxEvidenceByHost?.get(observedKey(host)) ?? null,
-      flowId: flowMatch?.flow.id ?? null,
-      round: flowMatch?.round?.n ?? null,
       path: pathname,
       conversationId: conversation?.id ?? null,
       class: agentClass,
@@ -252,36 +197,7 @@ export function evaluateReaper(input: ReaperInput): ReaperReport {
       action: eligible && !input.enabled ? "dry-run" : "retained",
     };
   });
-  const reviewerAgents = input.reviewerProcesses.map((process): ReaperAgentReport => {
-    const flow = input.flows.find((candidate) => candidate.id === process.flowId);
-    const round = flow?.rounds.find((candidate) => candidate.n === process.round) ?? null;
-    const idleSeconds = round ? reviewerIdleSeconds(input.now, round) : null;
-    const protectedReasons: ReaperProtection[] = [];
-    if (!flow || !round || flow.reviewerMode !== "headless") protectedReasons.push("unclassified");
-    else if (!round.verdict && !round.error) protectedReasons.push("review-verdict-pending");
-    if (idleSeconds === null) protectedReasons.push("observation-pending");
-    else if (idleSeconds < TTL_SECONDS["headless-reviewer"]) protectedReasons.push("idle-ttl");
-    const eligible = flow !== undefined && round !== null && flow.reviewerMode === "headless" && protectedReasons.length === 0;
-    return {
-      targetKind: "process",
-      paneId: null,
-      panePid: null,
-      agentPid: process.pid,
-      processIdentity: process.identity,
-      tmuxEvidence: null,
-      flowId: process.flowId,
-      round: process.round,
-      path: process.path,
-      conversationId: null,
-      class: "headless-reviewer",
-      idleSeconds,
-      ttlSeconds: TTL_SECONDS["headless-reviewer"],
-      protectedReasons,
-      eligible,
-      action: eligible && !input.enabled ? "dry-run" : "retained",
-    };
-  });
-  const agents = [...paneAgents, ...reviewerAgents];
+  const agents = paneAgents;
   return {
     generatedAt: new Date(input.now).toISOString(),
     mode: input.enabled ? "active" : "dry-run",

@@ -292,12 +292,9 @@ test("a launched stdio server releases repeated large read answers without loadi
       { name: "operator_snapshot", arguments: {} },
       { name: "board_snapshot", arguments: {} },
       { name: "agent_fleet", arguments: {} },
-      { name: "list_pipelines", arguments: { full: true } },
-      { name: "get_pipeline", arguments: { pipelineId: "fixture", full: true } },
       { name: "conversation_messages", arguments: { transcriptPath: "/fixture/messages.jsonl" } },
       { name: "read_prototype_review", arguments: {} },
       { name: "agent_activity", arguments: { full: true } },
-      { name: "search_transcripts", arguments: { query: "fixture" } },
       { name: "lifecycle_events", arguments: { mode: "query", limit: 1 } },
       { name: "lifecycle_events", arguments: { mode: "digest", subscriberId: "fixture-subscriber" } },
     ];
@@ -317,128 +314,6 @@ test("a launched stdio server releases repeated large read answers without loadi
   } finally { await client.close(); await transport.close(); http.stop(true); }
 }, 30_000);
 
-test("store reads stay independent of a slow host, held pipeline lease and same-client HTTP call", async () => {
-  const sandbox = sandboxDir("llv-mcp-read-latency-");
-  const socketPath = path.join(sandbox, "host.sock");
-  const methods: string[] = [];
-  const sockets = new Set<net.Socket>();
-  const host = net.createServer(socket => {
-    sockets.add(socket);
-    socket.on("close", () => sockets.delete(socket));
-    socket.on("error", () => {});
-    socket.once("data", async chunk => {
-      const request = JSON.parse(String(chunk));
-      methods.push(request.method);
-      await Bun.sleep(3_000);
-      if (!socket.destroyed) socket.end(JSON.stringify({ id: request.id, ok: true, result: { sessions: [] } }) + "\n");
-    });
-  });
-  await new Promise<void>(resolve => host.listen(socketPath, resolve));
-  let httpStarted!: () => void;
-  const started = new Promise<void>(resolve => { httpStarted = resolve; });
-  const { UnixRuntimeHostClient } = await import("@/lib/runtime/client");
-  const httpPaths: string[] = [];
-  const http = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
-    const pathname = new URL(request.url).pathname;
-    httpPaths.push(pathname);
-    // Closing now schedules teardown (#670); a controller wake is independent
-    // of the slow search read and must not trigger another fixture snapshot.
-    if (pathname === "/api/pipelines/tick") return Response.json({ ok: true });
-    if (pathname !== "/api/search/transcripts") return new Response("unexpected fixture route", { status: 404 });
-    httpStarted();
-    await new UnixRuntimeHostClient(socketPath).snapshot();
-    return Response.json({ items: [], total: 0, nextCursor: null });
-  } });
-  const environment = identifiedEnvironment(sandbox, {
-    LLV_RUNTIME_HOST_SOCKET: socketPath,
-    LLV_VIEWER_CONTROL_URL: `http://127.0.0.1:${http.port}`,
-  });
-  const seed = ownFixtureChild(Bun.spawn([process.execPath, "-e", `
-    const { withPipelineMutation, buildPipeline } = await import('./src/lib/pipelines/store');
-    const { mutateTasks } = await import('./src/lib/tasks/store');
-    await withPipelineMutation((rows, persist) => {
-      rows.push(buildPipeline({ id: 'latency-pipeline', task: 'Latency fixture', project: 'fixture', repoDir: process.cwd(), stages: [{ id: 'build', kind: 'run', role: { roleId: 'builder' }, prompt: 'Fixture', next: null, effectiveRole: { roleId: 'builder', engine: 'codex', model: null, effort: null, access: 'read-write', promptScaffold: 'Fixture' } }], srcPath: null, srcConversationId: null, now: new Date().toISOString(), state: 'draft' }));
-      persist();
-    });
-    mutateTasks(rows => ({ tasks: [...rows, { id: 'latency-task', text: 'Latency fixture', project: 'fixture', status: 'inbox', placement: 'unplaced', assignments: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }], result: null }));
-    await withPipelineMutation(async () => {
-      console.log('held');
-      for await (const chunk of Bun.stdin.stream()) break;
-    });
-  `], { cwd: process.cwd(), env: environment, stdin: "pipe", stdout: "pipe", stderr: "pipe" }));
-  let session: McpSession | undefined;
-  let viewer: typeof seed | undefined;
-  try {
-    const reader = seed.stdout.getReader();
-    const ready = await reader.read();
-    if (ready.done) throw new Error(await new Response(seed.stderr).text());
-    expect(new TextDecoder().decode(ready.value)).toContain("held");
-    reader.releaseLock();
-    // Delegated reads cross the real HTTP service in its own process, sharing
-    // the fixture state and held lease. Its search binding still reaches the
-    // slow dependency above; get_pipeline must complete independently of it.
-    viewer = ownFixtureChild(Bun.spawn([process.execPath, "-e", `
-      const { NextRequest } = await import('next/server');
-      const { handleMcpHttpRequest } = await import('./src/lib/mcp/http');
-      const upstream = process.env.LLV_VIEWER_CONTROL_URL;
-      const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: request => {
-        if (new URL(request.url).pathname === '/api/mcp') return handleMcpHttpRequest(new NextRequest(request));
-        return fetch(new URL(new URL(request.url).pathname, upstream), { method: request.method, headers: request.headers, body: request.body });
-      } });
-      console.log('http://127.0.0.1:' + server.port);
-      for await (const chunk of Bun.stdin.stream()) break;
-      server.stop(true);
-      process.exit(0);
-    `], { cwd: process.cwd(), env: environment, stdin: "pipe", stdout: "pipe", stderr: "pipe" }));
-    const viewerReader = viewer.stdout.getReader();
-    const viewerReady = await viewerReader.read();
-    if (viewerReady.done) throw new Error(await new Response(viewer.stderr).text());
-    const viewerOrigin = new TextDecoder().decode(viewerReady.value).trim();
-    viewerReader.releaseLock();
-    session = await startMcp({ ...environment, LLV_VIEWER_CONTROL_URL: viewerOrigin }, "read-latency");
-    const slow = session.client.callTool({ name: "search_transcripts", arguments: { clientRequestId: "slow-http", query: "fixture" } });
-    await started;
-    let completedCloses = 0;
-    const closes = ["close-first", "close-second"].map(clientRequestId => session!.client.callTool({ name: "pipeline_action", arguments: { clientRequestId, pipelineId: "latency-pipeline", action: "close" } })
-      .then(result => { completedCloses++; return result; }));
-    const measurements = await Promise.all([
-      ["list_tasks", { ids: ["absent"] }],
-      ["get_task", { taskId: "latency-task" }],
-      ["get_pipeline", { pipelineId: "latency-pipeline" }],
-    ].map(async ([name, args]) => {
-      const start = performance.now();
-      const result = await session!.client.callTool({ name: name as string, arguments: { ...args as object, clientRequestId: `read-${name}` } });
-      const ms = Math.round(performance.now() - start);
-      expect(result.structuredContent).toMatchObject({ ok: true });
-      return { tool: name, ms };
-    }));
-    console.log(JSON.stringify({ readLatency: measurements, hostMethods: methods }));
-    expect(methods.filter(method => method !== "snapshot")).toEqual([]);
-    expect(measurements.every(row => row.ms < 1_000)).toBe(true);
-    expect(completedCloses).toBe(0);
-    seed.stdin.end();
-    for (const result of await Promise.all(closes)) expect(result.structuredContent).toMatchObject({ ok: true });
-    await slow;
-    viewer.stdin.end();
-    await viewer.exited;
-    expect(methods).toEqual(["snapshot"]);
-    expect(httpPaths.filter(pathname => pathname !== "/api/pipelines/tick")).toEqual(["/api/search/transcripts"]);
-    const lines = `${session.stderr()}\n${await new Response(viewer.stderr).text()}`.split("\n").filter(line => line.startsWith("[mcp slow]"));
-    expect(lines).toHaveLength(1);
-    expect(lines[0]).toMatch(/tool=search_transcripts callerMs=\d+ httpMs=\d+/);
-    expect(Number(lines[0]!.match(/httpMs=(\d+)/)?.[1])).toBeGreaterThanOrEqual(2_900);
-    expect(lines[0]).not.toContain("slow-http");
-  } finally {
-    seed.stdin.end();
-    await seed.exited;
-    await session?.close();
-    if (viewer) { viewer.stdin.end(); await viewer.exited; }
-    http.stop(true);
-    for (const socket of sockets) socket.destroy();
-    await new Promise<void>(resolve => host.close(() => resolve()));
-  }
-}, 20_000);
-
 test("the packaged stdio host publishes and invokes the expanded read surface", async () => {
   const sandbox = sandboxDir("llv-mcp-stdio-");
   const session = await startMcp(await viewerBridge(identifiedEnvironment(sandbox)), "viewer-stdio-integration");
@@ -453,20 +328,20 @@ test("the packaged stdio host publishes and invokes the expanded read surface", 
     expect(retirement.inputSchema.required ?? []).not.toContain("callerLaunchId");
 
     const first = await session.client.callTool({
-      name: "list_flows",
-      arguments: { clientRequestId: "stdio-list-flows", limit: 1 },
+      name: "board_snapshot",
+      arguments: { clientRequestId: "stdio-board-snapshot", limit: 1 },
     });
     const replay = await session.client.callTool({
-      name: "list_flows",
-      arguments: { clientRequestId: "stdio-list-flows", limit: 1 },
+      name: "board_snapshot",
+      arguments: { clientRequestId: "stdio-board-snapshot", limit: 1 },
     });
     const tasks = await session.client.callTool({
       name: "list_tasks",
       arguments: { clientRequestId: "stdio-list-tasks", limit: 1 },
     });
 
-    expect(first.structuredContent).toMatchObject({ ok: true, toolName: "list_flows", replayed: false });
-    expect(replay.structuredContent).toMatchObject({ ok: true, toolName: "list_flows", replayed: true });
+    expect(first.structuredContent).toMatchObject({ ok: true, toolName: "board_snapshot", replayed: false });
+    expect(replay.structuredContent).toMatchObject({ ok: true, toolName: "board_snapshot", replayed: true });
     expect(tasks.structuredContent).toMatchObject({ ok: true, toolName: "list_tasks", replayed: false });
   } finally {
     await session.close();
@@ -1861,15 +1736,12 @@ async function decideNative(fixture: CausalFixture, option: number, authenticate
     const { teamStore } = await import('./src/lib/team/store');
     const { claimInstall } = await import('./src/lib/team/members');
     const { MEMBER_COOKIE, mintSession } = await import('./src/lib/team/sessions');
-    const { destinationRelay } = await import('./src/lib/externalRelay/ownerDestination.fixture');
-    const { updateRelayStore } = await import('./src/lib/externalRelay/store');
     let cookie;
     if (process.argv[2] === 'true' && process.argv[3] !== 'true') {
       const store = teamStore();
       const device = {surface:'desktop',browser:'chrome'};
       const owner = store.members().find(member => member.role === 'owner' && member.status === 'active') ?? claimInstall(store, 'Owner', device).member;
       store.updateMember({...owner,telegram:{userId:'41',username:null,firstName:null,linkedAt:new Date().toISOString()}});
-      updateRelayStore(store => ({...store,relays:[destinationRelay()]}));
       cookie = mintSession(store, owner.id, 'telegram', device).value;
     }
     const rounds = loadSeatRounds().filter(round => round.nativeAssociation && (Number(process.argv[1]) === 0 || nativeAssociationCurrent(round.nativeAssociation)));

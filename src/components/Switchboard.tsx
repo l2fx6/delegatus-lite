@@ -8,7 +8,6 @@ import { useConversationCatalog } from "@/hooks/useConversationCatalog";
 import { useTimeline } from "@/hooks/useTimeline";
 import { useSwitchboardData, type SwitchboardItem } from "@/hooks/useSwitchboardData";
 import { projectDisplayName } from "@/lib/displayNames";
-import type { ReviewGroup as Flow } from "@/components/flows/reviewGroup";
 import { useLocale } from "@/lib/i18n";
 import { cleanTitle } from "@/lib/title";
 import type { FileEntry } from "@/lib/types";
@@ -24,7 +23,6 @@ import { Z } from "@/components/layers";
 
 interface Props {
   files: FileEntry[];
-  flows: Flow[];
   project: string;
   loaded: boolean;
   /** Consecutive `/api/files` failures (issue #696). */
@@ -90,7 +88,7 @@ function Section({
   );
 }
 
-export function Switchboard({ files, flows, project, loaded, catalogFailures = 0, onOpenFile, onOpenCatalogFile }: Props) {
+export function Switchboard({ files, project, loaded, catalogFailures = 0, onOpenFile, onOpenCatalogFile }: Props) {
   const { t } = useLocale();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
@@ -100,7 +98,7 @@ export function Switchboard({ files, flows, project, loaded, catalogFailures = 0
   const inputRef = useRef<HTMLInputElement | null>(null);
   const timeline = useTimeline(project, open);
   const { archivedPaths, archive, unarchive } = useArchivedPaths(files);
-  const data = useSwitchboardData(files, timeline.events, query, now, archivedPaths, flows, open);
+  const data = useSwitchboardData(files, timeline.events, query, now, archivedPaths, open);
   const catalogSearch = useConversationCatalog({ query, enabled: loaded && open && Boolean(query.trim()) });
   const archivedItems = useMemo(
     () =>

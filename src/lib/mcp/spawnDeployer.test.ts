@@ -442,14 +442,3 @@ test("an unrecognized repository key remains unrelated even when the caller supp
 });
 
 
-test("the shared pipeline binding resolves a trusted cwd alias and still rejects contradictory names", async () => {
-  const h = aliasHarness();
-  const args = { clientRequestId: "alias-pipeline-binding", repoDir: sandbox, project: ALIAS_TARGET };
-  expect(await h.recovery.create_pipeline!.bind(args)).toMatchObject({
-    caller: { conversationId: SEAT.conversationId }, target: { project: h.cwdProject, identity: sandbox },
-  });
-  designate(FOREIGN_PROJECT, "conversation_foreign", "foreign-seat");
-  await expect(h.recovery.create_pipeline!.bind({ ...args, project: FOREIGN_PROJECT, crossProjectRequest: "Work here" }))
-    .rejects.toThrow("project contradicts the canonical project of repoDir");
-  expect(h.posts).toEqual([]);
-});

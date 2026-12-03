@@ -3,11 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 
-import { FLOWS_CHANGED_EVENT } from "@/components/flows/flowModel";
-import { PIPELINES_CHANGED_EVENT, PIPELINES_PATCHED_EVENT } from "@/components/pipelines/pipelineEvents";
 import { SESSION_TITLES_CHANGED_EVENT } from "@/components/session/sessionTitleApi";
 import { TASKS_CHANGED_EVENT } from "@/components/tasks/taskApi";
-import { WORKFLOWS_CHANGED_EVENT } from "@/components/workflows/workflowModel";
 import { FILES_BUILT_HEADER, filesBuiltBefore, filesBuiltSuperseded, parseFilesBuilt, type FilesBuilt } from "@/lib/filesBuilt";
 import { applyBoardDelta, BOARD_PROTOCOL_HEADER, BOARD_SCOPE_HEADER, type BoardDelta } from "@/lib/boardDelta";
 import { applyFilesDelta, FILES_DELTA_ACCEPT_HEADER, FILES_DELTA_BASE_HEADER, type FilesDelta } from "@/lib/filesDelta";
@@ -15,17 +12,18 @@ import { documentHidden, hiddenTrafficSuspended } from "@/lib/client/hiddenTraff
 import { createRuntimeFilesStatusProjection } from "@/lib/client/runtimeFilesStatus";
 import { FILES_CHANGED_EVENT } from "@/lib/filesEvents";
 import { FILES_SNAPSHOT_MAX_BYTES, FILES_SNAPSHOT_VERSION, indexedDbFilesSnapshotStore, type FilesSnapshotStore } from "@/lib/client/filesSnapshotStore";
-import type { Flow } from "@/lib/flows/types";
-import { EMPTY_FILES_WORK_LINKS, type FilesWorkLinks } from "@/lib/forge/workLinks";
 import type { Pipeline } from "@/lib/pipelines/types";
 import type { BoardTask } from "@/lib/tasks/types";
 import type { PrototypeReviewNotice } from "@/lib/prototypeReview/types";
 import type { StateWriteHealth } from "@/lib/state/diskFull";
 import type { FileEntry, FilesResponse, ProjectCatalogEntry } from "@/lib/types";
-import type { Workflow } from "@/lib/workflows/types";
 
 import { createBoundedPublisher, type BoundedPublisher } from "./boundedTransition";
 import { getRuntimeBus, isRuntimeUiEnabled } from "./runtimeBus";
+
+/** A pipeline record was patched into the client cache in place (an optimistic
+    apply or a PATCH/POST echo): subscribers re-read the cache, no refetch. */
+const PIPELINES_PATCHED_EVENT = "llv:pipelines-patched";
 
 /** The universal fallback cadence — also the only source for legacy sessions. */
 const POLL_MS = 10_000;
@@ -57,9 +55,7 @@ export interface FilesData {
   /** Server-durable shelved projects (PUT /api/projects/settings `archived`). */
   archivedProjects: string[];
   projectCwds: Record<string, string>;
-  flows: Flow[];
   pipelines: Pipeline[];
-  workflows: Workflow[];
   tasks: BoardTask[];
   /** The orchestrators' own open questions, which no task carries
       (docs/design/operator-decision-forms.md §2.2). */
@@ -70,8 +66,6 @@ export interface FilesData {
   conversationAliases: Record<string, string>;
   /** `spawn:<launchId>` → canonical conversation id (issue #569). */
   launchRoutes: Record<string, string>;
-  /** Resolved PR and issue links (#2059). */
-  workLinks: FilesWorkLinks;
   loaded: boolean;
   /** The rows above were fetched for exactly `requestScope`. False while a
       newly requested scope — a deep-link pin — is still loading and the
@@ -103,7 +97,7 @@ export interface FilesData {
 }
 
 const HEALTHY_SYSTEM = { tmux: { status: "healthy" as const } };
-const EMPTY: FilesData = { files: [], pinOverlayPaths: [], requestScope: null, projectCatalog: [], projectAliases: {}, projectDisplayNames: {}, crownedProjects: [], archivedProjects: [], projectCwds: {}, flows: [], pipelines: [], workflows: [], tasks: [], systemHealth: HEALTHY_SYSTEM, conversationAliases: {}, launchRoutes: {}, workLinks: EMPTY_FILES_WORK_LINKS, loaded: false, scopeCertified: false, catalogFailures: 0 };
+const EMPTY: FilesData = { files: [], pinOverlayPaths: [], requestScope: null, projectCatalog: [], projectAliases: {}, projectDisplayNames: {}, crownedProjects: [], archivedProjects: [], projectCwds: {}, pipelines: [], tasks: [], systemHealth: HEALTHY_SYSTEM, conversationAliases: {}, launchRoutes: {}, loaded: false, scopeCertified: false, catalogFailures: 0 };
 
 export function filesApiUrl(_project?: string | null, pinnedPath?: string | null): string {
   const params: string[] = ["view=summary"];
@@ -223,7 +217,7 @@ function patchRows<T>(previous: readonly T[], incoming: readonly T[], keyOf: (va
 
 function parsedFilesData(parsed: FilesResponse | FileEntry[], requestScope: string): FilesData {
   if (Array.isArray(parsed)) {
-    return { files: parsed, pinOverlayPaths: [], requestScope, projectCatalog: [], projectAliases: {}, projectDisplayNames: {}, crownedProjects: [], archivedProjects: [], projectCwds: {}, flows: [], pipelines: [], workflows: [], tasks: [], systemHealth: HEALTHY_SYSTEM, conversationAliases: {}, launchRoutes: {}, workLinks: EMPTY_FILES_WORK_LINKS, loaded: true, scopeCertified: true, catalogFailures: 0 };
+    return { files: parsed, pinOverlayPaths: [], requestScope, projectCatalog: [], projectAliases: {}, projectDisplayNames: {}, crownedProjects: [], archivedProjects: [], projectCwds: {}, pipelines: [], tasks: [], systemHealth: HEALTHY_SYSTEM, conversationAliases: {}, launchRoutes: {}, loaded: true, scopeCertified: true, catalogFailures: 0 };
   }
   return {
     files: parsed.files ?? [],
@@ -235,16 +229,13 @@ function parsedFilesData(parsed: FilesResponse | FileEntry[], requestScope: stri
     crownedProjects: parsed.crownedProjects ?? [],
     archivedProjects: parsed.archivedProjects ?? [],
     projectCwds: parsed.projectCwds ?? {},
-    flows: parsed.flows ?? [],
     pipelines: parsed.pipelines ?? [],
-    workflows: parsed.workflows ?? [],
     tasks: parsed.tasks ?? [],
     ...(parsed.seatDecisions?.length ? { seatDecisions: parsed.seatDecisions } : {}),
     pipelinesError: parsed.pipelinesError,
     systemHealth: parsed.systemHealth ?? HEALTHY_SYSTEM,
     conversationAliases: parsed.conversationAliases ?? {},
     launchRoutes: parsed.launchRoutes ?? {},
-    workLinks: parsed.workLinks ?? EMPTY_FILES_WORK_LINKS,
     loaded: true,
     scopeCertified: true,
     catalogFailures: 0,
@@ -269,9 +260,7 @@ function patchFilesData(previous: FilesData, incoming: FilesData): FilesData {
       ? previous.archivedProjects
       : incoming.archivedProjects,
     projectCwds: equalValue(previous.projectCwds, incoming.projectCwds) ? previous.projectCwds : incoming.projectCwds,
-    flows: patchRows(previous.flows, incoming.flows, (flow) => flow.id),
     pipelines: patchRows(previous.pipelines, incoming.pipelines, (pipeline) => pipeline.id),
-    workflows: patchRows(previous.workflows, incoming.workflows, (workflow) => workflow.id),
     tasks: patchRows(previous.tasks, incoming.tasks, (task) => task.id),
     ...(incoming.seatDecisions ? { seatDecisions: equalValue(previous.seatDecisions, incoming.seatDecisions) ? previous.seatDecisions : incoming.seatDecisions } : {}),
     systemHealth: equalValue(previous.systemHealth, incoming.systemHealth) ? previous.systemHealth : incoming.systemHealth,
@@ -281,7 +270,6 @@ function patchFilesData(previous: FilesData, incoming: FilesData): FilesData {
     launchRoutes: equalValue(previous.launchRoutes, incoming.launchRoutes)
       ? previous.launchRoutes
       : incoming.launchRoutes,
-    workLinks: equalValue(previous.workLinks, incoming.workLinks) ? previous.workLinks : incoming.workLinks,
   };
 }
 
@@ -629,9 +617,7 @@ export function createFilesClientCache(
     ...parsed,
     ...(Array.isArray(parsed.files) ? { files: data.files } : {}),
     ...(Array.isArray(parsed.projectCatalog) ? { projectCatalog: data.projectCatalog } : {}),
-    ...(Array.isArray(parsed.flows) ? { flows: data.flows } : {}),
     ...(Array.isArray(parsed.pipelines) ? { pipelines: data.pipelines } : {}),
-    ...(Array.isArray(parsed.workflows) ? { workflows: data.workflows } : {}),
     ...(Array.isArray(parsed.tasks) ? { tasks: data.tasks } : {}),
   });
 
@@ -1494,7 +1480,7 @@ export function useFiles(project?: string | null, pinnedPath?: string | null): F
       timer = setInterval(next === "poll" ? pollTick : () => { void healthTick(); }, POLL_MS);
     };
 
-    /* Flow, workflow and task mutations refresh out of band: strips and
+    /* Task mutations refresh out of band: strips and
        cards must not sit on stale state for up to a full poll interval. */
     /* Also the operator's explicit "retry" on the degraded catalog state: while
        the first hydration is still backing off, a change event cancels the
@@ -1509,9 +1495,6 @@ export function useFiles(project?: string | null, pinnedPath?: string | null): F
       }
       void load();
     };
-    window.addEventListener(FLOWS_CHANGED_EVENT, onChanged);
-    window.addEventListener(PIPELINES_CHANGED_EVENT, onChanged);
-    window.addEventListener(WORKFLOWS_CHANGED_EVENT, onChanged);
     window.addEventListener(TASKS_CHANGED_EVENT, onChanged);
     window.addEventListener(SESSION_TITLES_CHANGED_EVENT, onChanged);
     window.addEventListener(FILES_CHANGED_EVENT, onChanged);
@@ -1607,9 +1590,6 @@ export function useFiles(project?: string | null, pinnedPath?: string | null): F
       unsubscribeCache();
       unsubBus();
       unsubFiles();
-      window.removeEventListener(FLOWS_CHANGED_EVENT, onChanged);
-      window.removeEventListener(PIPELINES_CHANGED_EVENT, onChanged);
-      window.removeEventListener(WORKFLOWS_CHANGED_EVENT, onChanged);
       window.removeEventListener(TASKS_CHANGED_EVENT, onChanged);
       window.removeEventListener(SESSION_TITLES_CHANGED_EVENT, onChanged);
       window.removeEventListener(FILES_CHANGED_EVENT, onChanged);

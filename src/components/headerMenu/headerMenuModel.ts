@@ -10,8 +10,8 @@ import type { MemorySettingView } from "@/lib/memory/viewTypes";
     phone's two device rows. `memorySource` is the installation's one memory
     (docs/design/memory-source-switch.md §3.4), on the overview too. */
 export const HEADER_ITEMS = [
-  "activity", "team", "update", "qr", "language", "push", "memory", "memorySource", "key",
-  "mapping", "workers", "dictation", "voice", "linked", "relay", "ping", "guide", "walk", "signOut", "sound", "awake", "stop",
+  "team", "update", "qr", "language", "push", "memory", "memorySource", "key",
+  "mapping", "workers", "linked", "ping", "guide", "walk", "signOut", "sound", "awake", "stop",
 ] as const;
 export type HeaderItem = (typeof HEADER_ITEMS)[number];
 export type HeaderSurface = "desktop" | "phone";
@@ -28,21 +28,19 @@ export interface HeaderLayout {
   rows: readonly HeaderRow[];
 }
 
-const CELLS = ["activity", "team", "update"] as const;
+const CELLS = ["team", "update"] as const;
 const HELP_ITEMS = ["guide", "walk"] as const;
 
 /* The desktop has no board-menu home for the language, the QR and the bell, so
    they stand here; the phone keeps them as the three buttons in its drawer
    header, keeps sound and keep-awake in this menu, and signs out on the Team
-   page. The voice companion is a window on the desktop and a head on the phone,
-   whose «Показати голос» row is drawn by the phone menu itself while the head is
-   hidden; its settings on both surfaces also show the last call and monthly spend. */
+   page. */
 export const HEADER_LAYOUTS: Record<HeaderSurface, HeaderLayout> = {
   desktop: {
     cells: CELLS,
     rows: [
       { kind: "item", item: "qr" },
-      { kind: "page", id: "settings", items: ["language", "push", "memory", "memorySource", "key", "mapping", "workers", "dictation", "voice", "linked", "relay", "ping"] },
+      { kind: "page", id: "settings", items: ["language", "push", "memory", "memorySource", "key", "mapping", "workers", "linked", "ping"] },
       { kind: "fold", id: "help", items: HELP_ITEMS },
       /* `delegatus stop --all` from the page: with the session-ending row. */
       { kind: "item", item: "stop" },
@@ -53,7 +51,7 @@ export const HEADER_LAYOUTS: Record<HeaderSurface, HeaderLayout> = {
     cells: CELLS,
     rows: [
       /* The sheet at rest has no room left, so stopping is the last row of Settings. */
-      { kind: "page", id: "settings", items: ["sound", "awake", "memory", "memorySource", "key", "mapping", "workers", "dictation", "voice", "linked", "relay", "ping", "stop"] },
+      { kind: "page", id: "settings", items: ["sound", "awake", "memory", "memorySource", "key", "mapping", "workers", "linked", "ping", "stop"] },
       /* A page on the phone: the sheet at rest already stands near today's 743 px, and in place it would scroll. */
       { kind: "page", id: "help", items: HELP_ITEMS },
     ],

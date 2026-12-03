@@ -1,10 +1,9 @@
-import { normalizeWorkLinkInput } from "@/lib/forge/workLinks";
-
 /** A whole spoken PR reference; other queries retain literal text matching. */
 export function pullRequestQuery(query: string): number | null {
-  if (!/^(?:(?:pr|pull request)\s*#?\s*|#\s*)?\d+$/i.test(query.trim())) return null;
-  const parsed = normalizeWorkLinkInput(query, { repository: "query/reference", kind: "pr" });
-  return parsed.ok ? parsed.link.number : null;
+  const match = /^(?:(?:pr|pull request)\s*#?\s*|#\s*)?(\d+)$/i.exec(query.trim());
+  if (!match) return null;
+  const number = Number(match[1]);
+  return Number.isSafeInteger(number) && number > 0 ? number : null;
 }
 
 export function normalizedBoardQuery(query: string): string {

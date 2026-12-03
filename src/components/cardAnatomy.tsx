@@ -5,9 +5,8 @@ import { activeCardMigration, cardMigrationState, migrationTargetName } from "@/
 import { useLocale } from "@/lib/i18n";
 import type { FileEntry } from "@/lib/types";
 
-import { hueFromId } from "./scheme/agentLinks";
 import { EngineBadge } from "./EngineMark";
-import { effortTint, effortTitle, engineBadge, fileModelLabel } from "./utils";
+import { effortTint, effortTitle, engineBadge, fileModelLabel, hueFromId } from "./utils";
 
 /**
  * Fixed card anatomy (issue #964): every compact conversation card reads in the

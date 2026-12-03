@@ -1,20 +1,18 @@
 /* The synchronous reads of one observation, in a process of their own (#2594).
 
-   `probeQuiet` opens with three synchronous reads: the registry health, the
-   pipelines and the flows. Each is SQLite and JSON work that nothing can
+   `probeQuiet` opens with two synchronous reads: the registry health and the
+   pipelines. Each is SQLite and JSON work that nothing can
    interrupt, and on the Viewer's thread no request is answered until it ends,
    however often the reading gives the event loop back around it. An
-   observation therefore asks a worker for the three answers and hands them to
+   observation therefore asks a worker for the answers and hands them to
    the probe through its ports; the Viewer's thread only waits.
 
-   This is for the display reading alone. A mutation reads the same three
+   This is for the display reading alone. A mutation reads the same ones
    through the service's own ports, on the spot and afresh. */
 import fs from "node:fs";
 import path from "node:path";
 
-import { loadFlows } from "@/lib/flows/store";
 import { endLeasedHelper, spawnLeasedHelper } from "@/lib/helperLease";
-import type { Flow } from "@/lib/flows/types";
 import { loadPipelinesForList, pipelineRegistryHealth } from "@/lib/pipelines/store";
 import type { Pipeline } from "@/lib/pipelines/types";
 import type { RegistryRecordIssue } from "@/lib/state/registryRecords";
@@ -26,12 +24,11 @@ export const WORK_READS_TIMEOUT_MS = 30_000;
 /** One read's answer, or the message of what it threw, and how long it took. */
 export type WorkRead<T> = ({ value: T } | { error: string }) & { ms: number };
 
-/** The three reads in the probe's order. The probe stops at the first that
+/** The reads in the probe's order. The probe stops at the first that
     fails, and so does the worker: the ones after it are absent. */
 export interface ObservedReads {
   registryHealth: WorkRead<RegistryRecordIssue[]>;
   pipelines?: WorkRead<readonly Pipeline[]>;
-  flows?: WorkRead<readonly Flow[]>;
 }
 
 function read<T>(load: () => T): WorkRead<T> {
@@ -50,7 +47,7 @@ export function answerWorkReads(): ObservedReads {
   if ("error" in registryHealth) return { registryHealth };
   const pipelines = read(loadPipelinesForList);
   if ("error" in pipelines) return { registryHealth, pipelines };
-  return { registryHealth, pipelines, flows: read(() => loadFlows()) };
+  return { registryHealth, pipelines };
 }
 
 export interface WorkReadsLaunch { executable: string; workerPath: string; args?: readonly string[] }
@@ -75,14 +72,14 @@ function isRead(value: unknown): boolean {
 function parseReads(output: string): ObservedReads {
   const parsed = JSON.parse(output.trim().split("\n").at(-1) ?? "") as Partial<ObservedReads> | null;
   if (!parsed || !isRead(parsed.registryHealth)
-    || (parsed.pipelines !== undefined && !isRead(parsed.pipelines)) || (parsed.flows !== undefined && !isRead(parsed.flows))) {
+    || (parsed.pipelines !== undefined && !isRead(parsed.pipelines))) {
     throw new Error("the work reads worker answered something else than its reads");
   }
   return parsed as ObservedReads;
 }
 
 /**
- * The three reads from a worker process. Rejects when the worker cannot be
+ * The reads from a worker process. Rejects when the worker cannot be
  * started, exits badly, answers something unreadable or runs past the bound;
  * the reading is then unavailable with that reason.
  *

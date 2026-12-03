@@ -16,17 +16,10 @@ import { turboCreditExemptFor } from "@/lib/accounts/turboCreditExemption";
 import { conversationProjectKey } from "@/lib/accounts/conversationProject";
 import { assertPipelineTurnAllowed, enforceAccountCreditGuard, pipelineRequiresReaderUpgrade } from "./accountCreditGuard";
 import { assertProactiveTaskExecution, proactiveConversationContext, proactiveConversationTaskIds, proactiveTasksRequireDispatchGuard, ProactiveExecutionFenced } from "@/lib/tasks/proactiveExecution";
-import { hasRuntimeSwitchKill } from "@/lib/pipelines/runtimeSwitch";
-import { runtimeSwitchRetirementReason } from "@/lib/pipelines/runtimeSwitchFence";
-import { ownerRelayOperationAuthorized, ownerRelaySpawnAuthorized } from "@/lib/externalRelay/ownerAuthority";
-import { findPipelineRecord } from "@/lib/pipelines/store";
-import { pipelineRetirementReader, type RetirementTarget } from "@/lib/pipelines/retirementEvidence";
-import { cancelRecordedHost } from "@/lib/recordedChecks/service";
-import { recordedHostHeld } from "@/lib/recordedChecks/store";
-import { withRecordedHostFence } from "@/lib/recordedChecks/hostFence";
-import { wakeRecordedChecks } from "@/lib/recordedChecks/signal";
-import { providerRecoveryAttempt, providerRecoveryTurnProven } from "@/lib/pipelines/hostRetirement";
 import { handoffQueue } from "./handoffQueueStore";
+
+/** Operations and launches of the removed external owner relay. */
+const RELAY_OWNER_PREFIX = "relay-owner-";
 import { blockingHostActivityFlags } from "./hostActivityFlags";
 import { runtimeIdleKillMatches } from "./contracts";
 import { settleNativeQueueEntry } from "./nativeQueueSettlement";
@@ -1122,21 +1115,18 @@ export async function bindStructuredDeliveryQueue(
       settled: (operationId: string) => {
         const snapshot = registry.deliverySnapshotForOperation(operationId);
         const receipt = operationId.startsWith("spawn_message_") ? registry.spawnReceipt(operationId.slice("spawn_message_".length)) : null;
-        const owner = snapshot.deliveryOperationOwners[operationId];
-        const delivery = owner ? snapshot.heldDeliveries[owner.deliveryId] : undefined;
-        const conversationId = delivery?.conversationId;
-        return !ownerRelaySpawnAuthorized(receipt?.clientAttemptId)
-          || !!conversationId && !ownerRelayOperationAuthorized(operationId, conversationId)
+        /* External owner relays are gone: their queued work never actuates. */
+        return operationId.startsWith(RELAY_OWNER_PREFIX) || !!receipt?.clientAttemptId?.startsWith(RELAY_OWNER_PREFIX)
           || sendIsSettled(snapshot, operationId);
       },
       diagnosticError: (...args: unknown[]) => spawnDiagnosticErrorForRegistry(registry, ...args),
       authorizeDispatch: (operationId: string, conversationId: string) => {
         authorizeAccountDispatch(conversationId);
-        if (!ownerRelayOperationAuthorized(operationId, conversationId))
+        if (operationId.startsWith(RELAY_OWNER_PREFIX))
           throw new StructuredSendRefusedError("owner relay continuation authorization revoked");
         if (!operationId.startsWith("spawn_message_")) return;
         const receipt = registry.spawnReceipt(operationId.slice("spawn_message_".length));
-        if (!ownerRelaySpawnAuthorized(receipt?.clientAttemptId))
+        if (receipt?.clientAttemptId?.startsWith(RELAY_OWNER_PREFIX))
           throw new StructuredSendRefusedError("owner relay first prompt authorization revoked");
       },
       seatRecipientAsync: async conversationId => {
@@ -1146,7 +1136,6 @@ export async function bindStructuredDeliveryQueue(
           id => lookup.canonicalConversationId(id as ViewerConversationId));
       },
       seatRecipient,
-      conversationRetired: conversationId => runtimeSwitchRetirementReason(conversationId, registry),
       /* Who may write to this conversation's engine right now (#1131): the
          evidence a `delivering` row is compared against before it is called
          abandoned, so a send another live executor is actuating is left to it. */
@@ -1214,9 +1203,6 @@ export async function bindStructuredDeliveryQueue(
         );
         if (!settled.acquired) throw new Error(REGISTRY_WRITER_BUSY);
         await acknowledgeTerminalProjection(client, [result.operationId]);
-        const recordedKey = settled.value?.clientMessageId ?? result.receipt.idempotencyKey;
-        const recorded = /^recorded-check:([a-f0-9]{64})(?:$|:)/.exec(recordedKey);
-        if (recorded) wakeRecordedChecks(recorded[1]);
         /* The board reads an operator message's delivery from the files
            projection (the card's needs-you and its first-message chip), so a
            settled delivery invalidates it now. Waiting for the next poll left
@@ -1240,12 +1226,8 @@ export async function bindStructuredDeliveryQueue(
     },
     hostResolver(registry, hosts),
     async (conversationId, expectedKey, onlyIfIdle, authority, providerRecovery) => {
-      if (providerRecovery && !onlyIfIdle) return false;
-      if (!onlyIfIdle && recordedHostHeld(conversationId)) {
-        await cancelRecordedHost(conversationId);
-        // Reconciliation of the original run precedes the host's signal ladder.
-        return false;
-      }
+      // Provider recovery retired pipeline stage hosts; no pipeline remains.
+      if (providerRecovery) return false;
       if (onlyIfIdle) {
         // Re-read the journal after admission and immediately before actuation.
         // Missing evidence leaves retirement deferred, with no process effects.
@@ -1254,26 +1236,9 @@ export async function bindStructuredDeliveryQueue(
       }
       let capturedRetirement: { root: ProcessIdentity; claimEpoch: number } | null = null;
       let controllerCapture: StructuredTerminationCapture | null = null;
-      let recoveryStartedAt: string | null = null;
-      let pipelineReader: Awaited<ReturnType<typeof pipelineRetirementReader>> | null = null;
-      const recoveryTarget = () => ({ conversationId, sessionId: expectedKey.sessionId, engine: expectedKey.engine,
-        agentPath: registry.readOnlySnapshot().entries[sessionKeyId(expectedKey)]?.artifactPath ?? null });
       const durableAuthority = async (): Promise<boolean> => {
         if (!onlyIfIdle) return true;
         if (!authority || stopped || state.activeQueue !== queue) return false;
-        recoveryStartedAt = null;
-        try { pipelineReader = await pipelineRetirementReader(); }
-        catch { pipelineReader = null; return false; }
-        if (providerRecovery) {
-          try {
-            const snapshot = registry.readOnlySnapshot();
-            const pipeline = findPipelineRecord(providerRecovery.pipelineId);
-            const attempt = providerRecoveryAttempt(pipeline ? [pipeline] : [], providerRecovery, recoveryTarget(),
-              id => resolveConversationAlias(snapshot, id as ViewerConversationId));
-            if (!attempt || !await providerRecoveryTurnProven(attempt, providerRecovery)) return false;
-            recoveryStartedAt = attempt.startedAt;
-          } catch { return false; }
-        }
         // Read the operation after preparation and native proof. Neither wait
         // may carry a superseded executor claim into the signal boundary.
         const result = await client.operationStatus(authority.operationId).catch(() => null);
@@ -1296,19 +1261,6 @@ export async function bindStructuredDeliveryQueue(
         const entry = snapshot.entries[sessionKeyId(expectedKey)];
         const conversation = registry.conversation(conversationId as ViewerConversationId);
         const generation = conversation?.generations.at(-1);
-        try {
-          if (!pipelineReader) return false;
-          const resolve = (id: string) => resolveConversationAlias(snapshot, id as ViewerConversationId);
-          const pipeline = providerRecovery ? findPipelineRecord(providerRecovery.pipelineId) : null;
-          const recoveryAttempt = providerRecovery
-            ? providerRecoveryAttempt(pipeline ? [pipeline] : [], providerRecovery, recoveryTarget(), resolve) : null;
-          if (providerRecovery && (!recoveryAttempt || !recoveryStartedAt || recoveryAttempt.startedAt !== recoveryStartedAt)) return false;
-          const target: RetirementTarget = {
-            conversations: conversationIdsResolvingTo(snapshot, resolve(conversationId) as ViewerConversationId),
-            sessionId: expectedKey.sessionId, agentPath: entry?.artifactPath ?? null,
-          };
-          if (pipelineReader(target, recoveryAttempt ? providerRecovery : undefined)) return false;
-        } catch { return false; }
         // Turn idleness cannot release a seat. Read designation and revocation
         // epochs together, afresh before each signal; silence defers retirement.
         const seats = readOrchestratorSeatRetirementEvidenceOrNull();
@@ -1521,7 +1473,7 @@ export async function bindStructuredDeliveryQueue(
     guardHosts,
     async (key, host) => hosts.get(sessionKeyId(key)) === host
       && (await state.terminateActiveHost?.(key) ?? false),
-    (id, since) => hasRuntimeSwitchKill(client, id, since, [], true), async request => {
+    (id, since) => operatorStoppedSince(client, id, since), async request => {
       const { enqueueStructuredMessage } = await import("./structuredMessageDelivery");
       const authorize = () => {
         if (stopped || state.activeQueue !== queue) throw new StructuredSendRefusedError("delivery controller changed during credit-guard recovery");
@@ -1942,7 +1894,6 @@ export async function bindStructuredDeliveryQueue(
         // The drain checks the current writer and host state before dispatch.
         deliveryState = nextDeliveryState;
         requestDrain();
-        if (publicationConversationId) wakeRecordedChecks(undefined, true, publicationConversationId);
       }
       const nextProjectedState = hostProjectionKey(state);
       const previous = publishChains.get(key) ?? Promise.resolve();
@@ -2016,7 +1967,6 @@ export async function bindStructuredDeliveryQueue(
     seatRegistration(key, registration);
     if (unpublishedLaunchHosts.get(key)?.host === item.host) unpublishedLaunchHosts.delete(key);
     requestDrain();
-    if (conversationId) wakeRecordedChecks(undefined, true, conversationId);
     return () => unregisterHost(key, item.host);
   };
   /* A carried-over host whose registration cannot commit yet — a producer-cursor
@@ -2941,11 +2891,43 @@ export async function terminateStructuredDeliveryHost(
   key: SessionKey,
   expected?: Readonly<ProcessIdentity>,
 ): Promise<boolean> {
-  const process = expected ?? (state.activeRegistry ? startupHostSnapshot(state.activeRegistry, key).entries[sessionKeyId(key)]?.structuredHost?.process : undefined);
-  if (!process) return await state.terminateActiveHost?.(key, expected) ?? false;
-  return withRecordedHostFence(process, async () => await state.terminateActiveHost?.(key, expected) ?? false);
+  return await state.terminateActiveHost?.(key, expected) ?? false;
 }
 
+
+/** Whether an authenticated operator stop, interrupt or kill of this
+    conversation was admitted at or after `since`. A stop whose authorship the
+    journal cannot prove fences the continuation by throwing. */
+async function operatorStoppedSince(client: Pick<RuntimeHostClient, "effectBatch" | "operationStatus">, conversationId: string, since: string): Promise<boolean> {
+  let cursor = 0;
+  while (true) {
+    const page = await client.effectBatch(["runtime.kill-boundary", "runtime.interrupt-boundary", "runtime.stop-boundary"], cursor);
+    for (const effect of page) {
+      if (effect.payload.conversationId !== conversationId || typeof effect.payload.operationId !== "string") continue;
+      const admittedAt = typeof effect.payload.admittedAt === "string" ? Date.parse(effect.payload.admittedAt) : NaN;
+      if (Number.isFinite(admittedAt) && admittedAt < Date.parse(since)) continue;
+      if (effect.payload.origin === "system") continue;
+      if (effect.payload.origin === "unknown") throw new Error("legacy stop authorship is unavailable; continuation is fenced");
+      if (effect.payload.origin === "operator" && (effect.payload.originAuthenticated === true || effect.payload.originAuthenticated === 1)
+        && typeof effect.payload.admittedAt === "string" && Number.isFinite(Date.parse(effect.payload.admittedAt))) {
+        if (Date.parse(effect.payload.admittedAt) >= Date.parse(since)) return true;
+        continue;
+      }
+      const receipt = (await client.operationStatus(effect.payload.operationId))?.receipt;
+      if (!receipt) throw new Error("runtime kill boundary has no retained receipt; continuation is fenced");
+      // Millisecond timestamps cannot order a tie; terminal kill wins it.
+      if (Date.parse(receipt.admittedAt ?? receipt.at) >= Date.parse(since)) {
+        if (receipt.origin === "system") continue;
+        if (receipt.origin !== "operator" || receipt.originAuthenticated !== true) throw new Error("runtime kill authorship is unavailable; continuation is fenced");
+        return true;
+      }
+    }
+    if (page.length < 100) return false;
+    const next = Math.max(...page.map(effect => effect.eventSeq));
+    if (!Number.isSafeInteger(next) || next <= cursor) throw new Error("runtime kill boundary page did not advance");
+    cursor = next;
+  }
+}
 
 /** Live observations only; history with no observation time never invents one. */
 export function observeDeliveryEcho(

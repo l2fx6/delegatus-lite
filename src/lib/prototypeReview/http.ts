@@ -19,7 +19,6 @@ import { runsElsewhere } from "@/lib/links/linked";
 import type { DecidePrototypeInput } from "./types";
 import { VIEWER_SPAWN_CAPABILITY_HEADER } from "@/lib/agent/spawnPolicy";
 import { canonicalProject } from "@/lib/projects/aliases";
-import { postPrototypeReviewToTelegram } from "./telegramPost";
 
 export function prototypeFailure(error: unknown, route = "prototype review"): NextResponse {
   const ambiguous = error instanceof PrototypeError && (error as { code?: string }).code === "short_id_ambiguous";
@@ -43,18 +42,11 @@ function resendTarget(request: NextRequest, reviewId: unknown, world: PrototypeW
   if (task) taskForPrototype(task.id, caller, true);
   return { caller, round };
 }
-export async function resendTelegramPOST(request: NextRequest, world: PrototypeWorld = prototypeWorld): Promise<NextResponse> {
+/** Telegram posting is removed in lite: a resend is refused, reviews live on the web board only. */
+export async function resendTelegramPOST(request: NextRequest, _world: PrototypeWorld = prototypeWorld): Promise<NextResponse> {
   const rejected = rejectCrossOrigin(request); if (rejected) return rejected;
   const anonymous = refuseAnonymous(teamActor(request)); if (anonymous) return anonymous;
-  try {
-    const body = await request.json();
-    const { round } = resendTarget(request, body?.reviewId, world);
-    if (typeof body.clientRequestId !== "string" || !body.clientRequestId.trim() || body.clientRequestId.length > 200) throw new PrototypeError("clientRequestId is required");
-    if (round.decision) throw new PrototypeError("Рішення вже збережено. Щоб доставити відповідь поточному координатору, натисніть «Надіслати ще раз» біля стану доставки рішення.", 409);
-    const key = `${round.id}:resend:${body.clientRequestId.trim()}`;
-    const telegramPost = await postPrototypeReviewToTelegram(round, key);
-    return NextResponse.json({ reviewId: round.id, telegramPost }, { headers: { "cache-control": "private, no-store" } });
-  } catch (error) { return prototypeFailure(error, "POST /api/prototype-reviews/telegram"); }
+  return prototypeFailure(new PrototypeError("Telegram is not available; the review is on the board", 410), "POST /api/prototype-reviews/telegram");
 }
 /** The project whose designated orchestrator is calling, or null. Only that
     seat may ask without a task (docs/design/operator-decision-forms.md §2.1). */
@@ -151,7 +143,6 @@ export async function publishPOST(request: NextRequest,world: PrototypeWorld = p
       critic = gate.pass;
     }
     const round = await publishPrototype(input,taskId,stage?.source ?? { conversationId: caller.conversationId },seat,critic);
-    await postPrototypeReviewToTelegram(round);
     return NextResponse.json({ reviewId: round.id, taskId, project: round.project, title: round.title, variants: round.variants.length,
       ...(round.critic ? { critic: { stageId: round.critic.stageId, attempt: round.critic.attempt, outcome: round.critic.outcome } } : {}),
       ...(round.questions ? { questions: round.questions.length } : {}),

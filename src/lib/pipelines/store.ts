@@ -28,7 +28,7 @@ export function findPipelineRecord(_pipelineId: string): Pipeline | null { retur
 export function pipelineDeliveryLookup(_query: { requestKey: string } | { repository: string; branch: string; active?: boolean }): Pipeline | null { return null; }
 export function isStoredPipeline(_value: unknown): _value is Pipeline { return false; }
 export function pipelineRequiresNewerReader(_id: string): boolean { return false; }
-export function pipelineRevision(pipeline: Pipeline): string { return `${pipeline.id}:${pipeline.updatedAt ?? ""}`; }
+export function pipelineRevision(pipeline: Pipeline): string { return `${pipeline.id}:${pipeline.createdAt}`; }
 
 export function pipelineRegistryHealth(): RegistryRecordIssue[] { return []; }
 export async function pipelineRegistryHealthAsync(): Promise<RegistryRecordIssue[]> { return []; }

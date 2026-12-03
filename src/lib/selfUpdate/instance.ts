@@ -7,8 +7,8 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 
 import { agentRegistry } from "@/lib/agent/registry";
-import { identityAlive, livenessProbe } from "@/lib/agent/accountLiveness";
-import { headlessRoundProcess, productionLivenessSources, type AgentLivenessSources } from "@/lib/lifecycle/liveness";
+import { identityAlive } from "@/lib/agent/accountLiveness";
+import { productionLivenessSources, type AgentLivenessSources } from "@/lib/lifecycle/liveness";
 import { activityProcessReader } from "@/lib/lifecycle/agentActivityProcesses";
 import { censusIndex, ownerProcessAlive, registryOwners, rowKeyId, type OwnerlessRecord, type RecordedOwner } from "@/lib/lifecycle/owners";
 import type { EngineHost, HostState } from "@/lib/runtime/engineHost";
@@ -17,14 +17,11 @@ import { captureProcessIdentity, type ProcessIdentity } from "@/lib/processIdent
 import type { Engine } from "@/lib/types";
 import { activeOrchestratorSeats } from "@/lib/orchestrator/seats";
 import { viewerOwnProjectKeys } from "@/lib/monitor/seatTickSources";
-import { flowPipelineController } from "@/lib/pipelines/controller";
 import { seatTickIdle } from "@/lib/monitor/seatTickController";
-import { requestPipelineTick } from "@/lib/pipelines/controllerSignal";
 import { readRuntimeSession, runtimeHostClient } from "@/lib/runtime/client";
 import { kickStructuredDeliveryQueue } from "@/lib/runtime/structuredDeliverySignal";
 import type { RuntimeEvent, RuntimeReplay, RuntimeSession, ViewerDeploymentStatus } from "@/lib/runtime/contracts";
 import { loadPipelinesForList } from "@/lib/pipelines/store";
-import { loadFlows } from "@/lib/flows/store";
 import { listPresence } from "@/lib/view/presenceStore";
 import { requestViewerDeployment } from "@/lib/runtime/deploymentRuntime";
 import { stateDir, statePath } from "@/lib/configDir";
@@ -322,7 +319,6 @@ export function ownerCensusReader(
     base ??= sources();
     const liveness = probeSources(base);
     const registry = liveness.registrySnapshot();
-    const flows = liveness.flows?.() ?? [];
     const probe = liveness.probe;
     const workProcesses = liveness.workProcesses ?? activityProcessReader(liveness.now());
     const held = heldHosts();
@@ -358,7 +354,7 @@ export function ownerCensusReader(
         page = await readEvents(cursor);
       }
     })());
-    const census = registryOwners(registry, flows, probe, { identity: viewer(), heldKeys: held });
+    const census = registryOwners(registry, probe, { identity: viewer(), heldKeys: held });
     const index = censusIndex(registry);
     const tails = new Map<string, Promise<TailReading | null>>();
     const engines = new Map<string, Engine>();
@@ -580,8 +576,8 @@ export function ownerCensusReader(
 }
 
 /**
- * The liveness sources as one probe consumes them: the registry and the flows
- * are read once for all the owners of one probe, and afresh by the next.
+ * The liveness sources as one probe consumes them: the registry is read once
+ * for all the owners of one probe, and afresh by the next.
  */
 function probeSources(base: AgentLivenessSources): AgentLivenessSources {
   const once = <T>(read: () => T): (() => T) => {
@@ -592,7 +588,6 @@ function probeSources(base: AgentLivenessSources): AgentLivenessSources {
     ...base,
     registrySnapshot: once(base.registrySnapshot),
     pipelines: () => [],
-    ...(base.flows ? { flows: once(base.flows) } : {}),
   };
 }
 
@@ -645,7 +640,6 @@ export function productionDeps(env: Readonly<Record<string, string | undefined>>
       port: Number.isInteger(port) && port > 0 ? port : null,
       startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString(),
     },
-    requestPipelineTick,
     kickDeliveryQueue: kickStructuredDeliveryQueue,
     updateProject: () => viewerOwnProjectKeys()[0] ?? "Delegatus",
     quiet: {
@@ -659,7 +653,7 @@ export function productionDeps(env: Readonly<Record<string, string | undefined>>
       // Admitted work by identity. The journal is left out on purpose: every
       // event of a turn already running moves it, so it cannot fence new work.
       dispatchVersion: () => createHash("sha256")
-        .update(JSON.stringify([...registryAdmissionEvidence(agentRegistry().readOnlySnapshot()), flowPipelineController().idle(), seatTickIdle()]))
+        .update(JSON.stringify([...registryAdmissionEvidence(agentRegistry().readOnlySnapshot()), seatTickIdle()]))
         .digest("hex"),
       runtimeSnapshot: async () => {
         const client = runtimeHostClient();
@@ -668,11 +662,8 @@ export function productionDeps(env: Readonly<Record<string, string | undefined>>
       },
       owners: ownerCensusReader(),
       pipelines: loadPipelinesForList,
-      flows: () => loadFlows(),
-      reviewerProcess: (round) => headlessRoundProcess(round, livenessProbe()),
       seats: () => activeOrchestratorSeats().filter((seat): seat is typeof seat & { conversationId: string } => !!seat.conversationId),
       controllerBusyReason: async () => {
-        if (!(await import("@/lib/pipelines/controller")).flowPipelineController().idle()) return "pipeline-controller";
         return (await import("@/lib/monitor/seatTickController")).seatTickIdle() ? null : "seat-tick";
       },
       presence: listPresence,

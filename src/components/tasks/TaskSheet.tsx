@@ -44,7 +44,7 @@ function NewTaskView({
 
   const save = async (overrideText?: string) => {
     const payloadText = (overrideText ?? composer.textRef.current).trim();
-    if (composer.busy || composer.voiceSending) return;
+    if (composer.busy) return;
     if (!payloadText) {
       composer.setStatus({ kind: "err", text: t("tasks.composerNeedsText") });
       return;

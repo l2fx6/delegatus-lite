@@ -1646,8 +1646,6 @@ export class RuntimeJournal {
           this.recentEntityValues<RuntimeOperationReceipt>("operation", 100),
         ).map((receipt) => this.presentReceipt(runtimePresentationReceipt(receipt))),
         edges: this.snapshotEdgeValues(now),
-        flows: this.scopedValues<RuntimeSnapshot["flows"][number]["value"]>("flow"),
-        workflows: this.scopedValues<RuntimeSnapshot["workflows"][number]["value"]>("workflow"),
         tasks: this.scopedValues<RuntimeSnapshot["tasks"][number]["value"]>("task"),
         deployments: this.snapshotDeploymentValues(),
       };

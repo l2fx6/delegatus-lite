@@ -1,4 +1,4 @@
-import type { Flow } from "@/lib/reviewHistory/types";
+import type { Flow } from "@/lib/review/directReviewGrouping";
 import type { Pipeline } from "@/lib/pipelines/types";
 import type { BoardTask } from "@/lib/tasks/types";
 

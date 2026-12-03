@@ -11,14 +11,13 @@ const placements = (surface: HeaderSurface): HeaderItem[] => {
 };
 /* Variant 3's presses from the closed menu: its first level is two, Settings and Help are three. */
 const VARIANT_3_PRESSES: Record<HeaderItem, number> = {
-  activity: 2, team: 2, qr: 2, update: 2, signOut: 2,
-  language: 3, push: 3, sound: 3, awake: 3, memory: 3, memorySource: 3, key: 3, mapping: 3, workers: 3, dictation: 3, voice: 3, linked: 3, relay: 3, ping: 3, guide: 3, walk: 3,
+  team: 2, qr: 2, update: 2, signOut: 2,
+  language: 3, push: 3, sound: 3, awake: 3, memory: 3, memorySource: 3, key: 3, mapping: 3, workers: 3, linked: 3, ping: 3, guide: 3, walk: 3,
   /* New with `delegatus stop --all`: two presses at rest on the desktop, three in the phone's Settings. */
   stop: 3,
 };
 /* Where the phone keeps what its menu does not hold: the drawer header and the Team page. */
 const PHONE_ELSEWHERE: HeaderItem[] = ["language", "qr", "push", "signOut"];
-/* Every voice settings entry is reachable on both surfaces. */
 const DESKTOP_ONLY: HeaderItem[] = [];
 /* The desktop keeps the device rows in the board's ⋯. */
 const DESKTOP_ELSEWHERE: HeaderItem[] = ["sound", "awake"];
@@ -35,9 +34,9 @@ for (const surface of ["desktop", "phone"] as const) {
     for (const item of placements(surface)) expect(headerHome(surface, item)!.presses).toBeLessThanOrEqual(VARIANT_3_PRESSES[item]);
   });
 
-  test(`${surface}: the three icon cells are variant 2's, and variant 3's rows for the same places are gone`, () => {
-    expect(HEADER_LAYOUTS[surface].cells).toEqual(["activity", "team", "update"]);
-    expect(HEADER_LAYOUTS[surface].rows.filter((row) => row.kind === "item").map((row) => row.kind === "item" && row.item)).not.toContain("activity");
+  test(`${surface}: the icon cells are variant 2's, and variant 3's rows for the same places are gone`, () => {
+    expect(HEADER_LAYOUTS[surface].cells).toEqual(["team", "update"]);
+    expect(HEADER_LAYOUTS[surface].rows.filter((row) => row.kind === "item").map((row) => row.kind === "item" && row.item)).not.toContain("team");
     expect(headerHome(surface, "memory")!.where).toBe("settings");
     expect(headerHome(surface, "key")!.where).toBe("settings");
     expect(headerHome(surface, "workers")).toEqual({ where: "settings", presses: 3 });

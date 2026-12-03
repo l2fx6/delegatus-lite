@@ -1,6 +1,5 @@
 "use client";
 
-import { rowStateWord } from "@/components/mobile/mobileBoardModel";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 
 import { useLocale } from "@/lib/i18n";
@@ -8,6 +7,7 @@ import { RoleEmblem, frameRoleName } from "@/components/RoleFrameMark";
 
 import { hostedSheetEdge, setHostedColumnLeft, useHostedSheetEdge } from "../shellLayout";
 import { ChevronRight, CloseGlyph, MaximizeGlyph } from "./kanbanGlyphs";
+import { memberStateWord } from "./memberState";
 import type { OpenAgent } from "./openAgents";
 
 /**
@@ -202,7 +202,7 @@ export function OpenAgentsList({ agents, current, onJump, onClose, onCloseAll, o
       <ol ref={listRef} className="or-list">
         {agents.map((agent, index) => {
           const role = frameRoleName(t, agent.role);
-          const state = agent.stateWord ?? rowStateWord(t, { key: agent.state, activity: agent.activity, settledLaunch: agent.settledLaunch });
+          const state = memberStateWord(t, { key: agent.state, activity: agent.activity, settledLaunch: agent.settledLaunch });
           const label = agent.card ? `${agent.name} · ${agent.card}` : agent.name;
           return (
             <li key={agent.key} className="or-seg" data-role={agent.role} data-open-agent={agent.key} data-current={current === agent.key ? "" : undefined}>

@@ -1,18 +1,133 @@
-import { CONTROL_SELECTOR, intersectionArea, Occupancy, type Rect, type Size } from "@/lib/voiceCompanion/placement";
-
-import { createPageVisibilityGuard } from "./voiceCompanion/pageVisibility";
-
 /**
  * Where the caption stack stands (docs/design/sound-captions.md §5): on the
  * page's right edge, under the question toast, on the first place that keeps
- * clear of every line of text and every control, the way the voice popup keeps
- * to a free place. The geometry here is pure; `readObstacles` reads the page.
+ * clear of every line of text and every control. The geometry here is pure; `readObstacles` reads the page.
  *
  * A stack that fits nowhere folds its oldest toasts, newest kept: an old
  * caption is the one whose sound was heard longest ago. With no place free for
  * the `keep` newest (2 in a wide window, 1 in a narrow one), it takes the place
  * that covers the least.
  */
+
+/* ---- Geometry helpers (moved here with the voice companion's removal) ---- */
+
+export interface Rect { x: number; y: number; width: number; height: number }
+export interface Size { width: number; height: number }
+
+/** What counts as a control the stack must not cover. */
+const CONTROL_SELECTOR = [
+  "a[href]", "button", "input", "select", "textarea", "summary", "[contenteditable='true']", "[draggable='true']",
+  "[role='button']", "[role='link']", "[role='tab']", "[role='menuitem']", "[role='switch']", "[role='checkbox']", "[role='option']",
+  "[role='separator']", "[role='slider']", "[role='scrollbar']",
+].join(",");
+
+export function intersectionArea(a: Rect, b: Rect): number {
+  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  return width > 0 && height > 0 ? width * height : 0;
+}
+
+/**
+ * What a set of rectangles covers, as a summed-area table over 2 px cells: whether a rectangle meets any of
+ * them is then four reads, however many there are. A cell any rectangle reaches into counts as covered, and a
+ * place counts every cell it reaches into, so a place may be refused for a rectangle up to 2 px away from it
+ * and is never allowed over one.
+ */
+class Occupancy {
+  static readonly CELL = 2;
+  private readonly table: Int32Array;
+  private readonly columns: number;
+  private readonly rows: number;
+  constructor(viewport: Size, rects: readonly Rect[]) {
+    const cell = Occupancy.CELL;
+    const columns = Math.max(0, Math.ceil(viewport.width / cell));
+    const rows = Math.max(0, Math.ceil(viewport.height / cell));
+    this.columns = columns;
+    this.rows = rows;
+    const mask = new Uint8Array(columns * rows);
+    for (const rect of rects) {
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      const x0 = Math.max(0, Math.floor(rect.x / cell));
+      const x1 = Math.min(columns, Math.ceil((rect.x + rect.width) / cell));
+      const y0 = Math.max(0, Math.floor(rect.y / cell));
+      const y1 = Math.min(rows, Math.ceil((rect.y + rect.height) / cell));
+      if (x1 <= x0 || y1 <= y0) continue;
+      for (let y = y0; y < y1; y += 1) mask.fill(1, y * columns + x0, y * columns + x1);
+    }
+    const stride = columns + 1;
+    const table = new Int32Array(stride * (rows + 1));
+    for (let y = 0; y < rows; y += 1) {
+      let sum = 0;
+      for (let x = 0; x < columns; x += 1) {
+        sum += mask[y * columns + x]!;
+        table[(y + 1) * stride + x + 1] = table[y * stride + x + 1]! + sum;
+      }
+    }
+    this.table = table;
+  }
+  /** Whether the rectangle at `x`, `y` of `width` by `height` meets none of the rectangles. */
+  free(x: number, y: number, width: number, height: number): boolean {
+    const cell = Occupancy.CELL;
+    if (width <= 0 || height <= 0) return true;
+    const x0 = Math.max(0, Math.floor(x / cell));
+    const x1 = Math.min(this.columns, Math.ceil((x + width) / cell));
+    const y0 = Math.max(0, Math.floor(y / cell));
+    const y1 = Math.min(this.rows, Math.ceil((y + height) / cell));
+    if (x1 <= x0 || y1 <= y0) return true;
+    const stride = this.columns + 1;
+    const table = this.table;
+    return table[y1 * stride + x1]! - table[y0 * stride + x1]! - table[y1 * stride + x0]! + table[y0 * stride + x0]! === 0;
+  }
+}
+
+/** A per-read cache. Reading a skipped descendant's computed style can force the
+ * browser to resolve its whole card before content-visibility has settled.
+ * Resolve ancestors first and stop at an offscreen paint-containing box. */
+function createPageVisibilityGuard(): (element: Element) => boolean {
+  const visible = new Map<Element, boolean>();
+  const styles = new Map<Element, CSSStyleDeclaration>();
+  const boxes = new Map<Element, DOMRect>();
+  const styleOf = (element: Element) => {
+    let style = styles.get(element);
+    if (!style) { style = getComputedStyle(element); styles.set(element, style); }
+    return style;
+  };
+  const boxOf = (element: Element) => {
+    let box = boxes.get(element);
+    if (!box) { box = element.getBoundingClientRect(); boxes.set(element, box); }
+    return box;
+  };
+  const intersectsView = (element: Element) => {
+    const box = boxOf(element);
+    let left = Math.max(0, box.left), top = Math.max(0, box.top);
+    let right = Math.min(innerWidth, box.right), bottom = Math.min(innerHeight, box.bottom);
+    for (let parent = element.parentElement; parent && right > left && bottom > top; parent = parent.parentElement) {
+      const style = styleOf(parent);
+      if (style.display === "contents" || (style.overflowX === "visible" && style.overflowY === "visible")) continue;
+      const clip = boxOf(parent);
+      left = Math.max(left, clip.left); right = Math.min(right, clip.right);
+      top = Math.max(top, clip.top); bottom = Math.min(bottom, clip.bottom);
+    }
+    return right > left && bottom > top;
+  };
+  const read = (element: Element): boolean => {
+    const cached = visible.get(element);
+    if (cached !== undefined) return cached;
+    let shown = !element.parentElement || read(element.parentElement);
+    if (shown) {
+      const style = styleOf(element);
+      shown = style.display !== "none" && style.contentVisibility !== "hidden";
+      // These boxes apply the paint containment implied by content-visibility.
+      // Contents/inline/table-internal wrappers can have descendants outside their own box.
+      if (shown && style.contentVisibility === "auto" && /^(block|flow-root|flex|grid|inline-block|inline-flex|inline-grid|list-item)$/.test(style.display)) {
+        shown = intersectsView(element);
+      }
+    }
+    visible.set(element, shown);
+    return shown;
+  };
+  return read;
+}
 
 /** A rectangle the stack keeps off, with what covering it costs: a control weighs more than a line of text. */
 export interface Obstacle extends Rect { weight: number }

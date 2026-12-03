@@ -57,7 +57,6 @@ test("global client cache serves stale rows while revalidation patches changed f
   expect(second.files[0]).toBe(first.files[0]);
   expect(second.files[1]).not.toBe(first.files[1]);
   expect(second.pipelines).toBe(first.pipelines);
-  expect(second.workflows).toBe(first.workflows);
   expect(second.tasks).toBe(first.tasks);
 });
 
@@ -390,7 +389,6 @@ test("a global 304 restores its exact cached membership and values", async () =>
 
   const restored = await cache.revalidate();
   expect(restored.files.map((entry) => entry.title)).toEqual(["Global 1", "Restored"]);
-  expect(restored.flows.map((flow) => flow.id)).toEqual(["flow-restored"]);
   expect(restored.tasks.map((task) => task.id)).toEqual(["task-restored"]);
   expect(restored.requestScope).toBe("/api/files?view=summary");
 });

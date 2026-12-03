@@ -74,7 +74,6 @@ export function ForkKeysHost() {
       const digit = digitOf(event);
       let go: Parameters<typeof sendPaletteEvent>[0] | null = null;
       if (isKey(event, "o")) go = { action: "go", to: { kind: "overview" } };
-      else if (isKey(event, "a")) go = { action: "go", to: { kind: "activity" } };
       else if (isKey(event, "s")) go = { action: "open", mode: "settings" };
       else if (digit) go = { action: "go", to: { kind: "project", index: digit - 1 } };
       if (!go) return;

@@ -1,4 +1,3 @@
-import { stagePosition } from "@/components/mobile/mobileChatState";
 import type { DismissalSubjectRequest, DismissalTarget } from "@/lib/attention/dismissalTypes";
 import type { TFunction } from "@/lib/i18n";
 import { drawnLaneMovement } from "@/lib/pipelines/laneMovement";
@@ -102,7 +101,9 @@ export function needsYouEntryRole(entry: MobileAttentionEntry, pipelines: readon
   }
   const { file, reason } = entry.item;
   if (reason.kind === "decision") return "orchestrator";
-  return conversationFrameRole({ stage: stageRole(stagePosition(pipelines, file.path)?.stage ?? null), file });
+  /* No pipeline stage holds a conversation in the lite build: its own spawn role decides. */
+  void pipelines;
+  return conversationFrameRole({ stage: null, file });
 }
 
 /** A stage's role as the role frames read it: the one it was declared with,

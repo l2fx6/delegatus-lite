@@ -186,11 +186,7 @@ function optimistic(answer: SeatTickSettingsAnswer, change: SeatTickChange): Sea
       ...(change.curation.enabled !== undefined ? { enabled: change.curation.enabled } : {}),
       ...(typeof change.curation.intervalHours === "number" ? { intervalHours: change.curation.intervalHours } : {}),
       ...(change.curation.intervalHours === null ? { intervalHours: answer.curation.defaultIntervalHours } : {}) } } : {}),
-    ...(answer.release && change.release ? { release: { ...answer.release,
-      ...(typeof change.release.enabled === "boolean" ? { enabled: change.release.enabled } : {}),
-      ...(typeof change.release.askBeforePublish === "boolean" ? { askBeforePublish: change.release.askBeforePublish } : {}),
-      ...(typeof change.release.minChanges === "number" ? { minChanges: change.release.minChanges } : {}),
-      ...(typeof change.release.minGapHours === "number" ? { minGapHours: change.release.minGapHours } : {}) } } : {}),
+
     ...(answer.autoRotate && change.autoRotate ? { autoRotate: { ...answer.autoRotate,
       ...(change.autoRotate.enabled !== undefined ? { enabled: change.autoRotate.enabled } : {}),
       ...(typeof change.autoRotate.thresholdPercent === "number" ? { thresholdPercent: change.autoRotate.thresholdPercent } : {}),

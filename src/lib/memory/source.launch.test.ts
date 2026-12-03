@@ -6,7 +6,6 @@ import path from "node:path";
 import { applyClaudeSpawnPolicy } from "@/lib/agent/spawnPolicy";
 import { freshSpecFor, resumeSpecForSession, withSpawnCapability } from "@/lib/agent/cli";
 import { reviewerCommand } from "@/lib/agent/headless";
-import { buildEphemeralCommand } from "@/lib/agent/ephemeral";
 import { parseCodexFeatures, setCodexFeatureReaderForTest, codexNativeMemoryEnabled } from "@/lib/agent/codexSpawnPolicy";
 import { accountTerminalCommand } from "@/lib/accounts/terminalLaunch";
 import { createManagedClaudeAccount } from "@/lib/accounts/claude";
@@ -81,7 +80,7 @@ test.each([...SOURCE_STATES])("%s: Claude policy, terminal specs, account termin
   expect(review.env?.CLAUDE_CODE_DISABLE_AUTO_MEMORY).toBe("1");
 });
 
-test.each([...SOURCE_STATES])("%s: Codex fresh/resume terminals, accounts, thread config and ephemeral runs", async state => {
+test.each([...SOURCE_STATES])("%s: Codex fresh/resume terminals, accounts, thread config and reviewer runs", async state => {
   const home = path.join(root, "codex"); fs.mkdirSync(home);
   fs.writeFileSync(path.join(home, "config.toml"), "[features]\nmemories = true\n[mcp_servers]\n");
   fs.writeFileSync(path.join(home, "auth.json"), "{}");
@@ -102,10 +101,6 @@ test.each([...SOURCE_STATES])("%s: Codex fresh/resume terminals, accounts, threa
     expect(await codexNativeMemoryEnabled(home, true, cleanMemory)).toBe(!(off || cleanMemory));
   }
   for (const kind of ["legacy", "managed"] as const) expect(accountTerminalCommand("codex", { kind, home }).includes("features.memories=false")).toBe(off);
-  const runDir = path.join(root, "run"); fs.mkdirSync(runDir);
-  const run = buildEphemeralCommand({ key: "fixture", engine: "codex", model: "fixture", effort: "low", account: { engine: "codex", accountId: "fixture", home, env: { NODE_ENV: "test" } } as never,
-    ["prompt"]: "Fixture", schema: { type: "object" }, runDir, hardCapMs: 60_000 });
-  expect(run.args.slice(run.args.indexOf("memories") - 1, run.args.indexOf("memories") + 1)).toEqual(["--disable", "memories"]);
   const reviewer = reviewerCommand({ engine: "codex", model: "fixture", effort: "high" } as never, "Review fixture", path.join(root, "review.txt"), root, { home, managed: false });
   expect(reviewer.args.slice(reviewer.args.indexOf("memories") - 1, reviewer.args.indexOf("memories") + 1)).toEqual(["--disable", "memories"]);
 });

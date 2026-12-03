@@ -9,7 +9,6 @@ import { sessionKeyId } from "@/lib/agent/sessionKey";
 import type { ProcessIdentity } from "@/lib/processIdentity";
 import type { SessionKey } from "@/lib/agent/sessionKey";
 
-import type { PipelineSwitchFence } from "@/lib/pipelines/runtimeSwitchFence";
 import type { StructuredReconfigureEffect } from "./structuredDeliveryQueue";
 import { recoverDeadStructuredConversation } from "./structuredRecovery";
 
@@ -96,8 +95,6 @@ export interface StructuredReconfigureDependencies {
   releaseHost?: (key: SessionKey) => Promise<boolean>;
   recover?: typeof recoverDeadStructuredConversation;
   ownsOperation?: () => Promise<boolean>;
-  /** The pipeline switch that issued this operation, or null for a conversation's own reconfigure. */
-  pipelineSwitch?: (operationId: string) => PipelineSwitchFence | null | Promise<PipelineSwitchFence | null>;
   migrate?: (
     conversationId: ViewerConversationId,
     targetAccountId: string,
@@ -110,12 +107,6 @@ export interface StructuredReconfigureDependencies {
       claims on the predecessor go back to holds the switch carries, so the
       switch never waits for a message that waits for it. */
   carriedSends?: readonly string[];
-}
-
-async function readPipelineSwitch(operationId: string): Promise<PipelineSwitchFence | null> {
-  if (!operationId.startsWith("pswitch-")) return null;
-  const { pipelineSwitchFence } = await import("@/lib/pipelines/runtimeSwitchFence");
-  return pipelineSwitchFence(operationId);
 }
 
 async function validateAccountAuthentication(engine: "claude" | "codex", accountId: string): Promise<void> {
@@ -144,10 +135,8 @@ async function migrateConversation(
   );
 }
 
-/* A pipeline switch names its speed exactly, so a tier the profile already held never outlives the choice. */
-function profilePatch(effect: StructuredReconfigureEffect, fence: PipelineSwitchFence | null) {
-  return { model: effect.model, effort: effect.effort, fast: effect.fast,
-    ...(fence && fence.serviceTier !== undefined ? { serviceTier: fence.serviceTier } : {}) };
+function profilePatch(effect: StructuredReconfigureEffect) {
+  return { model: effect.model, effort: effect.effort, fast: effect.fast };
 }
 
 function failureMessage(error: unknown): string {
@@ -176,7 +165,6 @@ export async function applyStructuredReconfigure(
   const inheritedApplyingOperation = conversation.reconfigure?.status === "applying";
 
   if (!await ownsOperation()) throw new StructuredReconfigureSupersededError();
-  const fence = await (dependencies.pipelineSwitch ?? readPipelineSwitch)(effect.operationId);
   /* Off the loop (docs/design/delivery-progress-and-drain.md, C3): it binds
      the conversation's kept deliveries. Refused, nothing changed, and the
      queue keeps the switch listed for its next pass. */
@@ -184,7 +172,7 @@ export async function applyStructuredReconfigure(
     () => registry.claimConversationReconfigure(conversationId, {
       operationId: effect.operationId,
       revision: effect.eventSeq,
-      profile: profilePatch(effect, fence),
+      profile: profilePatch(effect),
       ...(effect.previousProfile ? { previousProfile: effect.previousProfile } : {}),
       ...(effect.accountId ? { accountId: effect.accountId } : {}),
     }));
@@ -236,21 +224,14 @@ export async function applyStructuredReconfigure(
       }
     },
     releaseHost: release,
-    /* The project may drop an account while a host is being released: every
-       recovery this operation asks for, the restorations after a failure
-       included, asks the pipeline again about the account it would start on. */
-    ...(fence ? { authorizeAccount: (accountId: string | null) => fence.authorize(accountId) } : {}),
   });
 
-  /* A pipeline's project may have dropped the target account since the switch
-     was admitted: asked here, before anything is released or launched. */
-  if (switchingAccount || fence) {
+  /* The target account must still authenticate and resolve: asked here,
+     before anything is released or launched. */
+  if (switchingAccount) {
     try {
-      fence?.authorize();
-      if (switchingAccount) {
-        await (dependencies.validateAccount ?? validateAccountAuthentication)(engine as "claude" | "codex", targetAccountId!);
-        (dependencies.resolveAccount ?? accountManager.resolveSpawn)(engine, targetAccountId);
-      }
+      await (dependencies.validateAccount ?? validateAccountAuthentication)(engine as "claude" | "codex", targetAccountId!);
+      (dependencies.resolveAccount ?? accountManager.resolveSpawn)(engine, targetAccountId);
     } catch (error) {
       await settle("failed", error);
       if (inheritedApplyingOperation) {
@@ -390,7 +371,7 @@ export async function applyStructuredReconfigure(
         registry,
         ownsOperation,
         effect.operationId,
-        fence ? () => fence.authorize() : undefined,
+        undefined,
       );
       const owner = registry.conversation(conversationId)?.reconfigure;
       if (ownerCancelled()) throw new StructuredReconfigureCancelledError();

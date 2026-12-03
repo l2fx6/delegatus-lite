@@ -4,7 +4,6 @@ import { assertProactiveTaskExecution, proactiveConversationTaskIds, proactiveCo
 import { startupHostSnapshot } from "./startupSnapshot";
 import { operatorDecisionFormsRequired } from "@/lib/orchestrator/operatorDecisionForms";
 import { stageGitEnvironment } from "./stageGitEnvironment";
-import { ownerRelaySpawnAuthorized } from "@/lib/externalRelay/ownerAuthority";
 import { DEPLOY_ADMISSION_BUDGET_MS, structuredSetupStartedAt } from "./admissionBudget";
 import { assertSpawnMemoryAvailable } from "@/lib/agent/spawnMemory";
 import { spawnDiagnosticErrorFor } from "@/lib/agent/spawnDiagnostics";
@@ -1030,7 +1029,7 @@ async function actuateQueuedPinnedSpawn(
   assertActive();
   const currentTime = (options.now ?? Date.now)();
   if (!queued || Date.parse(queued.retryAt) > currentTime) return receipt;
-  if (!ownerRelaySpawnAuthorized(receipt.clientAttemptId))
+  if (receipt.clientAttemptId?.startsWith("relay-owner-"))
     return failQueuedPinnedSpawn(registry, receipt, "owner relay queued launch authorization revoked");
   let curatorAuthorize: () => void;
   try {
@@ -1112,7 +1111,7 @@ async function actuateQueuedPinnedSpawn(
       `pinned account is unavailable: ${admission.reason}`,
     );
   }
-  if (!ownerRelaySpawnAuthorized(receipt.clientAttemptId))
+  if (receipt.clientAttemptId?.startsWith("relay-owner-"))
     return failQueuedPinnedSpawn(registry, admissionClaim.receipt, "owner relay queued launch authorization revoked");
   let response: SpawnResponse | null = null;
   let tmuxImagePaths: string[] = [];
@@ -1160,7 +1159,7 @@ async function actuateQueuedPinnedSpawn(
         ...(claimedQueue.admissionDeadlineAt ? { admissionRetryMs: 0 } : {}),
         authorize: () => {
           assertActive();
-          if (!ownerRelaySpawnAuthorized(receipt.clientAttemptId))
+          if (receipt.clientAttemptId?.startsWith("relay-owner-"))
             throw new Error("owner relay queued launch authorization revoked");
           curatorAuthorize();
         },

@@ -3,13 +3,11 @@
 import { useEffect, useRef, useState } from "react";
 
 import { type EngineAccountsState, useEngineAccounts } from "@/hooks/useEngineAccounts";
-import { useIsMobile } from "@/hooks/useIsMobile";
 import { useLocale } from "@/lib/i18n";
 
 import { AccountsPanel, type ProjectAccountContext } from "./AccountsPanel";
 import { ChevronDown, Loader2 } from "./icons";
 import { BAR_CONTROL, BAR_MENU_ROW, BAR_OUTLINED } from "./ProjectBar";
-import { getMobileNav } from "./mobile/mobileNav";
 import { engineTintOf } from "./utils";
 
 const ENGINE_LABEL: Record<"claude" | "codex", string> = { claude: "Claude", codex: "Codex" };
@@ -35,12 +33,7 @@ const TRIGGER_CLASS: Record<EngineAccountSwitchAppearance, string> = {
  * the accessible name.
  */
 export function EngineAccountSwitch({ engine, projectContext, appearance }: { engine: "claude" | "codex"; projectContext?: ProjectAccountContext; appearance?: EngineAccountSwitchAppearance }) {
-  const isMobile = useIsMobile();
-  /* The phone has one accounts surface (mobile v2 lane 9, README §4.8): the
-     Accounts & limits screen. The trigger pushes it instead of floating the
-     desktop dialog over whatever the operator is looking at. */
-  const openScreen = isMobile ? () => getMobileNav().push({ kind: "accounts" }) : undefined;
-  return <EngineAccountSwitchControl state={useEngineAccounts(engine)} projectContext={projectContext} onOpenScreen={openScreen} appearance={appearance} />;
+  return <EngineAccountSwitchControl state={useEngineAccounts(engine)} projectContext={projectContext} appearance={appearance} />;
 }
 
 /** Interactive rendering half, separated so collapsed and expanded behavior

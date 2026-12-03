@@ -176,7 +176,7 @@ if (mode === "engine-socket") {
         attentionIds: [id], recentReceipts: [], accountId: "default", parentConversationId: null, flowId: null, workflowId: null, cwd: process.cwd(), artifactPath: null,
         capabilities: { steer: true, structuredAttention: true }, activeTurnId: null, drift: null };
       const snapshot = { schemaVersion: 1 as const, snapshotSeq: 1, retentionFloorSeq: 0, runtime: { hostEpoch: 1, health: "ready" as const }, filesRevision: 0,
-        sessions: [session], attentions: [], recentOperations: [], edges: [], flows: [], workflows: [], tasks: [] };
+        sessions: [session], attentions: [], recentOperations: [], edges: [], tasks: [] };
       const scope = { type: "session" as const, id: session.conversationId };
       const recovered = applyEvent(installSnapshot(snapshot), { ...projected, scope, schemaVersion: 1, seq: 2, revision: 2, eventId: "callback-recovery" });
       if (recovered.outcome !== "applied") throw new Error("callback recovery was not applied");

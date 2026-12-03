@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { accountManager, ProjectAccountRefusedError } from "@/lib/accounts/manager";
 import { AccountProjectBindingsUnreadableError, allowedAccountIdsForProject } from "@/lib/accounts/projectBindings";
 import { operatorLocale, operatorTimeZone } from "@/lib/operator/settings";
-import { bridgeReportsEnabled, effectiveReportTelegram, reportHeaderName } from "@/lib/projects/settings";
+import { bridgeReportsEnabled, reportHeaderName } from "@/lib/projects/settings";
 import { activeDrain } from "@/lib/selfUpdate/drain";
 import { readOrchestratorSeatFileOrNull } from "@/lib/orchestrator/seats";
 import { seatTurnProgressing } from "./seatTick";
@@ -12,16 +12,9 @@ import type { SeatTickCheckInput, SeatTickCard } from "./types";
 import type { SeatTickSources } from "./seatTickSources";
 import type { readSeatTickState, writeSeatTickState } from "./seatTickState";
 import type { executeOrchestratorRotation } from "@/lib/orchestrator/seatCommand";
-import type { TelegramBotService } from "@/lib/telegram/bot/service";
 
 export interface SeatAuthRecoveryPorts {
   rotate?: typeof executeOrchestratorRotation;
-  telegram?: TelegramBotService["send"];
-}
-
-function telegramRefusedBeforeSend(error: unknown): boolean {
-  return error instanceof Error && "code" in error
-    && ["bot_not_connected", "chat_not_found", "chat_not_allowed", "bot_not_in_chat", "not_enough_rights"].includes(String(error.code));
 }
 
 export function seatAuthRotationKey(id: string): string {
@@ -67,9 +60,8 @@ export async function recoverSeatAuthentication(
     const notice = seatAuthNotice(pending, new Map(accounts.map((row) => [row.id, row.label])),
       allowed ? accounts.filter((row) => !allowed.includes(row.id)).map((row) => row.id) : [], locale, reportHeaderName(input.project, locale));
     const { renderReport, renderPlain, REPORT_ITEM_MAX_CHARS } = await import("@/lib/bridge/reportRender");
-    const { renderTelegram } = await import("@/lib/bridge/telegramReport");
     const { recordManagerReport } = await import("@/lib/bridge/service");
-    const { findBridgeReport, scopedReportId, recordBridgeReportTelegram } = await import("@/lib/bridge/store");
+    const { findBridgeReport, scopedReportId } = await import("@/lib/bridge/store");
     const reportClass = pending.rotation.state === "rotated" || pending.recoveredThrough !== undefined ? "status" : "blocked";
     const items = (paragraph: string): string[] => {
       const chunks: string[] = [];
@@ -86,38 +78,14 @@ export async function recoverSeatAuthentication(
       // The renderer preserves the decision section when it cuts for size.
       // Keep the login action there so a long diagnostic cannot crowd it out.
       sections: { decision: items(notice.action), inProgress: [notice.failure, ...(notice.pool ? [notice.pool] : [])].flatMap(items) } });
-    const destination = effectiveReportTelegram(input.project);
-    const html = renderTelegram(rendered.cut);
     if (activeDrain()) return false;
     const report = bridgeReportsEnabled(input.project)
       ? recordManagerReport({ key: pending.id, origin: { kind: "agent", role: "seat-tick", conversationId: null },
         project: input.project, targetSeatConversationId: pending.conversationId, class: reportClass, at,
-        body: renderPlain(rendered.cut), ...(destination ? { telegram: { chat: destination.chat, html, ...(destination.topicId ? { topicId: destination.topicId } : {}) } } : {}) })
+        body: renderPlain(rendered.cut) })
         ?? findBridgeReport(scopedReportId(input.project, pending.id)) : null;
-    let telegram: "sent" | "failed" | "skipped" = "skipped";
-    if (destination) {
-      try {
-        let send = ports.telegram;
-        if (!send) {
-          const service = (await import("@/lib/telegram/bot/service")).telegramBotService();
-          send = service.send.bind(service);
-        }
-        if (activeDrain()) return false;
-        const sent = await send({ conversationId: null, clientRequestId: pending.id, chat: destination.chat,
-          ...(destination.topicId ? { topicId: destination.topicId } : {}), text: html, format: "html", silent: false });
-        telegram = "sent";
-        if (report) recordBridgeReportTelegram(report.id, { state: "sent", at, messageIds: sent.messageIds });
-      } catch (error) {
-        telegram = "failed";
-        if (telegramRefusedBeforeSend(error) && !input.state.authTelegramOwed?.some((notice) => notice.id === pending.id)) {
-          input.state = { ...input.state, authTelegramOwed: [...(input.state.authTelegramOwed ?? []), {
-            id: pending.id, chat: destination.chat, html, ...(destination.topicId ? { topicId: destination.topicId } : {}),
-          }] };
-          persist();
-        }
-        if (report) recordBridgeReportTelegram(report.id, { state: "failed", at, code: error instanceof Error && "code" in error ? String(error.code) : "telegram_failed" });
-      }
-    }
+    // Telegram is removed in lite: the notice is never posted there.
+    const telegram = "skipped" as const;
     // Create then resolve a recovered notice: a resolved write alone creates no
     // card, and would erase the board's only evidence that this happened.
     if (activeDrain()) return false;
@@ -142,33 +110,10 @@ export async function recoverSeatAuthentication(
       persist();
     }
   }
-  const owedTelegram = input.state.authTelegramOwed?.[0];
-  if (owedTelegram && !activeDrain()) {
-    let settled = false;
-    let sent: Awaited<ReturnType<NonNullable<SeatAuthRecoveryPorts["telegram"]>>> | undefined;
-    let failure: unknown;
-    try {
-      let send = ports.telegram;
-      if (!send) {
-        const service = (await import("@/lib/telegram/bot/service")).telegramBotService();
-        send = service.send.bind(service);
-      }
-      if (!activeDrain()) {
-        sent = await send({ conversationId: null, clientRequestId: owedTelegram.id, chat: owedTelegram.chat,
-          ...(owedTelegram.topicId ? { topicId: owedTelegram.topicId } : {}), text: owedTelegram.html, format: "html", silent: false });
-        settled = true;
-      }
-    } catch (error) { failure = error; settled = !telegramRefusedBeforeSend(error); }
-    if (settled) {
-      const { findBridgeReport, scopedReportId, recordBridgeReportTelegram } = await import("@/lib/bridge/store");
-      const report = findBridgeReport(scopedReportId(input.project, owedTelegram.id));
-      if (report) recordBridgeReportTelegram(report.id, sent
-        ? { state: "sent", at, messageIds: sent.messageIds }
-        : { state: "failed", at, code: failure instanceof Error && "code" in failure ? String(failure.code) : "telegram_failed" });
-      if (sent && incident?.id === owedTelegram.id && incident.notice) incident.notice.telegram = "sent";
-      input.state = { ...input.state, authTelegramOwed: input.state.authTelegramOwed?.filter((notice) => notice.id !== owedTelegram.id) };
-      persist();
-    }
+  // A Telegram post owed from before lite is never sent; it is dropped.
+  if (input.state.authTelegramOwed?.length && !activeDrain()) {
+    input.state = { ...input.state, authTelegramOwed: [] };
+    persist();
   }
   const outcome = seat && !seatTurnProgressing(seat) ? await sources.seatTurnOutcome?.(seat.conversationId) ?? null : null;
   const credentialScope = seat ? `seat-auth-baseline:${input.project}:${seat.seatEpoch}` : null;

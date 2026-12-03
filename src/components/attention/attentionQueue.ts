@@ -1,9 +1,8 @@
 import { finishedWorkIndex } from "@/lib/attention/finishedWork";
 import { withFinishedAttention } from "@/lib/attention/finishedAttention";
-import type { MobileBoardPipelineRow } from "@/components/mobile/mobileBoardModel";
-import { overviewPipelineRows } from "@/components/mobile/overviewPhone";
 import type { AutoView } from "@/lib/selfUpdate/auto";
-import type { Pipeline } from "@/lib/pipelines/types";
+import type { PipelineReviewSummary } from "@/lib/pipelines/failEdgeBudget";
+import type { Pipeline, PipelineStage } from "@/lib/pipelines/types";
 import { prototypeReviewNotices } from "@/lib/prototypeReview/model";
 import type { PrototypeReviewNotice } from "@/lib/prototypeReview/types";
 import type { BoardTask } from "@/lib/tasks/types";
@@ -28,9 +27,27 @@ import { buildAttentionQueue, type AttentionItem } from "../attention";
  * board shows them.
  */
 
+/** A lane parked for the operator's decision. The lite build runs no
+    pipelines, so `buildNeedsYouQueue` never makes one; the shape stays for the
+    readers that still switch on it. */
+export interface AttentionPipelineRow {
+  pipeline: Pipeline;
+  id: string;
+  task: string;
+  /** 1-based position of the cursor stage, and how many stages there are. */
+  stage: number;
+  total: number;
+  stageRef: PipelineStage | null;
+  stageFailed: boolean;
+  findings: number | null;
+  /** Seconds since the pipeline stopped and asked for the operator. */
+  seconds: number | null;
+  review: PipelineReviewSummary | null;
+}
+
 export type MobileAttentionEntry =
   | { kind: "conversation"; id: string; item: AttentionItem }
-  | { kind: "pipeline"; id: string; row: MobileBoardPipelineRow }
+  | { kind: "pipeline"; id: string; row: AttentionPipelineRow }
   | { kind: "update"; id: string; decision: NonNullable<AutoView["decision"]> }
   /** A task's prototype review that waits for the operator's choice. */
   | { kind: "prototype"; id: string; notice: PrototypeReviewNotice };
@@ -40,7 +57,7 @@ export type MobileAttentionEntry =
     the bar list the same rows in the same sequence. */
 export function buildMobileAttentionQueue(
   conversations: readonly AttentionItem[],
-  pipelines: readonly MobileBoardPipelineRow[],
+  pipelines: readonly AttentionPipelineRow[],
 ): MobileAttentionEntry[] {
   return [
     ...conversations.map((item): MobileAttentionEntry => ({ kind: "conversation", id: item.id, item })),
@@ -69,7 +86,9 @@ export function buildNeedsYouQueue(
   seatDecisions: readonly PrototypeReviewNotice[] = [],
 ): MobileAttentionEntry[] {
   const finished = finishedWorkIndex(tasks, pipelines);
-  const queue = buildMobileAttentionQueue(buildAttentionQueue(files.map(file => withFinishedAttention(file, now, finished)), now), overviewPipelineRows(pipelines, now, closing));
+  /* No pipelines run in the lite build: the queue holds no parked lanes. */
+  void closing;
+  const queue = buildMobileAttentionQueue(buildAttentionQueue(files.map(file => withFinishedAttention(file, now, finished)), now), []);
   for (const notice of prototypeReviewNotices(tasks, seatDecisions)) queue.push({ kind: "prototype", id: notice.id, notice });
   if (decision) queue.push({ kind: "update", id: `auto-update:${decision.id}`, decision });
   return queue;

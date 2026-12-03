@@ -523,7 +523,7 @@ export function DraftAgentPane({
     disabled: Boolean(attempt),
     imageCapability: structuredSpawnImageCapability,
   });
-  const { textRef, setText, setStatus, busy, setBusy, voiceSending, attachments } = composer;
+  const { textRef, setText, setStatus, busy, setBusy, attachments } = composer;
 
   /* What the engine takes as images, and for a handoff draft the source
      transcript's own cwd, which it inherits over everything else. */
@@ -758,7 +758,7 @@ export function DraftAgentPane({
 
   const send = async (overrideText?: string) => {
     const payloadText = overrideText ?? textRef.current;
-    if (busy || voiceSending || attempt || launchingRef.current) return;
+    if (busy || attempt || launchingRef.current) return;
     if (signInFirst) {
       openLaunchSignIn(signInFirst);
       return;
@@ -930,7 +930,6 @@ export function DraftAgentPane({
           textareaAriaLabel={t("draft.promptTextAria")}
           imageAriaLabel={t("draft.addImages")}
           sendLabelIdle={t("composer.launchAgent")}
-          sendLabelRecording={t("draft.stopAndLaunch")}
           sendIdleClassName="border-accent bg-accent hover:opacity-90"
           imageDisabled={spawnImagesDisabled}
           imageDisabledReason={spawnImagesReason}

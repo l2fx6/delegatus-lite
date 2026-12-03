@@ -7,7 +7,7 @@ export type PaletteEvent =
   | { action: "toggle" }
   | { action: "open"; mode?: PaletteMode; query?: string }
   | { action: "command"; id: Extract<PaletteCommand, "panel" | "oldestDecision" | "focus"> }
-  | { action: "go"; to: { kind: "overview" } | { kind: "project"; index: number } | { kind: "activity" } };
+  | { action: "go"; to: { kind: "overview" } | { kind: "project"; index: number } };
 
 export function sendPaletteEvent(detail: PaletteEvent): void {
   if (typeof window === "undefined") return;

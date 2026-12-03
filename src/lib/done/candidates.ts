@@ -1,6 +1,4 @@
 import type { BridgeReportV1 } from "@/lib/bridge/types";
-import type { ForgeCacheFile, StoredPullRequest } from "@/lib/forge/cache";
-import { isMergeBatchHead, parseMergeBatchTitle } from "@/lib/forge/mergeBatchTitle";
 import type { Pipeline, PipelineStageAttempt } from "@/lib/pipelines/types";
 import type { BoardTask } from "@/lib/tasks/types";
 import type { LimitSample } from "@/lib/types";
@@ -28,7 +26,6 @@ export interface DoneSources {
   now: number;
   /** Epoch ms: no event before it makes an item (§2.2). */
   floor: number;
-  forge: ForgeCacheFile;
   /** Live and archived lanes alike. */
   pipelines: readonly Pipeline[];
   tasks: readonly BoardTask[];
@@ -74,42 +71,6 @@ const inWindow = (iso: string | null | undefined, sources: DoneSources) => {
   return Number.isFinite(at) && at >= sources.floor && at <= sources.now + 60_000;
 };
 
-interface LandedPullRequest {
-  repository: string;
-  number: number;
-  pr: StoredPullRequest;
-  at: string;
-}
-
-/**
- * Every PR that reached its base branch (§2.1): merged on its own, or closed
- * by a merge batch whose merged PR names it in its title, at the batch's
- * merge. The batch's own PR is never one.
- */
-export function landedPullRequests(forge: ForgeCacheFile): LandedPullRequest[] {
-  const landed = new Map<string, LandedPullRequest>();
-  for (const [name, entry] of Object.entries(forge.repositories)) {
-    /* A renamed repository can sit under both names; one key per PR. */
-    const repository = (entry.canonical ?? name).toLowerCase();
-    const viaBatch = new Map<number, string>();
-    for (const pr of Object.values(entry.prs)) {
-      if (pr.state !== "merged" || !isMergeBatchHead(pr.headRefName) || !pr.mergedAt) continue;
-      for (const number of parseMergeBatchTitle(pr.title)) {
-        const held = viaBatch.get(number);
-        if (!held || ms(pr.mergedAt) < ms(held)) viaBatch.set(number, pr.mergedAt);
-      }
-    }
-    for (const [key, pr] of Object.entries(entry.prs)) {
-      const number = Number(key);
-      if (!Number.isSafeInteger(number) || isMergeBatchHead(pr.headRefName)) continue;
-      const at = pr.state === "merged" && pr.mergedAt ? pr.mergedAt : pr.state === "closed" ? viaBatch.get(number) : undefined;
-      if (!at) continue;
-      landed.set(`${repository}#${number}`, { repository, number, pr, at });
-    }
-  }
-  return [...landed.values()];
-}
-
 /** A lane whose work is finished: completed, or closed after its last
     attempt passed with nothing left pending. A discarded or failed lane is
     no outcome. */
@@ -130,39 +91,7 @@ export interface DoneCandidates {
 
 export function doneCandidates(sources: DoneSources): DoneCandidates {
   const tasks = new Map(sources.tasks.map((task) => [task.id, task] as const));
-  const repositoryOf = new Map<string, string | null>();
-  const repoOf = (pipeline: Pipeline) => {
-    if (!repositoryOf.has(pipeline.id)) repositoryOf.set(pipeline.id, sources.pipelineRepository(pipeline)?.toLowerCase() ?? null);
-    return repositoryOf.get(pipeline.id)!;
-  };
-  /* Newest lane first, so a branch reused by a later lane names the later one. */
-  const lanes = [...sources.pipelines].sort((left, right) => ms(right.createdAt) - ms(left.createdAt));
-  const byBranch = new Map<string, Pipeline>();
-  const byNumber = new Map<string, Pipeline>();
-  for (const lane of lanes) {
-    const repository = repoOf(lane);
-    if (!repository) continue;
-    if (lane.branch && !byBranch.has(`${repository} ${lane.branch}`)) byBranch.set(`${repository} ${lane.branch}`, lane);
-    for (const number of [lane.delivery?.target.pr, lane.merge?.prNumber]) {
-      if (number && !byNumber.has(`${repository}#${number}`)) byNumber.set(`${repository}#${number}`, lane);
-    }
-  }
-  const prsOnBranch = new Set<string>();
-  for (const [name, entry] of Object.entries(sources.forge.repositories)) {
-    for (const pr of Object.values(entry.prs)) {
-      prsOnBranch.add(`${name.toLowerCase()} ${pr.headRefName}`);
-      if (entry.canonical) prsOnBranch.add(`${entry.canonical.toLowerCase()} ${pr.headRefName}`);
-    }
-  }
-  const linkedTasks = new Map<string, string[]>();
-  for (const task of sources.tasks) {
-    for (const link of task.workLinks ?? []) {
-      if (link.kind === "issue") continue;
-      const key = `${link.repository.toLowerCase()}#${link.number}`;
-      linkedTasks.set(key, [...(linkedTasks.get(key) ?? []), task.id]);
-    }
-  }
-
+  /* The forge cache is removed in lite: no merged pull request makes an item. */
   const out: DoneCandidate[] = [];
   /* Tasks one of the items above already speaks for. */
   const covered = new Set<string>();
@@ -181,34 +110,9 @@ export function doneCandidates(sources: DoneSources): DoneCandidates {
   };
   const laneTasks = (lane: Pipeline | null) => (lane ? [...new Set([...(lane.finishesTaskIds ?? []), ...lane.taskIds])] : []);
 
-  for (const landed of landedPullRequests(sources.forge)) {
-    if (!inWindow(landed.at, sources)) continue;
-    const lane = byBranch.get(`${landed.repository} ${landed.pr.headRefName}`) ?? byNumber.get(`${landed.repository}#${landed.number}`) ?? null;
-    const taskIds = [...new Set([...laneTasks(lane), ...(linkedTasks.get(`${landed.repository}#${landed.number}`) ?? [])])].filter((id) => tasks.has(id) || lane?.taskIds.includes(id));
-    for (const id of taskIds) covered.add(id);
-    const first = taskIds.map((id) => tasks.get(id)).find(Boolean) ?? null;
-    out.push({
-      key: `pr:${landed.repository}#${landed.number}`,
-      kind: "pr",
-      look: "technical",
-      project: lane?.project ?? first?.project ?? sources.repositoryProject(landed.repository),
-      at: landed.at,
-      title: sentence(taskIds, [lane?.task, landed.pr.title, `#${landed.number}`]),
-      icon: first?.icon ?? null,
-      refs: {
-        ...(lane ? { pipelineId: lane.id } : {}),
-        pr: { repository: landed.repository, number: landed.number, url: landed.pr.url },
-        ...(taskIds.length ? { taskIds } : {}),
-      },
-      subject: { pipeline: lane, taskIds },
-    });
-  }
-
   for (const lane of sources.pipelines) {
     if (!pipelineFinished(lane) || !inWindow(lane.closedAt, sources)) continue;
-    const repository = repoOf(lane);
     const namesPr = Boolean(lane.delivery?.target.pr || lane.merge
-      || (repository && prsOnBranch.has(`${repository} ${lane.branch}`))
       || lane.workLinks?.some((link) => link.kind === "pr"));
     if (namesPr) continue;
     const taskIds = laneTasks(lane).filter((id) => tasks.has(id));

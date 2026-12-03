@@ -73,9 +73,6 @@ function mount(): HTMLElement {
       groups={[]}
       manual={[]}
       files={[]}
-      flows={[]}
-      pipelines={[]}
-      tasks={[]}
       allTasks={[notice]}
       drafts={[]}
       now={1_800_000_000}

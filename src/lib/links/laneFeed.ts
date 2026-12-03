@@ -6,7 +6,6 @@
  * into one.
  */
 import { summarizePipeline } from "@/components/kanban/pipelineSummary";
-import { pipelineMovedAtMs, stageFindings } from "@/lib/pipelines/laneReads";
 import { stageIdentity } from "@/components/kanban/stageIdentity";
 import { MAX_PIPELINE_STAGES, MAX_STAGE_REPORT_FINDINGS } from "@/lib/pipelines/limits";
 import type { Pipeline } from "@/lib/pipelines/types";
@@ -42,7 +41,8 @@ const bytes = (row: unknown) => Buffer.byteLength(JSON.stringify(row));
 /** One lane as its row, or null when it cannot be published whole. */
 function encodeLane(pipeline: Pipeline, project: string, taskIds: string[]): LaneRow | null {
   if (!/^[0-9a-f]{8}$/.test(pipeline.id) || !LANE_STATES.has(pipeline.state)) return null;
-  const at = pipelineMovedAtMs(pipeline);
+  // Lane movement reads are removed in lite; a lane row is dated by its creation.
+  const at = Date.parse(pipeline.createdAt);
   if (at === null || !Number.isSafeInteger(at) || at < 0) return null;
   if (!pipeline.stages.length || pipeline.stages.length > MAX_PIPELINE_STAGES) return null;
   const ids = pipeline.stages.map((stage) => stage.id);
@@ -52,7 +52,7 @@ function encodeLane(pipeline: Pipeline, project: string, taskIds: string[]): Lan
   const g: LaneStage[] = summary.chips.map((chip) => {
     const { stage } = chip;
     const attempts = summary.views.get(stage.id)?.attempts ?? 0;
-    const findings = Math.min(stageFindings(pipeline, stage.id).length, MAX_STAGE_REPORT_FINDINGS);
+    const findings = Math.min(0, MAX_STAGE_REPORT_FINDINGS);
     const who = stageIdentity(pipeline, stage);
     const edge = stage.onFail;
     return {

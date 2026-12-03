@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 
-import { commitMarqueeSelection, pruneSelection, toggleSelected } from "@/components/scheme/selectionGesture";
 import { boardKeysChanged, type BoardKeyRevisions, canonicalKey, keyRevisionAt, mutationKeys } from "@/lib/board/keys";
 import { applyBoardMutations, type BoardMutationV1 } from "@/lib/board/mutations";
 import type { BoardProjectStateV1 } from "@/lib/view/types";
@@ -476,7 +475,7 @@ export interface BoardStore {
   mutate(mutations: readonly BoardMutationV1[]): void;
   /* The ephemeral selection session (#771). Every membership change in every
      view lands through one of these three, each a thin wrapper over the pure
-     reducers in `@/components/scheme/selectionGesture`. */
+     reducers below (`toggleSelected`, `commitMarqueeSelection`, `pruneSelection`). */
   toggleSelection(path: string): void;
   commitSelection(paths: readonly string[], additive: boolean): void;
   clearSelection(): void;
@@ -1264,4 +1263,33 @@ export function useBoardState(project: string | null): BoardState {
       storeRef.current?.clearRejections(ids);
     },
   };
+}
+
+/* ---- Selection reducers (pure) ---------------------------------------- */
+
+/** A click on a card toggles its path in the selection. */
+function toggleSelected(paths: ReadonlySet<string>, path: string): ReadonlySet<string> {
+  const next = new Set(paths);
+  if (!next.delete(path)) next.add(path);
+  return next;
+}
+
+/** A marquee release: additive unions the intersected paths into the set, a
+    plain drag replaces it. An empty additive release changes nothing. */
+function commitMarqueeSelection(paths: ReadonlySet<string>, committed: readonly string[], additive: boolean): ReadonlySet<string> {
+  if (!additive) return new Set(committed);
+  if (committed.length === 0) return paths;
+  const next = new Set(paths);
+  for (const path of committed) next.add(path);
+  return next;
+}
+
+/** The only ground for dropping a selected path: the conversation no longer
+    exists. `existing` is the set of scanned paths; the same set comes back
+    when nothing was dropped, so a scan does not cascade a render. */
+function pruneSelection(paths: ReadonlySet<string>, existing: ReadonlySet<string>): ReadonlySet<string> {
+  for (const path of paths) {
+    if (!existing.has(path)) return new Set([...paths].filter((selected) => existing.has(selected)));
+  }
+  return paths;
 }

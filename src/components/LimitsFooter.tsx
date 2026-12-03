@@ -12,7 +12,6 @@ import { LIMITS_RATE_LIMITED_REASON, LIMITS_REAUTH_REQUIRED_REASON, type EngineL
 import { AccountsPanel } from "./AccountsPanel";
 import { CopilotFooterRow } from "./CopilotFooterRow";
 import { BurndownPanel } from "./BurndownPanel";
-import { TelegramFooterRow } from "./TelegramConnect";
 import { Loader2 } from "./icons";
 import { formatQuotaAsOf, localeBcp47 as bcp47, windowLabel } from "./rateLimit";
 import { engineTintOf, fmtAge } from "./utils";
@@ -446,9 +445,6 @@ export function LimitsFooter({ density }: { density: SidebarFooterDensity }) {
         onChanged={invalidateLimits}
         density={density}
       />
-      {/* The personal Telegram connector row (issue #1059) sits beside the
-          account controls; the entry point never disappears. */}
-      <TelegramFooterRow density={density} />
     </div>
   );
 }

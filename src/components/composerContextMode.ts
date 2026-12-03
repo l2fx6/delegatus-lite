@@ -46,7 +46,6 @@ export interface ContextModeInputs {
   lastEditAt: number | null;
   /** An input-method composition is open. */
   composing: boolean;
-  dictating: boolean;
   /** An injection, send or save is on its way. */
   inFlight: boolean;
 }
@@ -69,7 +68,7 @@ function typingUntil(inputs: ContextModeInputs): number | null {
 }
 
 function guardsHold(inputs: ContextModeInputs, now: number): boolean {
-  if (inputs.dictating || inputs.inFlight || inputs.composing) return true;
+  if (inputs.inFlight || inputs.composing) return true;
   const until = typingUntil(inputs);
   return until !== null && now < until;
 }
@@ -187,7 +186,7 @@ export class ContextModeController {
   private state = initialContextModeState();
   private inputs: ContextModeInputs = {
     reading: "unknown", supported: false, autoEnabled: true,
-    lastEditAt: null, composing: false, dictating: false, inFlight: false,
+    lastEditAt: null, composing: false, inFlight: false,
   };
   private cardId: string | null = null;
   private timer: Timer | null = null;
@@ -224,10 +223,10 @@ export class ContextModeController {
   }
 
   /** New readings from the composer. Anything omitted keeps its value. */
-  feed(patch: Partial<Pick<ContextModeInputs, "reading" | "supported" | "dictating" | "inFlight">>): void {
+  feed(patch: Partial<Pick<ContextModeInputs, "reading" | "supported" | "inFlight">>): void {
     const next = { ...this.inputs, ...patch };
     if (next.reading === this.inputs.reading && next.supported === this.inputs.supported
-      && next.dictating === this.inputs.dictating && next.inFlight === this.inputs.inFlight) return;
+      && next.inFlight === this.inputs.inFlight) return;
     this.inputs = next;
     this.evaluate();
   }
@@ -313,18 +312,17 @@ export function useContextMode(options: {
   active: boolean;
   reading: TurnReading;
   supported: boolean;
-  dictating: boolean;
   inFlight: boolean;
 }): { snapshot: ContextModeSnapshot; controller: ContextModeController } {
   const [controller] = useState(() => new ContextModeController());
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot, controller.getSnapshot);
-  const { cardId, active, reading, supported, dictating, inFlight } = options;
+  const { cardId, active, reading, supported, inFlight } = options;
   useEffect(() => {
     controller.reset(cardId);
   }, [controller, cardId]);
   useEffect(() => {
-    controller.feed({ reading: active ? reading : "unknown", supported: active && supported, dictating, inFlight });
-  }, [controller, active, reading, supported, dictating, inFlight]);
+    controller.feed({ reading: active ? reading : "unknown", supported: active && supported, inFlight });
+  }, [controller, active, reading, supported, inFlight]);
   useEffect(() => () => controller.dispose(), [controller]);
   return { snapshot, controller };
 }

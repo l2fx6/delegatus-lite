@@ -181,7 +181,7 @@ test("a complete initial controller cycle yields during every cooperative phase"
             registry: currentRegistry,
             hosts: [],
             files: currentFiles,
-            actuation: { loadFlows: () => [] },
+            actuation: {},
           });
         },
         reconcileTaskStore: async () => cooperativePhase("tasks"),
@@ -269,7 +269,7 @@ test("authorship scanning yields while reading one large transcript", async () =
         registry,
         hosts: [],
         files: [file],
-        actuation: { loadFlows: () => [] },
+        actuation: {},
       })).then(() => undefined));
     } finally { opening.mockRestore(); for (const read of reads) read.mockRestore(); }
 

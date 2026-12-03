@@ -1,6 +1,5 @@
 import { controllerCommitIdentityEnv } from "./controllerCommitIdentity";
 import { agentHistoryGuardEnv, type AgentEnvironment } from "./agentHistoryGuard";
-import { agentForgeWriteEnv } from "./agentForgeCredentials";
 import { agentLessonPublicationEnv } from "@/lib/memory/roleStore";
 import { DELEGATUS_COAUTHOR, REPOSITORY_IDENTITY, type RepositoryCommitIdentity } from "./repositoryCommitIdentity";
 
@@ -18,11 +17,10 @@ export function agentPublicationIdentityEnv(source: AgentEnvironment): Record<st
       || repository.env.GIT_COMMITTER_NAME !== name || repository.env.GIT_COMMITTER_EMAIL !== email) {
       throw new Error("Invalid repository Git identity (values withheld)");
     }
-    const forge = agentForgeWriteEnv(source);
     return { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email,
       [REPOSITORY_IDENTITY]: source[REPOSITORY_IDENTITY],
-      ...agentLessonPublicationEnv(), ...forge,
-      ...agentHistoryGuardEnv({ ...source, ...forge }, name, email, repository.coauthor) };
+      ...agentLessonPublicationEnv(),
+      ...agentHistoryGuardEnv(source, name, email, repository.coauthor) };
   }
   const defaults = controllerCommitIdentityEnv();
   const configuredName = source.DELEGATUS_PUBLICATION_NAME ?? source.LLV_PUBLICATION_NAME ?? defaults.GIT_AUTHOR_NAME!;
@@ -34,18 +32,13 @@ export function agentPublicationIdentityEnv(source: AgentEnvironment): Record<st
     || email.toLowerCase() === ["noreply", "github.com"].join("@")) {
     throw new Error("Invalid agent publication identity: use a machine name and a no-reply role mailbox");
   }
-  /* Writes to a declared App repository go out as the App. Its Git entries
-     come first: the history guard appends its own after them and has to stay
-     the last one. */
-  const forge = agentForgeWriteEnv(source);
   return {
     GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email,
     GIT_COMMITTER_NAME: name, GIT_COMMITTER_EMAIL: email,
     /* The pre-push privacy gate refuses a push that carries a stored
        role-memory lesson (src/lib/memory/roleStore.ts). */
     ...agentLessonPublicationEnv(),
-    ...forge,
-    ...agentHistoryGuardEnv({ ...source, ...forge }, name, email),
+    ...agentHistoryGuardEnv(source, name, email),
   };
 }
 

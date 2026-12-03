@@ -102,9 +102,6 @@ function mount(tasks: BoardTask[]) {
       groups={[]}
       manual={[]}
       files={[]}
-      flows={[]}
-      pipelines={[]}
-      tasks={[]}
       allTasks={next}
       drafts={[]}
       now={1_800_000_000}
@@ -130,7 +127,7 @@ test("a catalog answer with nothing new renders no card, however many the board 
   expect(new Set(rendered).size).toBe(shown);
   rendered.length = 0;
   /* Five answers in a row, each one new rows, new arrays, a fresh handler from the page above. */
-  for (let answers = 0; answers < 5; answers += 1) render(answer(tasks), { onOpenConversations: () => {}, files: [], pipelines: [] });
+  for (let answers = 0; answers < 5; answers += 1) render(answer(tasks), { onOpenConversations: () => {}, files: [] });
   expect(rendered).toEqual([]);
 });
 

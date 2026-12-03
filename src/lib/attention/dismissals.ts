@@ -4,7 +4,6 @@ import { currentPrototypeSummary, prototypeReviewSummary } from "@/lib/prototype
 import { redactMonitorText } from "@/lib/monitor/redact";
 
 import { statePath } from "@/lib/configDir";
-import type { PipelinePatchResult } from "@/lib/pipelines/engine";
 import { laneMovedSince } from "@/lib/pipelines/laneMovement";
 import type { Pipeline } from "@/lib/pipelines/types";
 import type { LegacyImportHooks, LegacyImportOutcome } from "@/lib/state/legacyImport";
@@ -308,6 +307,14 @@ export interface ResolvedConversation {
 
 /** What the service reads and writes besides its own record. Production wires
     the registry, the task store and the pipeline engine; tests pass their own. */
+/** What stamping a lane answered. */
+export interface PipelineDismissalResult {
+  pipeline?: Pipeline | null;
+  error?: string;
+  status?: number;
+  moved?: boolean;
+}
+
 export interface DismissalPorts {
   now(): Date;
   /** The conversation a card or a caller named, or null when nothing names it. */
@@ -317,7 +324,7 @@ export interface DismissalPorts {
   pipeline(pipelineId: string): Pipeline | null;
   /** Stamp or clear a lane. `drawnMovedAt`, when stated, is the movement the
       card drew; a lane that moved since answers `moved` and is not stamped. */
-  setPipelineDismissal(pipelineId: string, dismiss: boolean, by: DismissedBy, drawnMovedAt?: number | null, note?: string): Promise<PipelinePatchResult>;
+  setPipelineDismissal(pipelineId: string, dismiss: boolean, by: DismissedBy, drawnMovedAt?: number | null, note?: string): Promise<PipelineDismissalResult>;
   /** Resolve decision requests in the report log, or take the mark back. */
   resolveReports(seqs: readonly number[], resolve: boolean, by: DismissedBy, at: string, project?: string, note?: string): { resolved: number[]; alreadyClear: number[]; unknown: number[] };
 }
@@ -710,11 +717,9 @@ export function writeAttentionEscalation(
 /** Production ports, loaded on first use so this module stays free of the
     engine's import graph until a dismissal is actually written. */
 async function productionDismissalPorts(): Promise<DismissalPorts> {
-  const [{ agentRegistry }, { loadTasksByIds }, { getPipeline, setPipelineDismissal }, { loadPipelinesForList }, { resolveBridgeAsks }] = await Promise.all([
+  const [{ agentRegistry }, { loadTasksByIds }, { resolveBridgeAsks }] = await Promise.all([
     import("@/lib/agent/registry"),
     import("@/lib/tasks/store"),
-    import("@/lib/pipelines/engine"),
-    import("@/lib/pipelines/store"),
     import("@/lib/bridge/store"),
   ]);
   const registry = agentRegistry();
@@ -729,9 +734,10 @@ async function productionDismissalPorts(): Promise<DismissalPorts> {
       return ref.path ? { conversationId: null, path: ref.path } : null;
     },
     task: (taskId) => loadTasksByIds(new Set([taskId]))[0] ?? null,
-    pipelines: () => loadPipelinesForList(),
-    pipeline: (pipelineId) => getPipeline(pipelineId) ?? null,
-    setPipelineDismissal: (pipelineId, dismiss, by, drawnMovedAt, note) => setPipelineDismissal(pipelineId, dismiss, by, undefined, drawnMovedAt, note),
+    // Pipelines are removed in lite: no lane can need the operator.
+    pipelines: () => [],
+    pipeline: () => null,
+    setPipelineDismissal: async () => ({ pipeline: null, error: "pipelines are not available", status: 404 }),
     resolveReports: (seqs, resolve, by, at, project, note) => resolveBridgeAsks(seqs, { by, at, undo: !resolve, inProject: project ? (held) => canonicalOrchestratorProject(held) === project : undefined, note }),
   };
 }

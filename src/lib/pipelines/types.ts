@@ -343,7 +343,7 @@ export type PipelineStageReport = {
   result?: string;
   taskSummary?: TaskSummaryContent;
   /** Unusable recorded checks excluded from this intent, never passing evidence. */
-  excludedRecordedChecks?: import("@/lib/recordedChecks/reportGate").RecordedCheckExclusion[];
+  excludedRecordedChecks?: unknown[];
   provenance: PipelineStageProvenance;
   /** Exact admitted lane authority for the deferred observation. */
   provenanceFence?: string;
@@ -434,7 +434,8 @@ export type PipelineStageAttempt = {
   };
   memoryCap?: import("@/lib/runtime/agentMemoryConfig").AgentMemoryCap;
   n: number;
-  cloud?: import("./cloudStage").CloudStageAttempt;
+  /** Cloud stages are removed in lite; a stored record may still carry one. */
+  cloud?: { fallback?: { at: string; reason: string }; [field: string]: unknown };
   executionRuntime?: "local" | "cloud" | "cloud-then-local";
   /** Stop custody for pause or account evacuation. A replacement keeps this checkout. */
   suspension?: { reason: "pause" | "account"; detail: string; requestedAt: string; stoppedAt?: string; stopRevision?: number; operatorStoppedAt?: string;
@@ -462,7 +463,7 @@ export type PipelineStageAttempt = {
   activation?: {
     id: string;
     phase: "reserved" | "reserving" | "dispatching" | "settled";
-    input: Parameters<import("./engine").PipelinePorts["spawnAgent"]>[0];
+    input: Record<string, unknown>;
     clientAttemptId: string;
     startedAt: string;
     fence: string;
@@ -574,9 +575,9 @@ export type PipelineStageAttempt = {
     implementerHeadSha: string | null;
     reviewerHeadSha: string | null;
     verdict: import("@/lib/review/types").ReviewVerdict | null;
-    relayState: import("@/lib/reviewHistory/types").FlowState;
-    terminalState: import("@/lib/reviewHistory/types").FlowState | null;
-    hostClaim?: import("@/lib/reviewHistory/types").FlowHostClaim | null;
+    relayState: string;
+    terminalState: string | null;
+    hostClaim?: { sessionKey: string; accountRef: string } | null;
     synchronizedAt: string;
     sourceUpdatedAt: string | null;
     lagMs: number | null;
@@ -818,7 +819,7 @@ export type PipelineStageAttempt = {
   report?: PipelineStageReport | null;
   /** Exclusions revalidated at final settlement, including fenced fallback
       verdicts that have no explicit stage report. */
-  excludedRecordedChecks?: import("@/lib/recordedChecks/reportGate").RecordedCheckExclusion[];
+  excludedRecordedChecks?: unknown[];
   /** Persisted before switching away from a stage-created branch, so a
       controller restart must finish adopting this head before acceptance. */
   branchAdoption?: { branch: string; head: string; target: string; adoptedHead?: string };
@@ -1201,7 +1202,7 @@ export type PipelineRemoteAction = {
   settledAt?: string;
   error?: string;
   actor: import("@/lib/pauseResumeActor").PauseResumeActor | null;
-  retryReceipt?: { launchId: string; state: import("./engine").PipelineSpawnReceipt["state"]; claimId?: string };
+  retryReceipt?: { launchId: string; state: string; claimId?: string };
   takeover?: { expectedOwner: string; expectedEpoch: number; reason: string };
 };
 
@@ -1242,7 +1243,7 @@ export type Pipeline = {
   /** Pinned specification and acceptance criteria, matching Flow.spec from #85. */
   spec?: string;
   /** Caller-produced source handoff and tracked skill references, shared by stage runtimes. */
-  inputContext?: import("./prompts").StagePromptContext;
+  inputContext?: unknown;
   project: string;
   repoDir: string;
   worktreeDir: string;
@@ -1311,7 +1312,7 @@ export type Pipeline = {
   /** PRs and issues attached by hand (#2059), at most MAX_WORK_LINKS. What the
       pipeline's own branches, `delivery.pr` and stage provenance say is joined
       at read time and never stored here. */
-  workLinks?: import("@/lib/forge/workLinks").StoredWorkLink[];
+  workLinks?: { repository: string; number: number; kind: "pr" | "issue" | null; addedAt: string; addedBy: "operator" | "agent" }[];
   /** Hosts the last close could not confirm terminated. Present only while one
       is outstanding; a close that confirms every kill clears it. */
   unconfirmedHosts?: PipelineUnconfirmedHost[];
@@ -1471,7 +1472,7 @@ export type CreatePipelineRequest = {
   finishesTask?: boolean | string[];
   spec?: string;
   /** Caller-produced source handoff and tracked skill references, shared by stage runtimes. */
-  inputContext?: import("./prompts").StagePromptContext;
+  inputContext?: unknown;
   repoDir: string;
   /** Merge target branch; defaults to main when the pipeline starts. */
   baseBranch?: string;
@@ -1567,7 +1568,7 @@ export type PatchPipelineRequest = {
       `PR 123`, `owner/repo#123` or a github.com URL, or a list of them. */
   link?: string | number | Array<string | number>;
   /** for attach-link: overrides whether the number is a PR or an issue. */
-  kind?: import("@/lib/forge/workLinks").WorkLinkKind;
+  kind?: "pr" | "issue";
   /** Creator transcript used by set-src. */
   srcPath?: string;
   /** Explicit authorization to replace existing creator lineage. */

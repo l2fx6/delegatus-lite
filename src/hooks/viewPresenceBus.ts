@@ -1,6 +1,5 @@
 "use client";
 
-import type { SchemeLayout, SchemeRect } from "@/components/scheme/layout";
 import type { SelectedCardIdentity } from "@/lib/selection/selectedContext";
 import { MAX_SELECTED_PATHS, type PresencePayloadV1 } from "@/lib/view/types";
 
@@ -73,27 +72,6 @@ export function cameraToPresence(cam: CameraLike, vp: { w: number; h: number }):
   return { x: cam.x, y: cam.y, zoom: cam.z, worldRect: worldRectFor(cam, vp) };
 }
 
-function intersects(rect: SchemeRect, world: { x: number; y: number; width: number; height: number }): boolean {
-  return rect.x < world.x + world.width && rect.x + rect.w > world.x && rect.y < world.y + world.height && rect.y + rect.h > world.y;
-}
-
-/**
- * The scheme's visible transcripts, in layout order (groups left→right
- * freshest-first, depth-first within a group). A node counts as visible when
- * its world rect intersects the camera's world rect. Capped so an extreme
- * zoom-out never publishes more than the wire limit; the cap drops the
- * furthest-right (freshest-last) nodes, matching what falls off screen last.
- */
-export function schemeVisiblePaths(layout: SchemeLayout, cam: CameraLike, vp: { w: number; h: number }, cap: number): string[] {
-  const world = worldRectFor(cam, vp);
-  const out: string[] = [];
-  for (const node of layout.nodes) {
-    if (intersects(node, world)) out.push(node.file.path);
-    if (out.length >= cap) break;
-  }
-  return out;
-}
-
 /**
  * THE `selectedPaths` ORDERING CONTRACT (#771), one rule for all three
  * publishers: `selectedPaths` is the canonical selection PROJECTED ONTO THE
@@ -140,11 +118,6 @@ export function selectionInOrder(
     if (out.length >= MAX_SELECTED_PATHS) return out;
   }
   return out;
-}
-
-/** The scheme's projection: its layout node order, members off the board omitted. */
-export function orderedSelection(layout: SchemeLayout, selected: ReadonlySet<string>): string[] {
-  return selectionInOrder(layout.nodes.map((node) => node.file.path), selected);
 }
 
 /** Desktop focus precedence: the full-window expanded pane wins over the single

@@ -27,7 +27,6 @@ const { agentRegistry } = await import("@/lib/agent/registry");
 const { procBackend } = await import("@/lib/proc");
 const { once } = await import("node:events");
 const { createServerRuntimeConsumers } = await import("@/lib/runtime/serverConsumers");
-const { requestPipelineTick } = await import("@/lib/pipelines/controllerSignal");
 const { RuntimeHost, RuntimeHostFence } = await import("./host");
 const { RuntimeJournal } = await import("./journal");
 const { viewerLoopMonitor } = await import("@/lib/viewerLoopMonitor");
@@ -294,7 +293,7 @@ const host = new RuntimeHost(
   createServerRuntimeConsumers(),
   deployments,
   undefined,
-  requestPipelineTick,
+  undefined,
   mcpHealthProbeAdmissions,
   () => startup.readyEvidence(),
 );

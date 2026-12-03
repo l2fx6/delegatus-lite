@@ -132,9 +132,6 @@ function mount({ loaded, cached = false, files = [], catalogFailures = 0, reach 
     <ServerReachProvider value={reach}>
     <ProjectDashboard
       files={files}
-      flows={[]}
-      pipelines={[]}
-      workflows={[]}
       tasks={[]}
       project={KEY}
       loaded={state.loaded}
@@ -164,7 +161,7 @@ function header(host: HTMLElement): HTMLElement {
   return (mobile ? host.querySelector<HTMLElement>("[data-mobile2-bar]") : host.querySelector<HTMLElement>("h1")?.closest<HTMLElement>("[data-project-bar]") ?? host.querySelector<HTMLElement>("h1")?.parentElement)!;
 }
 
-for (const phone of [true, false]) {
+for (const phone of [false]) {
   const surface = phone ? "phone" : "desktop";
 
   test(`${surface}: while loading, the header names the project from the remembered name`, () => {
@@ -227,7 +224,7 @@ function persistBoard(): void {
   dom.localStorage.setItem(PROJECT_NAMES_STORAGE_KEY, JSON.stringify({ [KEY]: "atlas" }));
 }
 
-for (const phone of [true, false]) {
+for (const phone of [false]) {
   const surface = phone ? "phone" : "desktop";
   test(`${surface}: a restored answer paints the board at once, says it is updating, and acts on nothing until certified`, () => {
     mobile = phone;

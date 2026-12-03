@@ -23,7 +23,6 @@ import { claudeProviderForHome, claudeSettingsPath, isManagedClaudeHome, Unknown
 import { accountProbeIdentity, accountProbeSnapshot, AccountAdmissionChangedError, AccountMutationBusyError, isAccountAdmissionRetryable, withAccountMutationLockAsync } from "@/lib/accounts/accountMutation";
 import { accountManager, ProjectAccountRefusedError, resolveHealthySpawnAccount, type HealthySpawnAccountResolution } from "@/lib/accounts/manager";
 import { emptyLaunchProfile, validExplicitProject } from "@/lib/accounts/migration/contracts";
-import { recordOperatorRequest } from "@/lib/activity/requestLedger";
 import { copilotBinaryGap, freshSpecFor, type AgentEngine } from "@/lib/agent/cli";
 import { NoCopilotAccountError, UnknownCopilotAccountError } from "@/lib/accounts/copilot";
 import { agentRegistry, prepareAgentRegistry, identityMaterializationFence, SpawnChildLimitError, type SpawnLauncher, type SpawnRequest } from "@/lib/agent/registry";
@@ -66,8 +65,6 @@ import { assertStructuredTextEnvelope, type StructuredImageRef } from "@/lib/run
 import { composeStructuredFirstMessage } from "@/lib/runtime/structuredFirstMessage";
 import { withRuntimeAdmissionRetry, queuedPinnedSpawnTitle, reconcileStructuredSpawnReplay, resolvePinnedSpawnAdmission, spawnStructuredConversation, structuredClaudePermissionMode } from "@/lib/runtime/structuredSpawn";
 import { structuredSpawnGap, spawnTransport } from "@/lib/runtime/spawnTransport";
-import { adoptPipelineAttemptFromSource, pipelineAttemptTargetForSource } from "@/lib/pipelines/engine";
-import { loadPipelines } from "@/lib/pipelines/store";
 import { listFiles } from "@/lib/scanner";
 import { projectForCwd } from "@/lib/scanner/describe";
 import { AccountProjectBindingsUnreadableError, allowedAccountIdsForProject } from "@/lib/accounts/projectBindings";
@@ -80,7 +77,6 @@ import { buildImagePayload, collectImagePayloads, deleteInboxImages, spawnAgentW
 import { en } from "@/lib/i18n/en";
 import { uk } from "@/lib/i18n/uk";
 import type { ApiError } from "@/lib/types";
-import { telegramSetUp } from "@/lib/telegram/launchReadiness";
 import { TELEGRAM_SEAT_INACTIVE_BEFORE_LAUNCH } from "@/lib/runtime/telegramConnectorEnv";
 import { isCurrentOperatorSeat } from "@/lib/orchestrator/managerAuthoritySources";
 import { VIEWER_AUTONOMOUS_SPAWN_HEADER } from "./capabilityHeader";
@@ -150,11 +146,6 @@ export interface SpawnCommandDependencies {
   defer(work: () => Promise<void>): void;
   storeImages(images: readonly RuntimeImageUpload[]): StructuredImageRef[];
   spawnTmuxAgent?: typeof spawnAgentWithPrompt;
-  adoptPipelineAttemptFromSource?: typeof adoptPipelineAttemptFromSource;
-  pipelineAttemptTargetForSource?: typeof pipelineAttemptTargetForSource;
-  /** Task context of a server-attributed stage caller; historical lineage
-      children are evidence of the stage and hold no stage of their own. */
-  pipelineTaskIdsForCaller?(conversationId: string): readonly string[];
   /**
    * A grant the VIEWER itself elects for a launch it makes on its own timer
    * (issue #1086), rather than one derived from the request's session origin.
@@ -174,8 +165,6 @@ export interface SpawnCommandDependencies {
    */
   internalGrant?(): { sessionClass: McpSessionClass; mcpServers: readonly string[] } | null;
 
-  /** The activity dashboard's request ledger; never throws. */
-  recordOperatorRequest?: typeof recordOperatorRequest;
   /** Whether an engine's command resolves and it has a signed-in account
       (#1876). A role-shaped launch onto an engine that is not ready is refused
       before any receipt exists; absent means no check. */
@@ -216,14 +205,6 @@ export const productionSpawnCommandDependencies: SpawnCommandDependencies = {
   assertStructuredRuntime: assertDarwinStructuredRuntime,
   defer: deferSpawnWork,
   storeImages: (images) => runtimeImageStore().putMany(images),
-  adoptPipelineAttemptFromSource,
-  pipelineAttemptTargetForSource,
-  pipelineTaskIdsForCaller: (conversationId) => [...new Set(loadPipelines()
-    .filter(pipeline => pipeline.runs.some(run => run.attempts.some(attempt =>
-      !attempt.historical && attempt.conversationId === conversationId)))
-    .flatMap(pipeline => pipeline.taskIds))],
-
-  recordOperatorRequest,
   engineReadiness: (engine, project) => engine === "claude" || engine === "codex" ? engineReadiness(engine, project) : "connected",
 };
 
@@ -634,13 +615,6 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
   if (recordsDirectOperatorActivity && !clientAttemptId) {
     return NextResponse.json({ error: "clientAttemptId is required for direct operator spawn" }, { status: 400 });
   }
-  if (recordsDirectOperatorActivity) {
-    const project = explicitProject ?? projectForCwd(cwd);
-    if (!project) {
-      return NextResponse.json({ error: "project could not be resolved for direct operator spawn" }, { status: 400 });
-    }
-    dependencies.recordOperatorRequest?.(req, { kind: "spawn", idempotencyKey: `spawn:${clientAttemptId!}`, project });
-  }
   if (transport === "structured") {
     try {
       /* Materialization changes files and the index, so admit the caller and
@@ -729,7 +703,7 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
        the launch goes on. That is settled before the checks on who may hold
        the grant, because nothing is granted there and nothing is left to
        refuse. A replayed attempt keeps what its receipt recorded. */
-    const telegramAvailable = (requestedTelegram || implicitRootTelegram) && telegramSetUp();
+    const telegramAvailable = (requestedTelegram || implicitRootTelegram) && false; // Telegram is not part of lite.
     const telegramLeftOut = requestedTelegram && (existingAttempt
       ? !existingAttempt.launchProfile.mcpServers.includes("telegram")
       : !telegramAvailable);
@@ -827,9 +801,6 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
       }
       return digests.current;
     };
-    const pipelineAttemptTarget = pipelineSourceConversationId && dependencies.pipelineAttemptTargetForSource
-      ? dependencies.pipelineAttemptTargetForSource(pipelineSourceConversationId)
-      : null;
     /* The durable display copy of the prompt is skipped for a report run
        (#1086): its prompt carries the operator's own analyst brief, which may
        name their private chats, and the issue's fence keeps registry rows down
@@ -844,12 +815,7 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
        uses for every other launch, so a task that does not exist aborts the
        launch before anything is actuated. */
     const explicitTaskIds = typeof body.taskId === "string" && body.taskId.trim() ? [body.taskId.trim()] : null;
-    /* MCP stamps the launcher from its authenticated session, independently
-       of lineage selectors. Resolve a stage helper's task context before its
-       reservation; explicit targets win and a replay keeps its membership. */
-    const taskIds = explicitTaskIds ?? (!existingAttempt && launcher.value
-      ? dependencies.pipelineTaskIdsForCaller?.(launcher.value.conversationId)
-      : null);
+    const taskIds = explicitTaskIds;
     /* Both a runnable launch and an explicit-account preflight failure reserve
        the same durable launch identity. Keep the request assembled at this
        seam so the terminal receipt retains the lineage, origin, grants and
@@ -890,22 +856,7 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
       /* Durable launch DISPLAY payload (issue #614/#615): the RAW operator
          draft and canonical delivered echo persist through scan lag. */
       launchDisplay,
-      /* Copilot is not a pipeline stage engine yet (design slice 4). */
-      memberships: pipelineAttemptTarget && pipelineSourceConversationId && engine !== "copilot" ? [{
-        kind: "pipeline",
-        containerId: pipelineAttemptTarget.pipelineId,
-        role: pipelineAttemptTarget.role,
-        slot: `adopt:${pipelineAttemptTarget.stageId}:${requestDigest.slice(0, 24)}`,
-        stageId: pipelineAttemptTarget.stageId,
-        stageOrder: pipelineAttemptTarget.stageOrder,
-        round: null,
-        parentConversationId: pipelineSourceConversationId as `conversation_${string}`,
-        runtime: {
-          engine,
-          model: launchProfile.model,
-          effort: launchProfile.effort,
-        },
-      }] : [],
+      memberships: [],
     });
     const preflightLaunchProfile = emptyLaunchProfile({
       cwd,
@@ -1280,36 +1231,8 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
         pipelineSourceConversationId,
       }, queuedTitle)));
     }
-    const adoptMaterializedAttempt = async (receipt: typeof begun.receipt, agentPath: string): Promise<void> => {
-      if (!pipelineSourceConversationId || !dependencies.adoptPipelineAttemptFromSource) return;
-      const materialized = registry.readOnlySnapshot().receipts[receipt.launchId] ?? receipt;
-      /* Copilot is not a pipeline stage engine yet (design slice 4). */
-      if (materialized.engine === "copilot") return;
-      try {
-        await dependencies.adoptPipelineAttemptFromSource(pipelineSourceConversationId, {
-          launchId: materialized.launchId,
-          conversationId: materialized.conversationId,
-          sessionId: materialized.key?.sessionId ?? null,
-          agentPath,
-          paneId: materialized.verifiedHost?.paneId ?? materialized.pane?.paneId ?? null,
-          startedAt: materialized.createdAt,
-          runtime: {
-            engine: materialized.engine,
-            model: materialized.launchProfile.model,
-            effort: materialized.launchProfile.effort,
-            ...(materialized.engine === "codex" && materialized.launchProfile.serviceTier
-              ? { serviceTier: materialized.launchProfile.serviceTier } : {}),
-          },
-        });
-      } catch (error) {
-        spawnDiagnosticError("[spawn] pipeline attempt adoption failed", {
-          launchId: materialized.launchId,
-          conversationId: materialized.conversationId,
-          sourceConversationId: pipelineSourceConversationId,
-          error,
-        });
-      }
-    };
+    /* Pipelines are removed: a materialized launch has no stage attempt to adopt. */
+    const adoptMaterializedAttempt = async (_receipt: typeof begun.receipt, _agentPath: string): Promise<void> => {};
     const deferStructuredSpawn = (
       receipt: typeof begun.receipt,
       runtimeClient: NonNullable<ReturnType<typeof dependencies.runtimeHostClient>>,

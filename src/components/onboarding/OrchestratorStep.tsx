@@ -8,7 +8,6 @@ import { EngineMark } from "@/components/EngineMark";
 import type { OrchestratorDraftLaunch } from "@/components/orchestrator/draftPrefill";
 import { runsOnValue } from "@/components/orchestrator/RunsOnRow";
 import { useOrchestratorSeat } from "@/components/orchestrator/useOrchestratorSeat";
-import { tokenRate } from "@/lib/activity/tokenPrices";
 import { CODEX_GPT61_SOL_MODEL, defaultModelFor, ENGINE_MODELS, modelDisplayName } from "@/lib/agent/models";
 import { useLocale, type TFunction } from "@/lib/i18n";
 import type { RoleConfig } from "@/lib/roles/types";
@@ -78,7 +77,7 @@ export function OrchestratorStep(props: {
   onCreate: (launch: OrchestratorDraftLaunch) => void;
   onReadFirst: (launch: OrchestratorDraftLaunch) => void;
   onOpenSeat: () => void;
-  /** A first run: the cost estimate and the cheaper choice are offered only
+  /** A first run: the cheaper choice is offered only
       here, so an existing installation's guide reads as before. */
   newcomer?: boolean;
 }) {
@@ -94,7 +93,7 @@ function StepBody({ project, connected, checkMinutes, onGoEngines, onGoProject, 
   launchKey: "ready" | null;
   runtime: { engine: Engine; model: string; effort: string };
 }) {
-  const { t, locale } = useLocale();
+  const { t } = useLocale();
   const launch = useAgentLaunchDraft({ initialEngine: runtime.engine, initialModel: runtime.model, initialEffort: runtime.effort });
   const readiness = useLaunchReadiness(launch);
   /* The account starts as the engine's active one; when that one is signed
@@ -121,18 +120,10 @@ function StepBody({ project, connected, checkMinutes, onGoEngines, onGoProject, 
     ...(launch.launchAccountId ? { account: launch.launchAccountId } : {}),
   });
   const signedOut = readiness.kind === "signed-out" ? readiness : null;
-  // Compare a stated workload at the existing standard API rates, not a
-  // subscription bill. This draft never writes the installation's role defaults.
-  const aliases: Record<string, string> = { opus: "claude-opus-5-5", sonnet: "claude-sonnet-5-5", haiku: "claude-haiku-5-5", fable: "claude-fable-5-1" };
-  const estimate = (model: string, priceEngine = engine) => {
-    const rate = tokenRate(priceEngine === "claude" ? aliases[model] ?? model : model, "standard");
-    return rate ? rate.input * 0.1 + rate.output * 0.01 : null;
-  };
-  const cost = estimate(launch.model);
-  const costFormat = new Intl.NumberFormat(locale === "uk" ? "uk-UA" : "en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  /* One cheaper step from the Claude default; once on Codex nothing further is offered. */
+  /* One cheaper step from the Claude default; once on Codex nothing further is
+     offered. The lite build carries no price table, so no estimate is shown.
+     This draft never writes the installation's role defaults. */
   const cheaperModel = CODEX_GPT61_SOL_MODEL;
-  const cheaperCost = engine === "claude" ? estimate(cheaperModel, "codex") : null;
 
   const fact = (label: string, value: React.ReactNode, onChange: () => void, testId: string, expanded?: boolean) => (
     <div className="flex min-w-0 items-baseline gap-3 py-2 max-sm:flex-wrap max-sm:gap-x-2 max-sm:gap-y-0.5">
@@ -259,8 +250,7 @@ function StepBody({ project, connected, checkMinutes, onGoEngines, onGoProject, 
       <div className="flex flex-col gap-1.5 text-caption leading-[1.5] text-secondary">
         <p>{t("onboarding.orchestrator.costNote", { engine: launchEngineLabel(launch.engine), check: checkMinutes })}</p>
         <p data-onboarding-permissions="">{t("onboarding.orchestrator.permissions")}</p>
-        {newcomer ? <p data-onboarding-cost="">{cost === null ? t("onboarding.orchestrator.unpriced") : t("onboarding.orchestrator.estimate", { cost: costFormat.format(cost) })}</p> : null}
-        {newcomer && !held && launchKey !== null && connected.codex && cost !== null && cheaperCost !== null && cheaperCost < cost ? (
+        {newcomer && !held && launchKey !== null && connected.codex && engine === "claude" ? (
           <button type="button" data-onboarding-cheaper="" className="self-start rounded-[6px] text-left text-ui font-semibold text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 max-sm:min-h-11" onClick={() => { launch.setEngine("codex"); launch.setModel(cheaperModel); }}>
             {t("onboarding.orchestrator.cheaper", { model: `${launchEngineLabel("codex")} · ${ENGINE_MODELS.codex.find((option) => option.id === cheaperModel)?.label ?? modelDisplayName("codex", cheaperModel)}` })}
           </button>

@@ -8,12 +8,10 @@ export const MCP_CURSOR_TTL_MS = 300_000;
 export const MCP_CURSOR_MAX_ENTRIES = 2048;
 export const MCP_CURSOR_MAX_BYTES = 8 * 1024 * 1024;
 export const MCP_PAGE_CURSOR_TOOLS = new Set([
-  "list_conversations", "search_transcripts", "conversation_messages", "list_flows", "list_pipelines", "list_tasks",
+  "list_conversations", "conversation_messages", "list_tasks",
   "deployment_status", "agent_fleet", "agent_activity", "dismiss_attention", "curate_rules",
-  "telegram_bot_messages", "relay_owner_history", "relay_service_tools",
 ]);
 export const MCP_PAGE_CURSOR_DESCRIPTION = "Page cursors are opaque 22-character handles, bound to this tool, caller and query/options. They expire after five minutes or eviction; a serving-process restart invalidates them. cursorReset:true means restart without cursor.";
-export const MCP_PAGE_CURSOR_RAW_RELAY_RESULTS: unique symbol = Symbol.for("delegatus.mcp.pageCursors.rawRelayResults") as never;
 
 type Held = { key: string; scope: string; state: string; expires: number; bytes: number };
 
@@ -146,31 +144,8 @@ export function withMcpPageCursors(service: McpToolService, store = mcpPageCurso
       let resolved = args;
       if (args.cursor !== undefined && args.cursor !== null && args.cursor !== "") {
         const held = continuation(store, args.cursor, scope, caller);
-        if (!held || !matches(filters(args), held.filters, toolName === "relay_owner_history")) return restartPage(wrapped, toolName, args, context);
+        if (!held || !matches(filters(args), held.filters)) return restartPage(wrapped, toolName, args, context);
         resolved = { ...held.filters, ...args, cursor: held.cursor };
-      }
-      const relayCalls: Array<{ tool: unknown; arguments: unknown; cursor?: unknown; handle?: unknown }> = [];
-      if (toolName === "relay_service_tools" && Array.isArray(args.calls)) {
-        for (const call of args.calls) {
-          if (!record(call)) return invalidInput(toolName, args);
-          let item = { tool: call.tool, arguments: call.arguments, cursor: call.cursor, handle: call.cursor };
-          if (call.cursor) {
-            const held = continuation(store, call.cursor, scope, caller);
-            if (!held || held.filters.op !== args.op || held.filters.tool !== call.tool
-              || !matches(record(call.arguments) ? call.arguments : {}, held.filters.arguments as Record<string, unknown>, true)) {
-              const calls = (args.calls as unknown[]).map(value => {
-                if (!record(value)) return value;
-                const { cursor: _cursor, ...callWithoutCursor } = value;
-                return callWithoutCursor;
-              });
-              const fresh = await wrapped.callTool(toolName, { ...args, calls }, context);
-              return fresh.ok ? { ...fresh, cursorReset: true } : fresh;
-            }
-            item = { ...item, arguments: held.filters.arguments, cursor: held.cursor };
-          }
-          relayCalls.push(item);
-        }
-        resolved = { ...resolved, calls: relayCalls.map(({ handle: _handle, ...call }) => call) };
       }
       const result = await service.callTool(toolName, resolved, context);
       if (!result.ok) return result;
@@ -187,30 +162,6 @@ export function withMcpPageCursors(service: McpToolService, store = mcpPageCurso
         const handle = issue(state, filters(resolved));
         if (!handle) return invalidInput(toolName, args);
         answer[field] = handle;
-      }
-      if (toolName === "relay_service_tools" && Array.isArray(result.results)) {
-        const rows: unknown[] = [];
-        const rawRows = (result as McpToolResult & { [MCP_PAGE_CURSOR_RAW_RELAY_RESULTS]?: unknown })[MCP_PAGE_CURSOR_RAW_RELAY_RESULTS];
-        for (const [index, row] of result.results.entries()) {
-          if (!record(row)) { rows.push(row); continue; }
-          const copy = { ...row };
-          const rawRow = Array.isArray(rawRows) && record(rawRows[index]) ? rawRows[index] as Record<string, unknown> : row;
-          const call = relayCalls.find(call => call.tool === rawRow.tool && (rawRow.page_of
-            ? call.cursor === rawRow.page_of : canonical(call.arguments) === canonical(rawRow.arguments)))
-            ?? (relayCalls.filter(call => call.tool === row.tool).length === 1 ? relayCalls.find(call => call.tool === row.tool) : undefined);
-          if (rawRow.page_of) {
-            if (!call?.handle) return invalidInput(toolName, args);
-            copy.page_of = call.handle;
-          }
-          if (typeof rawRow.next_cursor === "string" && rawRow.next_cursor) {
-            if (!call) return invalidInput(toolName, args);
-            const handle = issue(rawRow.next_cursor, { op: args.op, tool: call.tool, arguments: call.arguments });
-            if (!handle) return invalidInput(toolName, args);
-            copy.next_cursor = handle;
-          }
-          rows.push(copy);
-        }
-        answer.results = rows;
       }
       return answer;
     });

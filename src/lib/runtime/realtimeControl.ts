@@ -1,4 +1,3 @@
-import { recordOperatorRequest } from "@/lib/activity/requestLedger";
 import { parseSelectedContextRef } from "@/lib/selection/selectedContext";
 
 import { redactCodexHostDiagnostic } from "./codexAppServerHost";
@@ -60,17 +59,6 @@ interface RealtimeHost {
 export type RealtimeControlResult = {
   status: number;
   body: Record<string, unknown>;
-};
-
-interface RealtimeControlDependencies {
-
-  /** The activity dashboard's request ledger; never throws. */
-  recordOperatorRequest?: typeof recordOperatorRequest;
-}
-
-const REALTIME_CONTROL_DEPENDENCIES: RealtimeControlDependencies = {
-
-  recordOperatorRequest,
 };
 
 function realtimeHost(value: unknown): RealtimeHost | null {
@@ -200,7 +188,6 @@ export async function executeRealtimeControl(
         under in the activity ledger. */
     userAgent?: string | null;
   },
-  dependencies: RealtimeControlDependencies = REALTIME_CONTROL_DEPENDENCIES,
 ): Promise<RealtimeControlResult> {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return { status: 400, body: { error: "body must be an object" } };
@@ -413,11 +400,6 @@ export async function executeRealtimeControl(
       if (caller.kind !== "session" || caller.realtimeSessionId !== host.currentRealtimeSessionId?.()) {
         return { status: 403, body: { error: "operator activity requires the live realtime peer" } };
       }
-      const userAgent = authority.userAgent ?? null;
-      dependencies.recordOperatorRequest?.(
-        { headers: new Headers(userAgent ? { "user-agent": userAgent } : {}) },
-        { kind: "voice", idempotencyKey: `realtime:${operatorEventId}`, conversationId },
-      );
       return { status: 200, body: { ok: true, operatorEventId } };
     }
     if (request.action === "appendSpeech") {

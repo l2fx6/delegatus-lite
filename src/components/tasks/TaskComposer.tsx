@@ -139,7 +139,6 @@ export function TaskComposer({
         textareaAriaLabel={t("tasks.editAria")}
         imageAriaLabel={t("composer.addImages")}
         sendLabelIdle={createLabel}
-        sendLabelRecording={t("composer.stopAndSend")}
         sendIdleClassName="border-accent bg-accent hover:opacity-90"
         onAttachFiles={(files) => void draft.addFiles(files)}
         leftSlot={

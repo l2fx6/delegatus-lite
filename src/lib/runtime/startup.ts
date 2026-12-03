@@ -1,6 +1,6 @@
 import { registryOpenSpawnReceipts } from "@/lib/agent/registry";
 import { restoreStageGitGuard } from "@/lib/git/stageAttemptGuard";
-import { realExec } from "@/lib/workflows/provision";
+import { realExec } from "@/lib/proc/exec";
 import { stageGitEnvironment } from "./stageGitEnvironment";
 import { withHostStopOrigin } from "./hostExit";
 import { startupSnapshot, startupHostSnapshot, startupStructuredHostEntries, withStartupRowScope, startupHostInScope } from "./startupSnapshot";
@@ -13,7 +13,6 @@ import { learnedRulesForLaunchProfile, memoryStartIdentity, roleMemoryProfileFor
 import { storedOperatorRoot } from "@/lib/memory/operatorMemory";
 import { codexNativeMemoryEnabled } from "@/lib/agent/codexSpawnPolicy";
 import fs from "node:fs";
-import { recordedHostHeld } from "@/lib/recordedChecks/store";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { forEachCooperatively, yieldToRuntime } from "@/lib/cooperative";
 import { performanceSpans } from "@/lib/performanceSpans";
@@ -1830,7 +1829,6 @@ function startupAdoptionPredicate(registry: AgentRegistry, facts: {
   const pendingWork = (entry: AgentRegistryEntry): boolean => {
     const conversation = conversationsByCurrentEntry.get(sessionKeyId(entry.key));
     if (!conversation || conversation.supersededBy) return false;
-    if (recordedHostHeld(conversation.id)) return true;
     const conversationId = registry.canonicalConversationId(conversation.id);
     return !deferredStageConversationIds.has(conversationId)
       && (pendingDeliveryConversationIds.has(conversationId)
@@ -1840,8 +1838,6 @@ function startupAdoptionPredicate(registry: AgentRegistry, facts: {
   return Object.assign((entry: AgentRegistryEntry) => {
     const conversation = conversationsByCurrentEntry.get(sessionKeyId(entry.key));
     if (!conversation || codexBootAdoptionRetired(entry)) return false;
-    if (recordedHostHeld(conversation.id)) return !!entry.structuredHost?.process
-      && verifiedCodexSocketOwner({ endpoint: entry.structuredHost.endpoint, process: entry.structuredHost.process });
     /* A superseded conversation is terminal (issue #383): a boot can never
        revive a retired round, held work or not — the successor owns it. */
     if (conversation.supersededBy) return false;
@@ -2056,18 +2052,10 @@ async function pipelineStartupEvidence(registry: AgentRegistry, available = true
     }
   }
   for (const pipeline of pipelines) {
-    const blocked = pipeline.survivors.some(identity => processIdentityStatus(identity) !== "dead");
-    // Reviewer synchronization can move survivors off the current attempt
-    // into frozen close custody. Either record fences every pipeline writer.
-    // Memberships also retain conversations absent from an older attempt row.
-    if (blocked) {
-      for (const id of byPipeline.get(pipeline.id) ?? []) deferred.add(resolve(id));
-    }
     for (const attempt of pipeline.attempts) {
       if (!attempt.conversationId?.startsWith("conversation_") || !selectedIds.has(attempt.conversationId)) continue;
       const id = resolve(attempt.conversationId);
       if (SETTLED_STAGE_ATTEMPT_STATES.has(attempt.state)) settled.add(id);
-      if (blocked) deferred.add(id);
     }
   }
   return { settled, deferred, membershipIdentity: host ? startupMembershipIdentity({ memberships, resolve, byPipeline, selectedIds, snapshot }) : undefined };

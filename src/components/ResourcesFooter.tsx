@@ -218,7 +218,6 @@ export function ResourcesFooter({ density = "full" }: { density?: RailFooterDens
       onRefresh={() => loadRef.current(true)}
       onClose={() => setOpen(false)}
       onWorktrees={() => { setOpen(false); setWorktreesOpen(true); }}
-      worktreeSweep={snap.data.worktreeSweep}
     />
   ) : null;
   if (density !== "full") {
@@ -318,7 +317,6 @@ export function ResourcesFooter({ density = "full" }: { density?: RailFooterDens
           onRefresh={() => loadRef.current(true)}
           onClose={() => setOpen(false)}
           onWorktrees={() => { setOpen(false); setWorktreesOpen(true); }}
-          worktreeSweep={snap.data.worktreeSweep}
         />
       ) : null}
       {worktreesOpen ? <WorktreeDrilldown onClose={closeWorktrees} /> : null}
@@ -450,7 +448,6 @@ export function CleanupPanel({
   onRefresh,
   onClose,
   onWorktrees,
-  worktreeSweep,
 }: {
   sessions: ResourceSession[];
   /** Unix seconds of the snapshot poll — the render-stable "now" for idle-age math. */
@@ -463,7 +460,6 @@ export function CleanupPanel({
   onRefresh: () => Promise<void>;
   onClose: () => void;
   onWorktrees?: () => void;
-  worktreeSweep?: ResourcesPayload["worktreeSweep"];
 }) {
   const { t } = useLocale();
   const [busy, setBusy] = useState<Set<string>>(new Set());
@@ -606,10 +602,6 @@ export function CleanupPanel({
         {onWorktrees ? <button type="button" data-open-worktrees="" onClick={onWorktrees}
           className="block w-full border-b border-border px-3 py-3 text-left text-xs hover:bg-sunken focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
           <span className="font-semibold">{t("worktrees.title")} →</span>
-          {worktreeSweep ? <span className="mt-1 block text-muted">{t("worktrees.aggregate", {
-            n: Object.values(worktreeSweep.keptCounts).reduce((sum, count) => sum + (count ?? 0), 0),
-            size: fmtBytes(Object.values(worktreeSweep.keptBytes).reduce((sum, bytes) => sum + (bytes ?? 0), 0)),
-          })}</span> : null}
         </button> : null}
         {sessions.length === 0 ? (
           sessionsStale ? null : <div className="px-3 py-4 text-center text-[12px] text-muted">{t("resources.empty")}</div>

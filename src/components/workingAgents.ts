@@ -1,9 +1,11 @@
+import { accountIdFromPath } from "@/lib/accounts/badge";
+import { activeCardMigration } from "@/lib/accounts/migration";
 import { fileAgentActivity } from "@/lib/lifecycle/agentActivity";
 import type { FileEntry } from "@/lib/types";
 
-import { mobileRowState } from "./mobile/mobileBoardModel";
+import { attentionReason, reasonAsksOperator, stalledAttention } from "./attention";
 import { isSubagent, projectKey, type ProjectSummary } from "./projectModel";
-import { turnIsRunning } from "./turnDuration";
+import { hostGoneWorkExpired, turnIsRunning, turnLeftOpen } from "./turnDuration";
 
 /**
  * The one rule for «working»: an agent whose turn is running now. The sidebar
@@ -32,9 +34,16 @@ export function isWorkingAgent(file: FileEntry, now: number): boolean {
   if (file.proc === "killed" || file.proc === "done" || !turnIsRunning(file, workingClock(now))) return false;
   if (file.engine === "shell" || isSubagent(file) || file.spawnOrigin === "engine") return false;
   if (file.agentActivity && fileAgentActivity(file, workingClock(now) * 1000).state === "idle") return false;
-  const row = mobileRowState(file, workingClock(now));
-  if (row.key === "working") return true;
-  return row.key === "held";
+  /* The row's precedence: a dead host with its turn left open, a question the
+     operator owes, a stalled transcript and a provider limit each outrank work. */
+  const clock = workingClock(now);
+  if (hostGoneWorkExpired(file, clock) && turnLeftOpen(file)) return false;
+  const reason = attentionReason(file, clock);
+  if (reason && reasonAsksOperator(reason)) return false;
+  if (stalledAttention(file, clock) || file.rateLimit) return false;
+  /* Deliveries an account switch holds keep the turn counted as running. */
+  if ((activeCardMigration(file.migration, accountIdFromPath(file.path))?.heldDeliveries ?? 0) > 0) return true;
+  return turnIsRunning(file);
 }
 
 /** The board model's clock, in seconds: 15 s steps. */

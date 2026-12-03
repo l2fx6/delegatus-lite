@@ -127,32 +127,6 @@ test.each([false, true])("host receipt sweep labels the real timer body (failed=
   tick(); h.check("runtime-journal.receipt-sweep"); expect(errors).toBe(Number(failed));
 });
 
-test.each([
-  ["src/lib/forge/autoMerge.ts", "sweepAutoMerge", "forge.auto-merge"],
-  ["src/lib/forge/autoMerge.ts", "sweepTaskFinishes", "forge.auto-merge"],
-  ["src/lib/forge/sweep.ts", "sweepForgeLinks", "forge.sweep"],
-] as const)("%s %s labels fixture reads and thrown reads", async (file, name, label) => {
-  for (const failed of [false, true]) {
-    const h = harness();
-    const entry = bind(expressions(file, name)[0]!, {
-      withViewerOperation: h.operation,
-      performanceSpans: { sync: (_site: string, work: () => unknown) => work() },
-      mergeRows: async function* (rows: unknown[]) { yield* rows; },
-      admissionReasons: new Map(),
-      readForgeCache: () => ({ data: { repositories: {} }, error: null }),
-      forgeCacheFile: () => "fixture", pendingForgeNudges: () => new Map(),
-      collectDemand: bind(expressions("src/lib/forge/sweep.ts", "collectDemand")[0]!, {}),
-    });
-    try {
-      await entry({ now: () => 0, finishTask: () => {},
-        loadPipelines: () => { h.slow(); if (failed) throw new Error("fixture refusal"); return []; },
-        loadTasks: () => [],
-      });
-    } catch (error) { expect(failed).toBe(true); expect(String(error)).toContain("fixture refusal"); }
-    h.check(label);
-  }
-});
-
 test.each([false, true])("notice prune bodies label their database work (failed=%s)", failed => {
   for (const spawn of [true, false]) {
     const h = harness();
@@ -202,32 +176,6 @@ test.each([false, true])("release byte counting records synchronous success and 
   } finally { fs.rmSync(directory, { recursive: true, force: true }); performanceSpans.clear(); }
 });
 
-test("every revalidation timer labels its synchronous row read and refusal", () => {
-  const callbacks = expressions("src/lib/pipelines/engine.ts", "revalidate");
-  // Seven timers; provisioning also owns one validator per admitted job.
-  expect(callbacks).toHaveLength(8);
-  for (const callback of callbacks) for (const failed of [false, true]) {
-    const h = harness();
-    const abort = new AbortController();
-    const record = { id: "fixture", state: "provisioning" };
-    const read = () => { h.slow(); if (failed) throw new Error("fixture refusal"); return record; };
-    const revalidator = bind(expressions("src/lib/pipelines/revalidation.ts", "pipelineRecordRevalidator")[0]!, {
-      withViewerOperation: h.operation, pipelineRecordReader: () => ({ version: () => "fixture", read }),
-    });
-    const tick = bind(callback, {
-      pipelineRecordRevalidator: revalidator,
-      withViewerOperation: h.operation, findPipelineRecord: read, matches: () => true,
-      pipeline: record, preview: record, attempt: { activation: true }, expected: JSON.stringify(record), abort,
-      jobs: [{ pipeline: record, abort, revalidate: revalidator("fixture", () => {}) }], provisionFence: () => ({}),
-      admission: null, budgetRefusal: () => null, receiptMatches: () => true,
-      reviewIngressFence: () => "fixture", fence: "fixture", fingerprint: JSON.stringify(record),
-      flowId: "fixture", flowFingerprint: "null", ports: { getFlow: () => null },
-    });
-    try { tick(); } catch (error) { expect(failed).toBe(true); expect(String(error)).toContain("fixture refusal"); }
-    h.check("pipelines.revalidate");
-  }
-});
-
 test("synchronous caller enumeration, proc scan and liveness reads emit measured slices", async () => {
   performanceSpans.clear();
   hostedConversationsFromSnapshot({ conversations: {}, entries: {} });
@@ -236,7 +184,7 @@ test("synchronous caller enumeration, proc scan and liveness reads emit measured
     scanProcesses(directory);
     const sources = {
       now: () => 0, registrySnapshot: () => ({ conversations: {}, entries: {}, conversationAliases: {} }),
-      pipelines: () => [], flows: () => [], listFiles: async () => [], workProcesses: () => [],
+      pipelines: () => [], listFiles: async () => [], workProcesses: () => [],
       probe: { now: () => 0, pidAlive: () => false, processIdentity: () => null },
     } as unknown as AgentLivenessSources;
     await agentLivenessSnapshot({}, sources);

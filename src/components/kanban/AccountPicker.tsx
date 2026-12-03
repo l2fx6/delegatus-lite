@@ -6,10 +6,8 @@ import { accountIdFromPath } from "@/lib/accounts/badge";
 import { conversationIdentity } from "@/lib/accounts/identity";
 import { readPickedAccount, setPickedAccount, useIntendedAccount } from "@/lib/accounts/intendedAccount";
 import { useLocale, type TFunction } from "@/lib/i18n";
-import type { Pipeline, PipelineStage } from "@/lib/pipelines/types";
 import type { FileEntry } from "@/lib/types";
 import { type AccountOption, useEngineAccounts } from "@/hooks/useEngineAccounts";
-import { mobileRowState } from "@/components/mobile/mobileBoardModel";
 import type { RuntimeSession } from "@/components/runtime/runtimeModel";
 import { effectiveProfile, modelHoldMessage } from "@/components/runtimeProfile";
 import { useAgentCapabilities } from "@/components/useAgentCapabilities";
@@ -28,45 +26,34 @@ import {
   type CancelTarget,
   parseProjectPolicy,
   postConversationSwitch,
-  StageAccounts,
-  stageAccountKey,
-  stagePin,
   switchView,
   withLocalPick,
   type AccountEngine,
   type ProjectPolicy,
-  type StageAccountOutcome,
   type SwitchSettlement,
   type SwitchView,
 } from "./accountChoice";
 import { ChevronDown } from "./kanbanGlyphs";
 import { KanbanPopover } from "./kanbanMenus";
 import type { ReceiptAction } from "./KanbanReceipts";
-import type { PipelinePorts } from "./pipelinePorts";
-import { stageDraftable } from "./stagesModel";
+import { memberState } from "./memberState";
 
 /*
  * The account chip and picker of the approved prototype (#1695 K6,
- * `accountChip` + `openAccountPicker`) on a waiting stage's header and on a
- * conversation's identity row. The board renders the picker itself, so it is
+ * `accountChip` + `openAccountPicker`) on a conversation's identity row. The board renders the picker itself, so it is
  * placed against the window and never clipped by a reader. What each choice
  * sends and what the board may claim about it is in `accountChoice.ts`.
  */
 
-export type AccountTarget =
-  | { kind: "stage"; pipelineId: string; stageId: string }
-  | { kind: "conversation"; readerKey: string };
+export type AccountTarget = { kind: "conversation"; readerKey: string };
 
 type Show = (text: string, action?: ReceiptAction, options?: { error?: boolean; ttl?: number }) => number;
 
 export interface AccountChoice {
-  stages: StageAccounts;
   switches: ConversationSwitches;
   open: (target: AccountTarget, anchor: HTMLElement) => void;
   policy: (project: string) => ProjectPolicy;
   loadPolicy: (project: string, fresh?: boolean) => void;
-  chooseStage: (input: { pipelineId: string; stageId: string; stageName: string; account: string | null; labelOf: (id: string) => string }) => void;
-  checkStage: (input: { pipelineId: string; stageId: string; stageName: string; labelOf: (id: string) => string }) => void;
   /** Picks where the conversation's next message goes; `target` equal to `current` takes a waiting pick back. */
   switchConversation: (input: { file: FileEntry; conversationId: string | null; target: string; targetLabel: string; name: string; working: boolean; current?: string }) => void;
   settleSwitch: (key: string, settle: NonNullable<SwitchSettlement>, targetLabel: string, name: string) => void;
@@ -89,16 +76,15 @@ export const AccountChoiceContext = createContext<AccountChoice | null>(null);
 const noSubscribe = () => () => {};
 
 /** The board's account choices: one instance, shared by every chip and picker. */
-export function useAccountChoices(ports: PipelinePorts, show: Show, t: TFunction, open: (target: AccountTarget, anchor: HTMLElement) => void): AccountChoice {
-  const stages = useMemo(() => new StageAccounts(), []);
+export function useAccountChoices(show: Show, t: TFunction, open: (target: AccountTarget, anchor: HTMLElement) => void): AccountChoice {
   const switches = useMemo(() => new ConversationSwitches(), []);
   const cancels = useMemo(() => new ConversationCancels(), []);
   const [policies, setPolicies] = useState<ReadonlyMap<string, ProjectPolicy>>(() => new Map());
   const known = useRef(policies);
   known.current = policies;
   const loading = useRef(new Set<string>());
-  const live = useRef({ ports, show, t, open });
-  live.current = { ports, show, t, open };
+  const live = useRef({ show, t, open });
+  live.current = { show, t, open };
 
   const loadPolicy = useCallback((project: string, fresh = false) => {
     if (!project || loading.current.has(project) || (!fresh && known.current.has(project))) return;
@@ -113,62 +99,6 @@ export function useAccountChoices(ports: PipelinePorts, show: Show, t: TFunction
   }, []);
 
   const policy = useCallback((project: string): ProjectPolicy => policies.get(project) ?? { state: "loading" }, [policies]);
-
-  const reportStage = useCallback((outcome: StageAccountOutcome, input: { pipelineId: string; stageId: string; stageName: string; account: string | null; labelOf: (id: string) => string }, retry: () => void, check: () => void) => {
-    const { show, t } = live.current;
-    const stage = input.stageName;
-    const accountName = (id: string | null) => (id ? input.labelOf(id) : t("kanban.account.projectChoice"));
-    switch (outcome.kind) {
-      case "saved":
-        show(outcome.account ? t("kanban.account.receipt.stageSaved", { stage, account: accountName(outcome.account) }) : t("kanban.account.receipt.stageProject", { stage }));
-        return;
-      case "same":
-        show(outcome.account ? t("kanban.account.receipt.stageSame", { stage, account: accountName(outcome.account) }) : t("kanban.account.receipt.stageProject", { stage }));
-        return;
-      case "unread":
-        show(t("kanban.account.receipt.stageUnread", { stage }), { label: t("kanban.retry"), run: retry }, { error: true });
-        return;
-      case "missing":
-        show(t("kanban.account.receipt.stageMissing", { stage }), undefined, { error: true });
-        return;
-      case "started":
-        show(t("kanban.account.receipt.stageStarted", { stage }), undefined, { error: true });
-        return;
-      case "changed":
-        show(t("kanban.account.receipt.stageChanged", { stage, account: accountName(outcome.account) }), undefined, { error: true });
-        return;
-      case "refused":
-        show(t("kanban.account.receipt.stageRefused", { stage, error: outcome.error }), { label: t("kanban.retry"), run: retry }, { error: true });
-        return;
-      case "unknown":
-        show(t("kanban.account.receipt.stageUnknown", { stage }), { label: t("kanban.pipelineAct.checkAgain"), run: check }, { error: true });
-    }
-  }, []);
-
-  const checkStage = useCallback<AccountChoice["checkStage"]>((input) => {
-    const key = stageAccountKey(input.pipelineId, input.stageId);
-    const write = stages.get(key);
-    if (!write) return;
-    const again = () => checkStage(input);
-    void stages.check(key, live.current.ports).then((outcome) => {
-      if (!outcome) return;
-      const { show, t } = live.current;
-      if (outcome.kind === "unknown") {
-        show(t("kanban.account.receipt.stageStillUnknown", { stage: input.stageName, account: write.account ? input.labelOf(write.account) : t("kanban.account.projectChoice") }), { label: t("kanban.pipelineAct.checkAgain"), run: again }, { error: true });
-        return;
-      }
-      reportStage(outcome, { ...input, account: write.account }, () => {}, again);
-    });
-  }, [stages, reportStage]);
-
-  const chooseStage = useCallback<AccountChoice["chooseStage"]>((input) => {
-    const run = () => {
-      void stages.choose(input.pipelineId, input.stageId, input.account, live.current.ports).then((outcome) => {
-        if (outcome) reportStage(outcome, input, run, () => checkStage(input));
-      });
-    };
-    run();
-  }, [stages, reportStage, checkStage]);
 
   const switchConversation = useCallback<AccountChoice["switchConversation"]>((input) => {
     const { file, target, targetLabel, name } = input;
@@ -288,7 +218,7 @@ export function useAccountChoices(ports: PipelinePorts, show: Show, t: TFunction
 
   const openTarget = useCallback((target: AccountTarget, anchor: HTMLElement) => live.current.open(target, anchor), []);
 
-  return useMemo(() => ({ stages, switches, cancels, open: openTarget, policy, loadPolicy, chooseStage, checkStage, switchConversation, settleSwitch, cancelSwitch }), [stages, switches, cancels, openTarget, policy, loadPolicy, chooseStage, checkStage, switchConversation, settleSwitch, cancelSwitch]);
+  return useMemo(() => ({ switches, cancels, open: openTarget, policy, loadPolicy, switchConversation, settleSwitch, cancelSwitch }), [switches, cancels, openTarget, policy, loadPolicy, switchConversation, settleSwitch, cancelSwitch]);
 }
 
 /* ── Shared reads ───────────────────────────────────────────────────────── */
@@ -310,10 +240,6 @@ function sessionUse(t: TFunction, account: AccountOption | undefined): string | 
 function accountLine(t: TFunction, accounts: readonly AccountOption[], id: string): string {
   const account = accounts.find((candidate) => candidate.id === id);
   return [account?.label ?? id, account?.plan ?? null, sessionUse(t, account)].filter(Boolean).join(" · ");
-}
-
-function useStageWrite(stages: StageAccounts | null, key: string) {
-  return useSyncExternalStore(stages?.subscribe ?? noSubscribe, () => stages?.get(key) ?? null, () => null);
 }
 
 /** The account a conversation runs on, and what the board may say about switching it. */
@@ -354,7 +280,7 @@ const pendingTarget = (view: SwitchView): string | null => (view.kind === "none"
 
 /** Whether the conversation runs a turn now: the runtime session's word when there is one. */
 export function conversationWorking(file: FileEntry, session: RuntimeSession | null): boolean {
-  return session ? session.turn === "running" : mobileRowState(file).key === "working";
+  return session ? session.turn === "running" : memberState(file).key === "working";
 }
 
 function whenWord(t: TFunction, view: SwitchView, working: boolean): string {
@@ -402,34 +328,6 @@ function Chip({ current, to, when, pending, trigger, aria, onOpen }: {
       ) : null}
       <ChevronDown />
     </button>
-  );
-}
-
-/** A stage that has not started: the account its first turn runs on. */
-export function StageAccountChip({ pipeline, stage }: { pipeline: Pipeline; stage: PipelineStage }) {
-  const { t } = useLocale();
-  const choice = useContext(AccountChoiceContext);
-  const accounts = useEngineAccounts(stage.effectiveRole.engine);
-  const labelOf = labelIn(accounts.accounts);
-  const key = stageAccountKey(pipeline.id, stage.id);
-  const write = useStageWrite(choice?.stages ?? null, key);
-  const pin = stagePin(stage);
-  const current = pin ? labelOf(pin) : t("kanban.account.projectChoice");
-  const to = write ? (write.account ? labelOf(write.account) : t("kanban.account.projectChoice")) : null;
-  const when = write ? t(write.phase === "saving" ? "kanban.account.whenSaving" : "kanban.account.whenUnknown") : null;
-  const open = choice && stageDraftable(pipeline, stage.id)
-    ? (anchor: HTMLElement) => choice.open({ kind: "stage", pipelineId: pipeline.id, stageId: stage.id }, anchor)
-    : null;
-  return (
-    <Chip
-      current={current}
-      to={to}
-      when={when}
-      pending={Boolean(write)}
-      trigger={`stage:${key}`}
-      aria={write ? t("kanban.account.chipPendingAria", { account: current, state: t("kanban.account.stateTo", { target: to ?? "", when: when ?? "" }) }) : t("kanban.account.chipAria", { account: current })}
-      onOpen={open}
-    />
   );
 }
 
@@ -540,105 +438,12 @@ function PopoverHead({ text }: { text: string }) {
 
 const ENGINE_NAME: Record<AccountEngine, string> = { claude: "Claude", codex: "Codex" };
 
-/** The first turn's account of a stage that has not started. */
-export function StageAccountPopover({ anchor, onClose, pipeline, stage, name }: {
-  anchor: HTMLElement;
-  onClose: (refocus: boolean) => void;
-  pipeline: Pipeline;
-  stage: PipelineStage;
-  name: string;
-}) {
-  const { t } = useLocale();
-  const choice = useContext(AccountChoiceContext)!;
-  const engine = stage.effectiveRole.engine;
-  const accounts = useEngineAccounts(engine);
-  const labelOf = labelIn(accounts.accounts);
-  const { refresh } = accounts;
-  const { loadPolicy } = choice;
-  useEffect(() => {
-    void refresh();
-    loadPolicy(pipeline.project, true);
-  }, [refresh, loadPolicy, pipeline.project]);
-  const policy = choice.policy(pipeline.project);
-  const key = stageAccountKey(pipeline.id, stage.id);
-  const write = useStageWrite(choice.stages, key);
-  const pin = stagePin(stage);
-  const editable = stageDraftable(pipeline, stage.id);
-  const saving = write?.phase === "saving";
-  const pick = (account: string | null) => {
-    onClose(true);
-    if (account === pin && !write) return;
-    choice.chooseStage({ pipelineId: pipeline.id, stageId: stage.id, stageName: name, account, labelOf });
-  };
-  const rows: RowView[] = [
-    {
-      id: null,
-      name: t("kanban.account.projectChoice"),
-      tag: pin === null ? t("kanban.account.tagChosen") : "",
-      tone: pin === null ? "current" : "",
-      used: null,
-      use: t("kanban.account.projectChoiceUse"),
-      checked: pin === null,
-      disabled: !editable || saving,
-      onPick: () => pick(null),
-    },
-    ...accounts.accounts.map((account): RowView => {
-      const standing = accountStanding(policy, engine, account.id);
-      const { used, use, limited } = rowUse(t, account);
-      const chosen = pin === account.id;
-      const notAllowed = standing === "outside";
-      const signedOut = !account.authPresent;
-      return {
-        id: account.id,
-        name: [account.label, account.plan].filter(Boolean).join(" · "),
-        tag: chosen ? t("kanban.account.tagChosen") : notAllowed ? t("kanban.account.tagNotAllowed") : signedOut ? t("kanban.account.tagSignedOut") : limited ?? "",
-        tone: chosen ? "current" : "",
-        used,
-        use: notAllowed ? "" : use,
-        checked: chosen,
-        disabled: !editable || saving || notAllowed,
-        title: notAllowed ? t("kanban.account.notAllowedTitle") : signedOut ? t("kanban.account.signedOutTitle") : undefined,
-        onPick: () => pick(account.id),
-      };
-    }),
-  ];
-  const writeTarget = write ? (write.account ? labelOf(write.account) : t("kanban.account.projectChoice")) : "";
-  return (
-    <KanbanPopover anchor={anchor} label={t("kanban.account.head", { name, engine: ENGINE_NAME[engine] })} onClose={onClose} initialFocus='.acct-row[aria-checked="true"]' className="acct-pop">
-      <PopoverHead text={t("kanban.account.head", { name, engine: ENGINE_NAME[engine] })} />
-      <div className="acct-now">
-        <div className="kv">
-          <span className="k">{t("kanban.account.firstTurnOn")}</span>
-          <span className="v" data-account-now="">{pin ? accountLine(t, accounts.accounts, pin) : t("kanban.account.projectChoice")}</span>
-        </div>
-        {write ? (
-          <div className="kv pending" data-account-pending={write.phase}>
-            <span className="k">{t("kanban.account.pending")}</span>
-            <span className="v">{t(saving ? "kanban.account.pendingSaving" : "kanban.account.pendingUnconfirmed", { target: writeTarget })}</span>
-            {write.phase === "unconfirmed" ? (
-              <button type="button" className="btn quiet" data-account-check="" onClick={() => choice.checkStage({ pipelineId: pipeline.id, stageId: stage.id, stageName: name, labelOf })}>
-                {t("kanban.pipelineAct.checkAgain")}
-              </button>
-            ) : null}
-          </div>
-        ) : null}
-        {write?.phase === "unconfirmed" ? <p className="acct-sub">{t("kanban.account.unconfirmedNote")}</p> : null}
-      </div>
-      <div className="acct-lbl">{t("kanban.account.runOn")}</div>
-      <AccountList label={t("kanban.account.accounts")} rows={rows} />
-      <p className="note">{t("kanban.account.noteStage")}</p>
-      {policy.state === "unknown" ? <p className="note">{t("kanban.account.policyUnknown")}</p> : null}
-    </KanbanPopover>
-  );
-}
-
 /** A conversation's account: where its turn runs now, and a switch to another. */
-export function ConversationAccountPopover({ anchor, onClose, file, name, stageContext }: {
+export function ConversationAccountPopover({ anchor, onClose, file, name }: {
   anchor: HTMLElement;
   onClose: (refocus: boolean) => void;
   file: FileEntry;
   name: string;
-  stageContext: { pipeline: Pipeline; stage: PipelineStage } | null;
 }) {
   const { t } = useLocale();
   const choice = useContext(AccountChoiceContext)!;
@@ -648,7 +453,7 @@ export function ConversationAccountPopover({ anchor, onClose, file, name, stageC
   const { runtime } = useAgentCapabilities(file);
   const session = runtime?.session ?? null;
   const { current, view, cancel, cancelTarget, cancelSubject: subject } = useConversationSwitch(file, session);
-  const project = stageContext?.pipeline.project ?? file.project;
+  const project = file.project;
   const { refresh } = accounts;
   const { loadPolicy } = choice;
   useEffect(() => {
@@ -660,10 +465,6 @@ export function ConversationAccountPopover({ anchor, onClose, file, name, stageC
   const pending = view.kind !== "none";
   const target = pendingTarget(view);
   const targetName = target ? labelOf(target) : t("kanban.account.anotherAccount");
-  const attempt = stageContext
-    ? stageContext.pipeline.runs.find((run) => run.stageId === stageContext.stage.id)?.attempts.find((entry) => entry.conversationId === file.conversationId || entry.agentPath === file.path) ?? null
-    : null;
-  const pin = stageContext ? stagePin(stageContext.stage) : null;
   const outside = accounts.accounts.filter((account) => accountStanding(policy, engine, account.id) === "outside");
   const conversationId = session?.conversationId ?? file.conversationId ?? null;
   /* Cancel and Change exist while the switch can still be cancelled and no cancel of this page is in flight or unanswered. */
@@ -748,18 +549,6 @@ export function ConversationAccountPopover({ anchor, onClose, file, name, stageC
           <span className="k">{t("kanban.account.currentTurnOn")}</span>
           <span className="v" data-account-now="">{accountLine(t, accounts.accounts, current)}</span>
         </div>
-        {stageContext ? (
-          <div className="kv">
-            <span className="k">{t("kanban.account.stageSetting")}</span>
-            <span className="v" data-account-setting="">{pin ? labelOf(pin) : t("kanban.account.projectChoice")}</span>
-          </div>
-        ) : null}
-        {attempt?.accountId && attempt.accountId !== current ? (
-          <div className="kv">
-            <span className="k">{t("kanban.account.launchedOn")}</span>
-            <span className="v" data-account-launched="">{labelOf(attempt.accountId)}</span>
-          </div>
-        ) : null}
         {pending ? (
           <div className="kv pending" data-account-pending={view.kind} data-account-source={"source" in view ? view.source : undefined} data-account-cancel-state={cancel?.phase}>
             <span className="k">{t("kanban.account.pending")}</span>

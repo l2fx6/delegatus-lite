@@ -80,8 +80,7 @@ function service() {
     completedFileScan: async () => ({ snapshot: { files: [], projectCatalog: [], complete: true } }),
     listFiles: async () => [workerFile],
     loadTasks: () => [boardTask],
-    getPipelines: () => ({ pipelines: [{ id: "pipeline_9f2c", project: PROJECT }] }),
-    getFlowsWithPresets: () => ({ flows: [{ id: "flow_9f2c", project: PROJECT }] }),
+    listPipelineRecords: () => [{ id: "pipeline_9f2c", project: PROJECT }],
     /* The durable id the published conversation example names, holding the
        transcript its CURRENT generation is written to. */
     registrySnapshot: () => ({

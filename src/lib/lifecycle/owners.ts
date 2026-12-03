@@ -9,13 +9,12 @@
    conversation, a generation, a journal row, a stage and a flow name no
    process, so they add no owner here.
 
-   Pure over its inputs: the registry snapshot, the flows, a liveness probe and,
+   Pure over its inputs: the registry snapshot, a liveness probe and,
    for R6b, this Viewer's own identity and the session keys it holds a host for. */
 import { identityAlive, type LivenessProbe } from "@/lib/agent/accountLiveness";
 import type { AgentRegistryEntry, RegistryFile, SpawnReceipt } from "@/lib/agent/registry";
 import { resolveConversationAlias, structuredClaimIdentity } from "@/lib/agent/registry";
 import { sessionKeyId } from "@/lib/agent/sessionKey";
-import type { Flow, Round } from "@/lib/flows/types";
 import { sameRecordedProcessIdentity, type ProcessIdentity } from "@/lib/processIdentity";
 
 export type CensusRegistry = Pick<RegistryFile, "entries" | "conversations">
@@ -39,7 +38,6 @@ export interface RecordedOwner {
   kind: "tmux" | "structured" | "headless";
   pid: number;
   identities: ProcessIdentity[];
-  round?: Pick<Round, "reviewerPid" | "reviewerIdentity">;
   artifactPath: string | null;
   /** The registry entry that records the process, for its row reference and
       its writer; null for a receipt or a round. */
@@ -119,24 +117,8 @@ function usable(identity: ProcessIdentity | null | undefined): identity is Proce
 }
 
 /** Alive while any recorded identity answers under its start identity (R4). */
-export function ownerProcessAlive(owner: Pick<RecordedOwner, "identities" | "round">, probe: LivenessProbe): boolean {
-  if (owner.round) return headlessRoundVerdict(owner.round, probe) !== "gone";
+export function ownerProcessAlive(owner: Pick<RecordedOwner, "identities">, probe: LivenessProbe): boolean {
   return owner.identities.some((identity) => identityAlive(identity, probe));
-}
-
-/** The verdict a headless round's own pid and identity give (#2515): `alive`
-    under the exact identity, `gone` on a pid that does not answer or answers
-    as another process, `unproven` otherwise. */
-export function headlessRoundVerdict(
-  round: { reviewerPid?: number | null; reviewerIdentity?: string | null },
-  probe: LivenessProbe,
-): "alive" | "gone" | "unproven" {
-  const pid = round.reviewerPid;
-  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return "unproven";
-  if (!probe.pidAlive(pid)) return "gone";
-  const currentIdentity = probe.processIdentity(pid);
-  if (!round.reviewerIdentity || !currentIdentity) return "unproven";
-  return currentIdentity === round.reviewerIdentity ? "alive" : "gone";
 }
 
 /** Adds a conversation a receipt or a round names to an owner an entry
@@ -250,7 +232,6 @@ export function entryOwners(
  */
 export function registryOwners(
   registry: CensusRegistry,
-  flows: readonly Flow[],
   probe: LivenessProbe,
   viewer: CensusViewer | null = null,
 ): OwnerCensus {
@@ -296,46 +277,7 @@ export function registryOwners(
         pid: unrecorded[0]!.pid, identities: unrecorded });
     }
   }
-  /* A headless launch records its process on the flow round only, so the
-     hosted row it leaves with no process, at the round's own transcript or
-     under the round's own session key, is that round's process (R1). The key
-     is the round's session id under the engine its frozen role names, else
-     the flow's reviewer role for a round from before the freeze. A row of
-     another generation of the same conversation, or under another engine's
-     key, is a launch of its own. */
-  const described = new Set<string>();
-  for (const flow of flows) {
-    if (flow.reviewerMode !== "headless") continue;
-    for (const round of flow.rounds) {
-      const pid = round.reviewerPid;
-      if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) continue;
-      const engine = round.reviewerRole?.engine ?? flow.roles?.reviewer?.engine ?? null;
-      const roundKey = round.sessionId && engine ? rowKeyId({ engine, sessionId: round.sessionId }) : null;
-      for (const record of ownerless) {
-        if (record.kind === "hosted-row" && ((!!round.reviewerPath && record.artifactPath === round.reviewerPath)
-          || (roundKey !== null && record.entryKey === roundKey))) described.add(record.id);
-      }
-      const binding = round.reviewerConversationId ? canonical(registry, round.reviewerConversationId)
-        : round.reviewerPath ? map.byPath.get(round.reviewerPath) ?? null : null;
-      /* An entry that records this exact process already is this owner (R1),
-         whatever transcript its artifact has moved to, and the round adds the
-         conversation it names to it (R10). Only a matching start identity
-         establishes that: a round with none keeps its own unproven verdict
-         (R4), so a reused pid an entry records cannot release it. A round
-         that names no conversation reaches the entry at its own path only. */
-      const identity = round.reviewerIdentity;
-      const recorded = !identity ? [] : owners.filter((owner) => owner.entry
-        && owner.identities.some((other) => other.pid === pid && other.startIdentity === identity)
-        && (binding !== null || (!!round.reviewerPath && owner.artifactPath === round.reviewerPath)));
-      if (binding !== null) for (const owner of recorded) addCustody(owner, binding);
-      if (recorded.length) continue;
-      owners.push({ id: `reviewer:${flow.id}:${round.n}:${pid}:${round.reviewerIdentity ?? ""}`, role: "reviewer", kind: "headless",
-        pid, identities: [], round: { reviewerPid: pid, reviewerIdentity: round.reviewerIdentity ?? null },
-        artifactPath: round.reviewerPath ?? null, entry: null, entryKey: null, sessionKey: null, writerEpoch: null,
-        structuredHost: false, launchId: null, binding, engine: null, cwd: null });
-    }
-  }
-  return { owners, ownerless: ownerless.filter((record) => !described.has(record.id)) };
+  return { owners, ownerless };
 }
 
 /** What a stage, a flow or a journal row names. */

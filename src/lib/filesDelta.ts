@@ -19,9 +19,7 @@
 export const FILES_DELTA_ROW_KEYS: Readonly<Record<string, string>> = {
   files: "path",
   projectCatalog: "project",
-  flows: "id",
   pipelines: "id",
-  workflows: "id",
   tasks: "id",
 };
 

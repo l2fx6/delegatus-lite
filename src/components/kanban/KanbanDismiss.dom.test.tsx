@@ -166,9 +166,6 @@ function Layered({ tasks, files, pipelines }: { tasks: BoardTask[]; files: FileE
       groups={[]}
       manual={layered.files}
       files={layered.files}
-      flows={[]}
-      pipelines={layered.pipelines}
-      tasks={[]}
       allTasks={tasks}
       drafts={[]}
       now={NOW}
@@ -203,7 +200,6 @@ const menuRow = (host: HTMLElement, id: string, cardId = "task:a") => {
   return host.querySelector<HTMLElement>(`.menu [data-cm-item="${id}"]`);
 };
 const stateText = (card: HTMLElement) => card.querySelector("[data-card-state-text]")?.textContent ?? null;
-const clearedEntry = (card: HTMLElement) => card.querySelector('[data-chronology-kind="need-cleared"]')?.textContent ?? null;
 
 test("the state line names why the card needs the operator, and a member tile names its own reason", () => {
   const first = asking(1, "Unit", 900);
@@ -251,7 +247,6 @@ test("one click posts what the card drew, clears it at once with who cleared it,
   let card = cardEl(host, "task:a")!;
   expect(card.hasAttribute("data-attention")).toBe(false);
   expect(card.querySelector("[data-card-state]")?.getAttribute("data-card-state")).not.toBe("you");
-  expect(clearedEntry(card)).toContain("Cleared · you");
 
   await tick();
   expect(posted).toEqual([{
@@ -265,7 +260,6 @@ test("one click posts what the card drew, clears it at once with who cleared it,
   }]);
   /* The server's own instant replaced the click's, and the card still reads cleared. */
   card = cardEl(host, "task:a")!;
-  expect(clearedEntry(card)).toContain("Cleared · you");
 
   const undo = menuRow(host, "undoFlag");
   expect(undo?.textContent).toContain("Flag again");
@@ -281,14 +275,12 @@ test("a newer question comes back past the cleared line", () => {
   const cleared = { ...asking(1, "Unit", 900), attentionDismissal: { at: iso(600), by: { kind: "manager" as const, conversationId: "conversation_seat", role: "orchestrator" } } };
   const { host, render } = mount({ tasks: [task("a", "assigned", "Retire the systemd install path", [cleared])], files: [cleared] });
   let card = cardEl(host, "task:a")!;
-  expect(clearedEntry(card)).toMatch(/Cleared · orchestrator$/);
 
   const asksAgain = { ...asking(1, "Port", 60), attentionDismissal: cleared.attentionDismissal };
   render({ files: [asksAgain] });
   card = cardEl(host, "task:a")!;
   expect(card.getAttribute("data-attention")).toBe("needs");
   expect(stateText(card)).toMatch(/^Needs your answer: Port/);
-  expect(clearedEntry(card)).toBeNull();
 });
 
 test("a refused dismissal puts the flag back and says why", async () => {
@@ -301,37 +293,6 @@ test("a refused dismissal puts the flag back and says why", async () => {
   const card = cardEl(host, "task:a")!;
   expect(card.getAttribute("data-attention")).toBe("needs");
   expect(host.textContent).toContain("Could not clear");
-});
-
-test("a lane that parked again before the click landed stays flagged, and the receipt says it changed", async () => {
-  const parked = {
-    id: "lane-parked",
-    task: "Retire the systemd install path",
-    project: "fixture",
-    state: "needs_decision",
-    cursor: { stageId: "build", state: "needs_decision", input: null, activatedBy: null },
-    stages: [{ id: "build", kind: "run", prompt: "", next: null, effectiveRole: {} }],
-    runs: [{ stageId: "build", attempts: [{ n: 1, state: "failed", activatedBy: null, agentPath: null, conversationId: null, launchId: null, sessionId: null, paneId: null, flowId: null, effectiveRole: {}, output: null, verdict: null, error: null, startedAt: iso(900), completedAt: iso(600) }] }],
-    taskIds: ["a"],
-    createdAt: iso(1200),
-  } as unknown as Pipeline;
-  lanesMoved = true;
-  const { host } = mount({ tasks: [task("a", "assigned", "Retire the systemd install path")], files: [], pipelines: [parked] });
-  expect(cardEl(host, "task:a")!.getAttribute("data-attention")).toBe("needs");
-
-  click(menuRow(host, "dismissFlag"));
-  /* Drawn cleared on the click, as any dismissal is. */
-  expect(cardEl(host, "task:a")!.hasAttribute("data-attention")).toBe(false);
-  expect(host.textContent).toContain("Cleared «");
-  await tick();
-  await tick();
-  /* The card named the lane as it drew it. */
-  expect(posted[0]).toMatchObject({ target: { kind: "task", taskId: "a", subjects: [{ kind: "pipeline", pipelineId: "lane-parked", laneMovedAt: Date.parse(iso(600)) }] } });
-  /* The server stamped nothing: the lane asks again, and the receipt says why
-     instead of offering an Undo of nothing. */
-  expect(cardEl(host, "task:a")!.getAttribute("data-attention")).toBe("needs");
-  expect(host.textContent).toContain("changed since you saw it, so it stays flagged");
-  expect(host.textContent).not.toContain("Cleared «");
 });
 
 test("a needs-you card with no task still dismisses and restores from its own ⋯", async () => {

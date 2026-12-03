@@ -5,7 +5,7 @@ import type { MobileAttentionEntry } from "@/components/attention/attentionQueue
 import type { BoardTask } from "@/lib/tasks/types";
 import type { FileEntry } from "@/lib/types";
 
-import { filterItems, goTargets, paletteItems, searchItem, type PaletteInput } from "./items";
+import { filterItems, goTargets, paletteItems, type PaletteInput } from "./items";
 
 const NOW = 1_800_000_000;
 const tFor = (locale: Locale): TFunction => ((key, params) => translate(locale, key, params)) as TFunction;
@@ -82,7 +82,7 @@ test("what waits for you comes first, as a decision when it asks one", () => {
 test("actions follow the state: the rail word flips, + Task needs a board, the seat needs a seat", () => {
   const shown = paletteItems(input(), tFor("en"));
   expect(shown.find((row) => row.id === "action:rail")!.label).toBe("Hide the rail");
-  expect(ids(shown)).toEqual(expect.arrayContaining(["action:newTask", "action:newAgent", "action:seat", "action:panel", "action:language", "action:activity", "action:update", "action:guide", "action:keys"]));
+  expect(ids(shown)).toEqual(expect.arrayContaining(["action:newTask", "action:newAgent", "action:seat", "action:panel", "action:language", "action:update", "action:guide", "action:keys"]));
   const hidden = paletteItems(input({ railHidden: true, board: null }), tFor("en"));
   expect(hidden.find((row) => row.id === "action:rail")!.label).toBe("Show the rail");
   expect(ids(hidden)).not.toContain("action:newTask");
@@ -120,11 +120,6 @@ test("an empty query keeps the order; a query ranks and filters in either langua
 test("a Ukrainian query finds an English-labelled action by its Ukrainian name", () => {
   const rows = paletteItems(input(), tFor("en"));
   expect(filterItems(rows, "оновлення").map((row) => row.id)).toContain("action:update");
-});
-
-test("the message-search row carries the query", () => {
-  expect(searchItem("  hello ", tFor("en")).label).toContain("hello");
-  expect(searchItem("", tFor("en")).run).toEqual({ type: "search" });
 });
 
 test("G 1…9 targets the first nine projects of the rail, archived and the overview left out", () => {

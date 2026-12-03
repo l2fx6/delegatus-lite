@@ -93,8 +93,7 @@ function serviceAs(authority: AttentionCallerAuthority, state: World = world(), 
       attentionAuthority: () => authority,
       authorizedSeats: () => SEATS,
       callerAttribution: () => callerAttributionFrom(authority, (conversationId) => SEATS.some((seat) => seat.conversationId === conversationId)),
-      getPipelines: () => ({ pipelines: [...state.lanes.values()] }),
-      readPipelineRecord: (pipelineId: string) => state.lanes.get(pipelineId) ?? null,
+      listPipelineRecords: () => [...state.lanes.values()],
       loadTasks: () => [TASK],
       completedFileScan: async () => ({ snapshot: { files: [], projectCatalog: [], complete: true } }),
       listFiles: async () => [ASKER],
@@ -175,21 +174,6 @@ test("a lane that asks nothing is already clear, not an error", async () => {
   expect(result.alreadyClear).toEqual([{ kind: "pipeline", pipelineId: "lane-running" }]);
   expect(state.writes).toEqual([]);
 });
-
-test("pipeline_action dismiss is the same write, behind the same gate", async () => {
-  const state = world();
-  const refused = await serviceAs(WORKER, state).callTool("pipeline_action", { clientRequestId: "p-worker", pipelineId: "lane-1", action: "dismiss" }) as Answer;
-  expect(refused.ok).toBe(false);
-  expect(refused.details).toMatchObject({ code: "DISMISS_NOT_PERMITTED" });
-  expect(state.writes).toEqual([]);
-
-  const done = await serviceAs(MANAGER, state).callTool("pipeline_action", { clientRequestId: "p-seat", pipelineId: "lane-1", action: "dismiss" }) as McpToolResult & { dismissal?: { dismissed: boolean; by: DismissedBy }; changedFields?: string[] };
-  expect(done.ok).toBe(true);
-  expect(done.dismissal).toMatchObject({ dismissed: true, by: { kind: "manager", conversationId: SEAT } });
-  expect(done.changedFields).toContain("dismissedAt");
-  expect(state.writes).toEqual([{ pipelineId: "lane-1", dismiss: true, by: { kind: "manager", conversationId: SEAT, role: "orchestrator" } }]);
-});
-
 
 test("read without target accepts the schema; change fields still require a target", async () => {
   expect(TOOL_INPUT_SCHEMAS.dismiss_attention.safeParse({ clientRequestId: "read", project: PROJECT }).success).toBe(true);

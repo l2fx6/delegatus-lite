@@ -2,14 +2,28 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { expect, test } from "bun:test";
-import { checkEnvironment } from "../../../scripts/gate-cache";
-import { isolatedEnvironment } from "../../../scripts/local-gate";
 import { productionDiskPressureActions, reconcileDiskPressure, diskPressureNotice } from "./diskPressureActions";
 import { diskVolumes, observeDiskPressure } from "./diskPressure";
 
+/** An environment whose home, config, temp and state roots all live under
+    `root`, so the children never touch the operator's own state. */
+function isolatedEnvironment(root: string): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith("GIT_")) delete env[key];
+  for (const key of ["HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "LLV_STATE_DIR", "TMPDIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "LLV_CODEX_HOME", "LLV_CLAUDE_HOME"]) {
+    env[key] = path.join(root, key.toLowerCase());
+    fs.mkdirSync(env[key]!, { recursive: true });
+  }
+  for (const key of ["LLV_STATE_OWNER", "LLV_INBOX_DIR", "DELEGATUS_STATE_DIR", "LLV_TOKEN"]) delete env[key];
+  env.CLAUDE_CODE_TMPDIR = env.TMPDIR;
+  (env as Record<string, string | undefined>).NODE_ENV = "test";
+  env.LLV_VIEWER_CONTROL_URL = "http://127.0.0.1:1";
+  return env;
+}
+
 test("one board card and one bridge report per episode survive real process restarts", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "llv-pressure-actions-"));
-  const env = isolatedEnvironment(root, checkEnvironment(process.env));
+  const env = isolatedEnvironment(root);
   const observations: Array<{ cards: Array<{ status: string }>; reports: { reports: unknown[] } }> = [];
   try {
     for (const [at, free] of [["2026-10-28T12:00:00Z", 55], ["2026-10-28T12:01:00Z", 54], ["2026-10-28T12:02:00Z", 53], ["2026-10-28T12:16:00Z", 52], ["2026-10-28T12:17:00Z", 121], ["2026-10-28T12:18:00Z", 55], ["2026-10-28T12:19:00Z", 54]] as const) {

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { useAnchoredBox } from "@/components/feed/SpeakMenu";
+import { useAnchoredBox } from "@/components/anchoredBox";
 import { useModalLayer } from "@/components/modalLayer";
 import { useLocale } from "@/lib/i18n";
 
@@ -27,9 +27,8 @@ import { Z } from "@/components/layers";
  *
  * The popover is PORTALLED to the body at fixed coordinates. It has to be: the
  * kanban seat clips its panel with `overflow: hidden` and the dock is 360 px at
- * its floor, so an in-flow popover is clipped in both hosts — the same failure
- * `SpeakMenu` was moved out of the feed for, which is why the placement math
- * here is that module's rather than a second copy.
+ * its floor, so an in-flow popover is clipped in both hosts; the placement
+ * math is the shared `anchoredBox` module's.
  */
 
 const POPOVER_WIDTH = 320;

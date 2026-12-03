@@ -74,7 +74,6 @@ const { useForkBoardActions } = await import("./boardActions");
 const { PALETTE_EVENT } = await import("./events");
 const { paletteClock } = await import("./waits");
 const { BOARD_WAIT_MS } = await import("@/components/attention/navigate");
-const { takeSearchSeed } = await import("./searchSeed");
 const { useDecisionSurface, resetDecisionSurfacesForTests } = await import("@/components/decisions/decisionSurface");
 const { focusHandoffBus } = await import("@/components/attention/focusHandoffBus");
 const { resetLocaleForTests, setLocale } = await import("@/lib/i18n");
@@ -141,7 +140,7 @@ function Tree({ withPalette = true }: { withPalette?: boolean }) {
         <CommandPalette
           project={treeProject} loaded catalog={[]} names={{ "repo-alpha": "Alpha", "repo-beta": "Beta" }} order={["repo-alpha", "repo-beta"]} archived={new Set()}
           tasks={tasks} files={files} needsYou={needsYou} now={NOW} railHidden={railHidden} panelOpen={false}
-          onOpenEntry={(entry) => calls.push(`entry:${entry.id}`)} onToggleRail={() => calls.push("rail")} onTogglePanel={() => calls.push("panel")} onOpenSearch={() => calls.push("search")}
+          onOpenEntry={(entry) => calls.push(`entry:${entry.id}`)} onToggleRail={() => calls.push("rail")} onTogglePanel={() => calls.push("panel")}
         />
       ) : null}
     </>
@@ -182,7 +181,6 @@ beforeEach(async () => {
     openConversation: (p: string | null, path: string | null) => calls.push(`agent:${p}:${path}`),
   } as unknown as ShellNavigator;
   releaseShell = focusHandoffBus.setShell(shell);
-  takeSearchSeed();
   useVirtualClock();
 });
 afterEach(async () => {
@@ -416,18 +414,7 @@ test("the keys action opens the shortcut list, which names the palette keys", as
   await enter();
   const help = dom.document.querySelector("[data-fork-keys-help]")!;
   expect(help).not.toBeNull();
-  for (const id of ["palette.open", "go.overview", "go.project", "go.activity", "go.settings"]) expect(help.querySelector(`[data-fork-key-id="${id}"]`)).not.toBeNull();
-});
-
-test("the message search row hands the query over", async () => {
-  await mount();
-  await open();
-  await type("heliotrope");
-  expect(options().at(-1)!.textContent).toContain("heliotrope");
-  await press(input() as unknown as EventTarget, { key: "End" });
-  await enter();
-  expect(calls).toEqual(["search"]);
-  expect(takeSearchSeed()).toBe("heliotrope");
+  for (const id of ["palette.open", "go.overview", "go.project", "go.settings"]) expect(help.querySelector(`[data-fork-key-id="${id}"]`)).not.toBeNull();
 });
 
 test("a settings row opens the settings in a dialog, over a hidden rail", async () => {
@@ -504,14 +491,11 @@ test("G then O, 1, S go to the overview, the first project and the settings; G t
   await press(body() as unknown as EventTarget, { key: "1", code: "Digit1" });
   await press(body() as unknown as EventTarget, { key: "п", code: "KeyG" });
   await press(body() as unknown as EventTarget, { key: "і", code: "KeyS" });
-  await press(body() as unknown as EventTarget, { key: "g", code: "KeyG" });
-  await press(body() as unknown as EventTarget, { key: "a", code: "KeyA" });
   dom.window.removeEventListener(PALETTE_EVENT, record as never);
   expect(seen).toEqual([
     '{"action":"go","to":{"kind":"overview"}}',
     '{"action":"go","to":{"kind":"project","index":0}}',
     '{"action":"open","mode":"settings"}',
-    '{"action":"go","to":{"kind":"activity"}}',
   ]);
 });
 
@@ -688,7 +672,7 @@ function FocusTree({ project, panelStart }: { project: string; panelStart: boole
       <CommandPalette
         project={project} loaded catalog={[]} names={{ "repo-alpha": "Alpha", "repo-beta": "Beta" }} order={["repo-alpha", "repo-beta"]} archived={new Set()}
         tasks={[]} files={[]} needsYou={[]} now={NOW} railHidden={rail} panelOpen={panel}
-        onOpenEntry={() => {}} onToggleRail={() => setRail((v) => !v)} onTogglePanel={() => setPanel((v) => !v)} onOpenSearch={() => {}}
+        onOpenEntry={() => {}} onToggleRail={() => setRail((v) => !v)} onTogglePanel={() => setPanel((v) => !v)}
       />
     </>
   );

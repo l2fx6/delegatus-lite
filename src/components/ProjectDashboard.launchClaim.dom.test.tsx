@@ -196,9 +196,6 @@ function mount(files: FileEntry[]): HTMLElement {
     root.render(
       <ProjectDashboard
         files={files}
-        flows={[]}
-        pipelines={[]}
-        workflows={[]}
         tasks={[]}
         project={PROJECT}
         loaded

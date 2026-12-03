@@ -11,10 +11,9 @@ import { observeSqlite } from "@/lib/sqliteReadAttribution";
 import { DatabaseReplacedError, databaseFileIdentity, openCurrentDatabase } from "./currentDatabase";
 import { stateDatabaseBusy, stateLockAttempt, stateLockDeferral, waitForStateLock } from "./lockWait";
 import { withViewerOperation } from "@/lib/viewerLoopMonitor";
-import type { AgentLivenessPipelineRef, LivenessFlow } from "@/lib/lifecycle/liveness";
+import type { AgentLivenessPipelineRef } from "@/lib/lifecycle/liveness";
 import type { fleetLimitWaits } from "@/lib/mcp/agentFleet";
 import { isStoredPipeline } from "@/lib/pipelines/store";
-import { isStoredFlow } from "@/lib/flows/store";
 
 const tracked = (row: string) => `${row}.collection IN ('pipelines','pipelines_archive','flows')`;
 const enqueue = (row: string) => `INSERT INTO history_pending SELECT ${row}.collection,${row}.row_key WHERE ${tracked(row)} ON CONFLICT(collection,row_key) DO NOTHING;`;
@@ -136,7 +135,8 @@ function projectOne(db: Database, collection: string, key: string): CountUpdate 
   if (raw) {
     try { decoded = JSON.parse(raw.value_json) as unknown; } catch { /* malformed persisted records remain stored and excluded */ }
   }
-  const accepted = raw && (collection === "flows" ? isStoredFlow(decoded) : isStoredPipeline(decoded));
+  // Review-loop flows are no longer stored; a leftover row leaves the projection.
+  const accepted = raw && collection !== "flows" && isStoredPipeline(decoded);
   const row = accepted ? db.query<{ project: string | null; state: string | null; row_order: number }, [string,string]>(
     "SELECT json_extract(value_json,'$.project') AS project,json_extract(value_json,'$.state') AS state,row_order FROM state_rows WHERE collection=? AND row_key=?").get(collection,key) : null;
   const input = row ? db.query<{ input: string }, [string,string]>(historyInputSql(db, collection)).get(collection,key)!.input : null;
@@ -216,22 +216,11 @@ function countSignatureFromInput(input:string): string {
 }
 
 type CountCache = { stamp: string; at: number; until: number; value: Record<string,number>; roles: Record<string,number> };
-type HeadlessRow={row_key:string;round:number;row_order:number;reviewerPath:string|null;reviewerConversationId:string|null;reviewerPid:number;reviewerIdentity:string|null};
-type HeadlessCache = { revision:number; rows:HeadlessRow[]; rowsByFlow:Map<string,HeadlessRow[]>; flows:LivenessFlow[]; views:Map<HeadlessRow,LivenessFlow>; viewBytes:Map<HeadlessRow,number>; deadByFlow:Map<string,HeadlessRow[]>; deadByPath:Map<string,HeadlessRow[]>; deadByConversation:Map<string,HeadlessRow[]>; flowBytes:number; deadBytes:number; bytes:number };
-type Shared = { connections: Map<string,Database>; counts: Map<string,CountCache>; headless: Map<string,HeadlessCache>; headlessRoundRows:WeakMap<object,HeadlessRow>; headlessFlowRows:WeakMap<object,HeadlessRow> };
+type Shared = { connections: Map<string,Database>; counts: Map<string,CountCache> };
 const host = globalThis as typeof globalThis & { __delegatusHistoryProjectionV1?: Shared };
-const shared:Shared = host.__delegatusHistoryProjectionV1 ??= { connections: new Map<string,Database>(), counts: new MeasuredCache<string,CountCache>("counts", "state/historyProjection"), headless: new MeasuredCache<string,HeadlessCache>("headless", "state/historyProjection", entry => entry.bytes, "encoded-json"), headlessRoundRows:new WeakMap<object,HeadlessRow>(), headlessFlowRows:new WeakMap<object,HeadlessRow>() };
-shared.headless ??= new Map();
-shared.headlessRoundRows ??= new WeakMap();
-shared.headlessFlowRows ??= new WeakMap();
+const shared:Shared = host.__delegatusHistoryProjectionV1 ??= { connections: new Map<string,Database>(), counts: new MeasuredCache<string,CountCache>("counts", "state/historyProjection") };
 
 const COUNT_WINDOW_MS = 30 * 24 * 60 * 60_000;
-const HEADLESS_CACHE_BYTES = 16 * 1024 * 1024;
-
-function enforceHeadlessCacheBudget():void {
-  const bytes=()=>[...shared.headless.values()].reduce((sum,item)=>sum+item.bytes,0);
-  while(shared.headless.size>2||bytes()>HEADLESS_CACHE_BYTES)shared.headless.delete(shared.headless.keys().next().value!);
-}
 
 function updateWarmCountCaches(filename:string, update:CountUpdate, allowedStamps:Map<string,{before:string;after:string}>):void {
   const oldValue=JSON.parse(update.oldSignature) as [string[],Array<{role:string|null;startedAt:string|null}>];
@@ -489,141 +478,6 @@ export function historyPipelineRef(db: Database, conversationId: string | null, 
     WHERE a.${field}=? AND a.collection IN ('pipelines','pipelines_archive') AND COALESCE(a.historical,0)=0
     ORDER BY (a.collection='pipelines') DESC,p.row_order DESC,p.row_key DESC,a.run DESC,a.attempt DESC LIMIT 1`).get(value);
   return (conversationId ? read("conversationId",conversationId) : null) ?? read("agentPath",path);
-}
-
-export function historyHeadlessFlows(db: Database): LivenessFlow[] {
-  const generation=db.query<{generation:string},[]>("SELECT generation FROM history_meta").get()!.generation;
-  const revision=db.query<{revision:number},[]>("SELECT revision FROM history_flow_meta").get()!.revision;
-  const key=JSON.stringify([db.filename,databaseFileIdentity(db.filename),generation]);
-  let cached=shared.headless.get(key);
-  if (!cached) {
-    const rows:HeadlessRow[] = db.query<HeadlessRow, []>(
-      "SELECT r.*,p.row_order FROM history_rounds r JOIN history_inputs p ON p.collection='flows' AND p.row_key=r.row_key ORDER BY p.row_order,p.row_key,r.round").all();
-    const flows=rows.map(row => ({ reviewerMode: "headless" as const, rounds: [row] }));
-    for(let index=0;index<rows.length;index++){const row=rows[index]!,view=flows[index]!;shared.headlessRoundRows.set(row,row);shared.headlessFlowRows.set(view,row);}
-    const viewBytes=new Map(rows.map((row,index)=>[row,Buffer.byteLength(JSON.stringify(flows[index]))+8]));
-    const flowBytes=[...viewBytes.values()].reduce((sum,bytes)=>sum+bytes,2);
-    const bytes=flowBytes;
-    const rowsByFlow=new Map<string,HeadlessRow[]>();
-    for(const row of rows){const group=rowsByFlow.get(row.row_key)??[];group.push(row);rowsByFlow.set(row.row_key,group);}
-    const views=new Map(rows.map((row,index)=>[row,flows[index]!]));
-    cached={revision,rows,rowsByFlow,flows,views,viewBytes,deadByFlow:new Map(),deadByPath:new Map(),deadByConversation:new Map(),flowBytes,deadBytes:0,bytes};
-    if(bytes<=HEADLESS_CACHE_BYTES){shared.headless.delete(key);shared.headless.set(key,cached);}
-    else {shared.headless.delete(key);return flows;}
-    enforceHeadlessCacheBudget();
-  } else if (cached.revision!==revision) {
-    const changes=db.query<{row_key:string},[number]>("SELECT row_key FROM history_flow_changes WHERE revision>? ORDER BY revision").all(cached.revision);
-    const keys=[...new Set(changes.map(row=>row.row_key))];
-    if(revision-cached.revision>4096 || (cached.revision<revision&&changes.length===0)){
-      shared.headless.delete(key);
-      return historyHeadlessFlows(db);
-    }
-    for(const flowKey of keys){
-      const previous=cached.rowsByFlow.get(flowKey)??[];
-      for(const row of previous){
-        removeOrdered(cached.rows,row,rowOrder);
-        const view=cached.views.get(row);
-        if(view)removeOrdered(cached.flows,view,flowOrder);
-        cached.flowBytes-=cached.viewBytes.get(row)??0;
-        cached.views.delete(row);cached.viewBytes.delete(row);
-      }
-      cached.rowsByFlow.delete(flowKey);
-      for(const row of [...(cached.deadByFlow.get(flowKey)??[])])removeDeadOwner(cached,row);
-      cached.deadByFlow.delete(flowKey);
-      const rows=db.query<HeadlessRow,[string]>("SELECT r.*,p.row_order FROM history_rounds r JOIN history_inputs p ON p.collection='flows' AND p.row_key=r.row_key WHERE r.row_key=? ORDER BY r.round").all(flowKey);
-      if(!rows.length)continue;
-      cached.rowsByFlow.set(flowKey,rows);
-      for(const row of rows){
-        const view:LivenessFlow={reviewerMode:"headless",rounds:[row]};shared.headlessFlowRows.set(view,row);
-        const bytes=Buffer.byteLength(JSON.stringify(view))+8;
-        insertOrdered(cached.rows,row,rowOrder);insertOrdered(cached.flows,view,flowOrder);
-        cached.views.set(row,view);cached.viewBytes.set(row,bytes);cached.flowBytes+=bytes;
-        shared.headlessRoundRows.set(row,row);
-      }
-    }
-    cached.revision=revision;cached.bytes=cached.flowBytes+cached.deadBytes;
-    if(cached.bytes>HEADLESS_CACHE_BYTES){shared.headless.delete(key);return cached.flows;}
-    shared.headless.delete(key);shared.headless.set(key,cached);
-    enforceHeadlessCacheBudget();
-  } else { shared.headless.delete(key); shared.headless.set(key,cached); }
-  return cached.flows;
-}
-
-/** Read only reviewer rounds owned by one liveness target. The registry path
- * uses this during targeted seat probes so unrelated flow history is untouched. */
-export function historyHeadlessFlowsForTarget(db: Database, conversationIds: readonly string[], transcriptPaths: readonly string[]): LivenessFlow[] {
-  const ids = [...new Set(conversationIds)];
-  const paths = [...new Set(transcriptPaths)];
-  if (!ids.length && !paths.length) return [];
-  const predicates = [
-    ...(ids.length ? [`r.reviewerConversationId IN (${ids.map(() => "?").join(",")})`] : []),
-    ...(paths.length ? [`r.reviewerPath IN (${paths.map(() => "?").join(",")})`] : []),
-  ];
-  const rows = db.query<HeadlessRow, string[]>(`SELECT r.*,p.row_order FROM history_rounds r
-    JOIN history_inputs p ON p.collection='flows' AND p.row_key=r.row_key
-    WHERE ${predicates.join(" OR ")}
-    ORDER BY p.row_order,p.row_key,r.round`).all(...ids, ...paths);
-  return rows.map(round => ({ reviewerMode: "headless" as const, rounds: [round] }));
-}
-
-const rowOrder=(left:HeadlessRow,right:HeadlessRow)=>left.row_order-right.row_order||left.row_key.localeCompare(right.row_key)||left.round-right.round;
-const flowOrder=(left:LivenessFlow,right:LivenessFlow)=>rowOrder(shared.headlessFlowRows.get(left)!,shared.headlessFlowRows.get(right)!);
-function insertOrdered<T>(items:T[],item:T,compare:(left:T,right:T)=>number):void{
-  let low=0,high=items.length;while(low<high){const mid=(low+high)>>>1;if(compare(items[mid]!,item)<0)low=mid+1;else high=mid;}items.splice(low,0,item);
-}
-function removeOrdered<T>(items:T[],item:T,compare:(left:T,right:T)=>number):void{
-  let low=0,high=items.length;while(low<high){const mid=(low+high)>>>1;const order=compare(items[mid]!,item);if(order<0)low=mid+1;else high=mid;}
-  if(low<items.length&&items[low]===item)items.splice(low,1);
-}
-function indexOwner(index:Map<string,HeadlessRow[]>,value:string|null,row:HeadlessRow):void{
-  if(!value)return;const rows=index.get(value)??[];rows.push(row);index.set(value,rows);
-}
-function unindexOwner(index:Map<string,HeadlessRow[]>,value:string|null,row:HeadlessRow):void{
-  if(!value)return;const rows=index.get(value);if(!rows)return;const at=rows.indexOf(row);if(at>=0)rows.splice(at,1);if(!rows.length)index.delete(value);
-}
-function addDeadOwner(cache:HeadlessCache,row:HeadlessRow):void{
-  const rows=cache.deadByFlow.get(row.row_key)??[];rows.push(row);cache.deadByFlow.set(row.row_key,rows);
-  indexOwner(cache.deadByPath,row.reviewerPath,row);indexOwner(cache.deadByConversation,row.reviewerConversationId,row);
-  cache.deadBytes+=Buffer.byteLength(JSON.stringify(row))+8;
-}
-function removeDeadOwner(cache:HeadlessCache,row:HeadlessRow):void{
-  const rows=cache.deadByFlow.get(row.row_key);if(rows){const at=rows.indexOf(row);if(at>=0)rows.splice(at,1);if(!rows.length)cache.deadByFlow.delete(row.row_key);}
-  unindexOwner(cache.deadByPath,row.reviewerPath,row);unindexOwner(cache.deadByConversation,row.reviewerConversationId,row);
-  cache.deadBytes-=Buffer.byteLength(JSON.stringify(row))+8;
-}
-
-/** Move confirmed-dead rounds out of the active walk while retaining an indexed
- * proof for result assembly. The owner cache keeps the same overall byte cap. */
-export function pruneHistoryHeadlessRounds(flows:readonly LivenessFlow[], rounds:readonly object[]):void{
-  const cache=[...shared.headless.values()].find(item=>item.flows===flows);
-  if(!cache||!rounds.length)return;
-  const moved=new Set<HeadlessRow>();
-  for(const round of rounds){const row=shared.headlessRoundRows.get(round);if(row)moved.add(row);}
-  if(!moved.size)return;
-  for(const row of moved){
-    removeOrdered(cache.rows,row,rowOrder);
-    const view=cache.views.get(row);if(view)removeOrdered(cache.flows,view,flowOrder);
-    cache.flowBytes-=cache.viewBytes.get(row)??0;cache.views.delete(row);cache.viewBytes.delete(row);
-    const active=cache.rowsByFlow.get(row.row_key);if(active){const at=active.indexOf(row);if(at>=0)active.splice(at,1);if(!active.length)cache.rowsByFlow.delete(row.row_key);}
-    addDeadOwner(cache,row);
-  }
-  cache.bytes=cache.flowBytes+cache.deadBytes;
-  for(const [key,value] of shared.headless) if(value===cache) shared.headless.set(key,cache);
-  enforceHeadlessCacheBudget();
-}
-
-export function canPruneHistoryHeadlessRounds(flows:readonly LivenessFlow[]):boolean{
-  return [...shared.headless.values()].some(item=>item.flows===flows);
-}
-
-/** Dead owner evidence is addressed by transcript path or conversation id. */
-export function historyHeadlessDeadRounds(flows:readonly LivenessFlow[],path:string|null,conversationIds:readonly string[]):LivenessFlow["rounds"]{
-  const cache=[...shared.headless.values()].find(item=>item.flows===flows);
-  if(!cache)return [];
-  const found=new Set<HeadlessRow>();
-  if(path)for(const row of cache.deadByPath.get(path)??[])found.add(row);
-  for(const id of conversationIds)for(const row of cache.deadByConversation.get(id)??[])found.add(row);
-  return [...found];
 }
 
 /** Counts stay valid until a timestamp crosses a window edge. The shared LRU

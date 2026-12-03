@@ -124,10 +124,6 @@ test("forge, merge and newer work are stale hints; lane detail and update blocke
   lane.stateDetail = "An operator decision is still requested";
   const held = ports(body);
   expect(needsYouEvidence(entry, held)).toMatchObject([{ code: "detail", stale: false }]);
-  for (const state of ["merged", "closed"] as const) {
-    const evidence = needsYouEvidence(entry, { ...held, workLinks: { pipelines: { [lane.id]: { links: [{ state, checkedAt: at }] } }, tasks: {} } as never });
-    expect(evidence).toEqual(expect.arrayContaining([expect.objectContaining({ code: `pr-${state}`, stale: true, at })]));
-  }
   lane.merge = { state: "waiting-checks", updatedAt: at } as Pipeline["merge"];
   expect(needsYouEvidence(entry, held).some(e => e.code === "merge-queued" && e.stale)).toBe(true);
   body.pipelines.push({ ...lane, id: "new-lane", createdAt: new Date((now - 5) * 1000).toISOString() });

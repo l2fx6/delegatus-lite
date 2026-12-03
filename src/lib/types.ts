@@ -1,8 +1,7 @@
-import type { Flow, FlowAnnotation, ReviewVerdict } from "@/lib/flows/types";
+import type { ReviewVerdict } from "@/lib/review/types";
 import type { Pipeline } from "@/lib/pipelines/types";
 import type { BoardTask } from "@/lib/tasks/types";
 import type { TmuxEndpointHealth } from "@/lib/tmux";
-import type { Workflow } from "@/lib/workflows/types";
 import type { TurnState } from "@/lib/accounts/migration/contracts";
 import type { PendingPermissionRequest } from "@/lib/runtime/permissionRequests";
 import type { MandateDelivery } from "@/lib/runtime/messageOrigin";
@@ -308,8 +307,6 @@ export interface FileEntry {
   cmd?: string;
   /** claude-tasks only: the Bash tool `description` field. */
   cmdDesc?: string;
-  /** Review-loop ownership for grouping implementer/reviewer sessions. */
-  flow?: FlowAnnotation;
   /** Terminal review outcome of a one-shot reviewer, parsed from the reviewer
       transcript's last assistant message (issue #325). Present only on current
       generations carrying a durable `role=reviewer` edge; a clean "NO FINDINGS"
@@ -482,14 +479,10 @@ export interface FilesResponse {
   archivedProjects?: string[];
   /** Existing local repository fallback for projects whose conversations lack cwd metadata. */
   projectCwds?: Record<string, string>;
-  flows: Flow[];
   pipelines: Pipeline[];
   /** Present when the pipelines store failed closed; the rest of the payload stays valid. */
   pipelinesError?: string;
-  workflows: Workflow[];
   tasks: BoardTask[];
-  /** Resolved PR and issue links of the carried pipelines and tasks (#2059). */
-  workLinks?: import("@/lib/forge/workLinks").FilesWorkLinks;
   systemHealth: {
     tmux: TmuxEndpointHealth;
     registry?: Omit<
@@ -906,8 +899,6 @@ export type ResourcesViewerUnavailable = "not-the-viewer" | "measurement-failed"
 export interface ResourcesPayload {
   /** Free space on the volumes Delegatus writes to, and the open pressure episode. */
   diskPressure?: import("./state/diskPressure").DiskPressure;
-  /** The last worktree sweep, counts and bytes per reason. */
-  worktreeSweep?: ReturnType<typeof import("./pipelines/worktreeSweep").worktreeSweepStatus>;
   /** Release retention counts, reclaimed cache bytes and errors. */
   releaseRetention?: ReturnType<typeof import("./selfUpdate/retention").releaseRetentionStatus>;
   /** Temp cleanup's Git and inspection holds, with counts and bytes. */

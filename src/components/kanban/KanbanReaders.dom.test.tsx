@@ -144,9 +144,6 @@ function mount(options: { tasks: BoardTask[]; files: FileEntry[]; assignments?: 
       groups={[]}
       manual={options.files}
       files={options.files}
-      flows={[]}
-      pipelines={options.pipelines ?? []}
-      tasks={[]}
       allTasks={next.tasks ?? options.tasks}
       drafts={[]}
       now={NOW}
@@ -607,21 +604,4 @@ test("closed never-started launch is dismissible through the task reader's norma
   expect(view.host.querySelector(`[data-reader-path="${file.path}"]`)).toBeNull();
   expect(cardEl(view.host, "task:stopped")?.textContent).toContain(other.title);
   expect(cardEl(view.host, "task:stopped")?.textContent).not.toContain("never started");
-});
-
-test.each([false, true])("a task's reader offers Retry only for its current launch (stale=%s, #1972)", async (stale) => {
-  const { file, pipeline } = stoppedLaunch("needs_decision", stale);
-  const retried: string[] = [];
-  localStorage.setItem(`${READER_STORAGE_PREFIX}fixture`, JSON.stringify([{ key: file.conversationId, path: file.path, folded: false }]));
-  const view = mount({ tasks: [task("stopped", "blocked", "Recover stopped launch", [file])],
-    files: [file], pipelines: [pipeline],
-    onSpawnRetry: (entry) => retried.push(entry.spawn!.launchId) });
-  await tick();
-  click(view.host.querySelector("[data-open-agents-pill]"));
-  const retry = (await shownIn(view.host)).querySelector("[data-launch-retry]");
-  if (stale) expect(Boolean(retry)).toBe(false);
-  else {
-    click(retry);
-    expect(retried).toEqual([file.spawn!.launchId]);
-  }
 });

@@ -10,7 +10,7 @@
    only while its directory holds a build of the named commit and the
    checkout's own HEAD has not moved since it was published (a checkout that
    moved was updated by hand, and that newer choice wins). */
-import { realExec } from "@/lib/workflows/provision";
+import { realExec } from "@/lib/proc/exec";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 

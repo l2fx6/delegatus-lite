@@ -18,9 +18,7 @@ export function workspaceFiles(scope: Scope, source: FilesResponse): FilesRespon
   return {
     files,
     tasks,
-    flows: source.flows.filter(row => allowed(row.project)),
     pipelines: source.pipelines.filter(row => allowed(row.project)),
-    workflows: source.workflows.filter(row => allowed(row.project)),
     projectCatalog: source.projectCatalog?.filter(row => allowed(row.project)),
     projectCwds: keyed(source.projectCwds),
     projectDisplayNames: keyed(source.projectDisplayNames),
@@ -53,8 +51,6 @@ export async function workspaceRuntime(scope: Scope, snapshot: RuntimeSnapshot, 
     recentOperations: snapshot.recentOperations.filter(row => admitted.has(row.conversationId)),
     edges: [],
     tasks: snapshot.tasks.filter(row => scope.access(row.value.project) !== "none"),
-    flows: snapshot.flows.filter(row => scope.access(row.value.project) !== "none"),
-    workflows: snapshot.workflows.filter(row => scope.access(row.value.project) !== "none"),
     deployments: [],
   };
 }

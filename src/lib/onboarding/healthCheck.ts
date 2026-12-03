@@ -1,4 +1,4 @@
-import { realExec } from "@/lib/workflows/provision";
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -652,9 +652,14 @@ class RowFailed extends Error {}
 /* ── Production ports ─────────────────────────────────────────────────── */
 
 async function git(cwd: string, ...args: string[]): Promise<string> {
-  const result = await realExec("git", ["-c", "commit.gpgsign=false", ...args], cwd, controllerCommitIdentityEnv(), { timeoutMs: 5_000 });
-  if (result.code !== 0) throw new Error(result.stderr || "health-check Git command failed");
-  return result.stdout.trim();
+  return new Promise((resolve, reject) => {
+    execFile("git", ["-c", "commit.gpgsign=false", ...args], {
+      cwd, timeout: 5_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0", LC_ALL: "C", ...controllerCommitIdentityEnv() },
+    }, (error, stdout, stderr) => {
+      if (error) reject(new Error(String(stderr) || "health-check Git command failed"));
+      else resolve(String(stdout).trim());
+    });
+  });
 }
 
 /** The scratch repository: `state/onboarding/viewer-health-check`, its own
@@ -675,8 +680,6 @@ export async function productionHealthCheckPorts(): Promise<HealthCheckPorts> {
     { engineReadiness },
     { agentRegistry },
     { statePath },
-    { createPipelineFromRequest, patchPipeline, getPipeline },
-    { requestPipelineTick },
     { runSeatTickCheck },
     { defaultSeatTickSources },
     { readSeatTickState, writeSeatTickState },
@@ -691,8 +694,6 @@ export async function productionHealthCheckPorts(): Promise<HealthCheckPorts> {
     import("@/lib/accounts/engineConnection"),
     import("@/lib/agent/registry"),
     import("@/lib/configDir"),
-    import("@/lib/pipelines/engine"),
-    import("@/lib/pipelines/controllerSignal"),
     import("@/lib/monitor/seatTickController"),
     import("@/lib/monitor/seatTickSources"),
     import("@/lib/monitor/seatTickState"),
@@ -744,12 +745,9 @@ export async function productionHealthCheckPorts(): Promise<HealthCheckPorts> {
       const turn = agentRegistry().seatTickConversation(id)?.turn;
       return turn ? `${turn.state}:${turn.terminalAt ?? ""}` : "";
     },
-    createPipeline: async (request) => {
-      const result = await createPipelineFromRequest(request);
-      if (result.pipeline && result.pipeline.state !== "draft") requestPipelineTick();
-      return result;
-    },
-    pipeline: (id) => getPipeline(id),
+    // Pipelines are removed in lite: the pipeline row of the check cannot run.
+    createPipeline: async () => ({ error: "pipelines are not available", code: "PIPELINES_UNAVAILABLE" }),
+    pipeline: () => null,
     receipt: (launchId) => agentRegistry().readOnlySnapshot().receipts[launchId] ?? null,
     transcriptExists: (file) => fs.existsSync(file),
     viewerMcpRegistered: (engine, cwd) => engine === "claude" ? viewerMcpRegistered(process.env.HOME?.trim() || "", cwd) : null,
@@ -805,11 +803,8 @@ export async function productionHealthCheckPorts(): Promise<HealthCheckPorts> {
       });
     },
     cleanup: (input) => cleanupHealthRun(input, {
-      closePipeline: async (id) => {
-        const closed = await patchPipeline(id, { action: "close", acknowledgeHosts: true });
-        return closed.error ?? null;
-      },
-      pipeline: (id) => getPipeline(id),
+      closePipeline: async () => null,
+      pipeline: () => null,
       conversationPath: (id) => conversation(id)?.generations.at(-1)?.path ?? null,
       stopConversation: async (id, transcriptPath) => {
         const { applyConversationAction } = await import("@/lib/conversation/actions");

@@ -1,6 +1,6 @@
 import { operatorAsksSignature, projectReportLogAsks } from "@/lib/asks/store";
 import type { ReportLogAsk } from "@/lib/asks/types";
-import { githubRepositoryOfRemote } from "@/lib/forge/workLinks";
+import { githubRepositoryOfRemote } from "@/lib/projects/githubRemote";
 import { loadPipelinesForList } from "@/lib/pipelines/store";
 import { canonicalProject, recordedProjectRemote } from "@/lib/projects/aliases";
 import { bridgeReportsEnabled } from "@/lib/projects/settings";

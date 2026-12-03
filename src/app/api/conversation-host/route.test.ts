@@ -67,16 +67,10 @@ for (const adopted of [false, true]) {
     const previousFlag = process.env.LLV_STRUCTURED_HOSTS;
     process.env.LLV_STRUCTURED_HOSTS = "1";
     let admitted = 0;
-    let recorded = 0;
     let request: Promise<Response> | undefined;
     let membershipRead: ReturnType<typeof scan.completedFileScan> | undefined;
     setConversationHostDependenciesForTests({
       completedFileScan: scan.completedFileScan,
-      recordOperatorRequest: (_request, input) => {
-        recorded++;
-        expect(input.fallbackEntry).toMatchObject({ project: entry.project });
-        return null;
-      },
       collectImagePayloads: () => ({ images: [], error: null }),
       enqueueStructuredMessage: async input => {
         admitted++;
@@ -110,13 +104,11 @@ for (const adopted of [false, true]) {
       expect(response).not.toBeNull();
       expect(response!.status).toBe(200);
       expect(admitted).toBe(1);
-      expect(recorded).toBe(1);
       refresh.resolve(nextInventory);
       await membershipRead;
       const conflict = await post("conversation_conflict");
       expect(conflict.status).toBe(409);
       expect(admitted).toBe(1);
-      expect(recorded).toBe(1);
     } finally {
       refresh.resolve(nextInventory);
       await Promise.allSettled([request, membershipRead]);
@@ -201,7 +193,6 @@ for (const mode of ["accepted", "refused", "uncertain", "exception", "null", "di
     const failure = new Error("structured answer lost");
     setConversationHostDependenciesForTests({
       completedFileScan: async () => ({ snapshot: { files: [] } }) as never,
-      recordOperatorRequest: () => null,
       collectImagePayloads: () => ({ images: [], error: null }),
       enqueueStructuredMessage: async input => {
         probes++;

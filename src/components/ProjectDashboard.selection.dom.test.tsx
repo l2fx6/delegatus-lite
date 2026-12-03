@@ -212,9 +212,6 @@ function mount(files: FileEntry[] = [alphaOf(), betaOf()], manual?: string[], ex
     root.render(
       <ProjectDashboard
         files={files}
-        flows={[]}
-        pipelines={[]}
-        workflows={[]}
         tasks={[]}
         project={PROJECT}
         loaded
@@ -251,9 +248,6 @@ function rescan(files: FileEntry[]) {
     root.render(
       <ProjectDashboard
         files={files}
-        flows={[]}
-        pipelines={[]}
-        workflows={[]}
         tasks={[]}
         project={PROJECT}
         loaded
@@ -290,47 +284,6 @@ test("a selection published on the Board stays published, as the Board's, while 
   toggleRecentAgents(host);
   await settle();
   expect(slice().mode).toBe("scheme");
-  expect(slice().selectedPaths).toEqual(["/beta"]);
-});
-
-test("the phone's focus mode publishes the selection the desktop Board held", async () => {
-  const desktop = mount();
-  expect(await waitFor(() => boardShown(desktop))).toBe(true);
-  await settle();
-  select("/beta");
-  await settle();
-  expect(slice().selectedPaths).toEqual(["/beta"]);
-
-  /* The desktop board goes away: the operator picked up their phone. */
-  flushSync(() => roots.pop()!.unmount());
-  await settle();
-
-  mobile = true;
-  const phone = mount();
-  expect(await waitFor(() => slice().mode === "mobile-focus")).toBe(true);
-  await settle();
-  expect(slice().selectedPaths).toEqual(["/beta"]);
-
-  const row = phone.querySelector("[data-phone-kanban] [data-phone-card-agent]") as unknown as HTMLElement | null;
-  expect(row).not.toBeNull();
-  flushSync(() => row!.click());
-  await settle();
-  expect(await waitFor(() => slice().focusedPath !== null)).toBe(true);
-  expect(slice().mode).toBe("mobile-focus");
-  expect(slice().visiblePaths).toEqual([slice().focusedPath!]);
-  expect(slice().selectedPaths).toEqual(["/beta"]);
-});
-
-test("the phone publishes a member its own board order does not place", async () => {
-  /* /beta's window is closed: it is off the board layout while its conversation stays in the scan. */
-  boards = { [PROJECT]: { ...seededBoard(), explicitManual: ["/alpha"], prefs: { ...seededBoard().prefs, manual: ["/alpha"], hidden: ["/beta"] } } };
-  mobile = true;
-  mount();
-  expect(await waitFor(() => slice().mode === "mobile-focus")).toBe(true);
-  await settle();
-  select("/beta");
-  await settle();
-  expect(slice().visiblePaths).not.toContain("/beta");
   expect(slice().selectedPaths).toEqual(["/beta"]);
 });
 

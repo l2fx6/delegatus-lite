@@ -14,7 +14,6 @@ import { viewerMcpStateContext } from "../../../bin/mcp-state-paths.mjs";
 
 import type { AgentEngine } from "./cli";
 import { grantedMcpServers } from "./mcpAllowlist";
-import { operatorTelegramClaudeEntry } from "@/lib/runtime/telegramConnectorEnv";
 import { installProcessCleanupHook, PROCESS_CLEANUP_HOOK_PREFIX } from "./processCleanupPolicy";
 
 type JsonObject = Record<string, unknown>;
@@ -365,7 +364,7 @@ function claudeMcpServers(
   const names = grantedMcpServers(allowlist);
   const http = viewerTransport === "http";
   return Object.fromEntries(names.flatMap((name) => {
-    if (name === "telegram") return [[name, operatorTelegramClaudeEntry()]];
+    if (name === "telegram") return [];
     /* Over HTTP the Viewer owns the whole definition: a registered stdio
        launcher is replaced, never merged into. */
     if (name === "viewer" && http) return [[name, viewerMcpHttpClaudeEntry()]];

@@ -1,9 +1,14 @@
-import type { ReviewGroup as Flow } from "@/components/flows/reviewGroup";
 import type { Pipeline, PipelineEdgeKind, PipelineStage, PipelineStageAttempt } from "@/lib/pipelines/types";
 import { edgeRoundsUsed } from "@/lib/pipelines/failEdgeBudget";
 import { LIVE_ATTEMPT_STATES, latestAttempt, pipelineCursorActive, stageAttempts, stageChipState, type StageChipState } from "@/lib/pipelines/stageChip";
 
 import type { GlyphMotion, GlyphTier } from "./modelGlyph";
+
+/** The fields of a review flow's rounds the graph reads. */
+export interface FlowRounds {
+  rounds: readonly { n: number; verdict: string | null; startedAt?: string | null; reviewerPath: string | null; reviewerConversationId?: string | null }[];
+}
+type Flow = FlowRounds;
 
 /**
  * The stage graph a kanban card draws for its pipeline (#1695 K5a), ported from

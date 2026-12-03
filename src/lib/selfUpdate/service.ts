@@ -19,7 +19,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { writeJsonDurably } from "@/lib/state/durableJson";
-import { realExec } from "@/lib/workflows/provision";
+import { realExec } from "@/lib/proc/exec";
 
 import { cancelUntakenRequest, DIALOG_WRITER, readAuto, requestAutoRestart, restorePointer, writeAuto, type AutoState, type AutoView, type AutoWriter } from "./auto";
 import { type RetentionInputs } from "./retention";
@@ -32,7 +32,7 @@ import { ObservedWork } from "./workEvidence";
 import type { ObservedReads } from "./workReads";
 import { activeRestartGate, ownsRestartGate, beginRestartGate, endRestartGate, restartGateFile } from "./restartGate";
 import { headOf, releaseDirFor } from "./release";
-import { githubRepositoryOfRemote } from "@/lib/forge/workLinks";
+import { githubRepositoryOfRemote } from "@/lib/projects/githubRemote";
 import { memAvailableMb, releaseBuilt, updateFailureDetail } from "./steps";
 import { isRuntimeHostTransportFailure } from "@/lib/runtime/client";
 
@@ -295,14 +295,9 @@ export class SelfUpdateService {
     // their controllers, even when future automatic updates are switched off.
     this.refreshDrain();
     if (this.auto.enabled) this.ensureChecked();
-    const checkCodex = () => {
-      if (!this.stopped) void import("@/lib/codexUpdate/controller").then(({ codexUpdateTick }) => codexUpdateTick())
-        .catch(() => console.error("[codex update] scheduler failed"));
-    };
-    this.autoTimer = setInterval(() => { void this.autoTick().then(() => this.retentionTick()); checkCodex(); }, 60_000);
+    this.autoTimer = setInterval(() => { void this.autoTick().then(() => this.retentionTick()); }, 60_000);
     this.autoTimer.unref?.();
     void this.autoTick().then(() => this.retentionTick());
-    checkCodex();
   }
 
   /** Owner-only startup and cadence work, independent of automatic updates.

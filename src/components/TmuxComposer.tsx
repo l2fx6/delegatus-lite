@@ -21,7 +21,6 @@ import { observeRuntimeAdmission } from "@/hooks/runtimeAdmissionObservation";
 import type { RuntimeAdmissionLookup } from "@/hooks/useRuntime";
 import { useComposer } from "@/hooks/useComposer";
 import { useIsMobile } from "@/hooks/useIsMobile";
-import { useCodexRealtime } from "@/hooks/useCodexRealtime";
 import { interruptRuntime, useRuntimeBusState, type CommandResult, type RuntimeSessionView } from "@/hooks/useRuntime";
 import { parseSelectedContextRef, stripTaskReferenceLines, taskReferencePrelude, taskReferencesFromText, withSelectedTasks, type SelectedContextRef } from "@/lib/selection/selectedContext";
 import { composerSelectedContext } from "@/lib/selection/viewerSelectedContext";
@@ -36,7 +35,6 @@ import { getLocale, useLocale } from "@/lib/i18n";
 import { splitRelayMessageText } from "@/lib/orchestrator/relayText";
 import type { FileEntry } from "@/lib/types";
 import type { RuntimeReceipt } from "@/components/runtime/runtimeModel";
-import type { RuntimeVoiceTranscriptSegment } from "@/lib/runtime/contracts";
 import type { AttachmentDeliveryOutcome } from "@/lib/attachmentRetention";
 import { NativeQueuePanel } from "@/components/NativeQueuePanel";
 import {
@@ -60,7 +58,8 @@ import { ComposerBar, composerSlotKind, type ComposerSlotKind } from "./Composer
 import { AgentControlStatus, AgentInterruptButton, AgentMoreMenu, useAgentControlActionsWith } from "./AgentControlStrip";
 import { AttachTerminalDialog } from "./AttachTerminalDialog";
 import { publishComposerStepsSlot } from "./conversation/composerStepsSlot";
-import { chatState } from "./mobile/mobileChatState";
+import { heldStuckDelivery, stalledAttention } from "./attention";
+import { turnIsRunning } from "./turnDuration";
 import { TaskChipRow } from "./orchestrator/TaskChipRow";
 import { readTaskChips, taskChipRefs, restoreTaskChips, settleTaskChips, captureTaskChipSnapshot, settleTaskChipSnapshot, useSeatChipProject, type TaskChip } from "./orchestrator/taskChips";
 import { OutboxDispatcher } from "./conversation/OutboxDispatcher";
@@ -136,7 +135,6 @@ import {
 import { deliveryNoticeRun, describeReceiptFailure, failureCauseKey, sentenceCauseKey } from "./runtime/deliveryNotice";
 import { humanReceiptReasonKey, SWITCH_WAIT_REASONS, mintIdempotencyKey, receiptIsAdmitted, receiptIsTerminal, type HostAxis, type TurnAxis, runtimeReceiptIsAutomaticRetirement } from "./runtime/runtimeModel";
 import { tmuxComposerRuntimeDependencies } from "./tmuxComposerRuntime";
-import { VoiceConversationButton } from "./VoiceConversation";
 import { commitBridgeTurn, useBridgeTurnStartDrain } from "@/hooks/useBridgeReportRelay";
 import {
   bridgeAcknowledgementFor,
@@ -144,23 +142,10 @@ import {
   rememberBridgeAcknowledgement,
 } from "@/lib/bridge/pendingAcknowledgements";
 
-import { VoiceFloatButton } from "./voice/VoiceFloatButton";
-import { isCachedDesignatedManagerConversation, isDesignatedManagerConversation } from "./voice/managerIdentity";
-import { viewerContextPrelude } from "./voice/viewerContextPrelude";
 import { useSeatParallelBusy } from "./orchestrator/useSeatParallelBusy";
 import { useRetiredOrchestrator } from "./orchestrator/RetiredOrchestratorBanner";
 import { publishSeatDeputy, useSeatProjectFor } from "./orchestrator/seatDeputies";
 import { parseSeatDeputyView } from "@/lib/orchestrator/deputyView";
-import {
-  getServerVoiceComposerHostMounted,
-  getServerVoiceSlot,
-  getVoiceComposerSlot,
-  isVoiceComposerHostMounted,
-  publishVoiceComposerCardNode,
-  publishVoiceComposerCardProps,
-  publishVoiceDockSlot,
-  subscribeVoiceSlots,
-} from "./voice/voiceSlots";
 
 /** The persisted "on resume" runtime profile as a POST body fragment (issue
     #241 §4). `fast` is a codex-only service-tier override. */
@@ -227,7 +212,18 @@ function receiptPreviewText(text: string): string {
 const SENT_LIMIT = 8;
 /* A stable identity for "no canonical transcript yet", so the merge effect does
    not re-run on every render of a card that has never held a call. */
-const EMPTY_VOICE_TRANSCRIPT: readonly RuntimeVoiceTranscriptSegment[] = [];
+/** Whether the conversation's turn is running, read the way the board's state
+    word reads it: a dead host, a stalled attention, a limit wall, a held
+    delivery or a waiting question each outrank a running turn. */
+function conversationWorking(file: FileEntry, nowMs: number = Date.now()): boolean {
+  const now = nowMs / 1000;
+  if (file.proc === "killed") return false;
+  if (stalledAttention(file, now) || file.rateLimit) return false;
+  if ((activeCardMigration(file.migration, accountIdFromPath(file.path))?.heldDeliveries ?? 0) > 0) return false;
+  if (file.stuckDelivery && heldStuckDelivery(file, now) !== null) return false;
+  if (file.pendingQuestion || file.waitingInput || file.bridgeAsk) return false;
+  return turnIsRunning(file);
+}
 const SPAWN_TTL_MS = 90_000;
 const PANE_TTL_MS = 10 * 60_000;
 const RECOVERABLE_BUSY_RETRY_REASONS = new Set(["delivery-auto-retry", "interrupt-auto-retry"]);
@@ -1867,11 +1863,9 @@ export interface TmuxComposerProps {
   /** Optional surface-specific placeholder, such as the orchestrator dock's
       project-scoped prompt. Ordinary conversation cards keep their defaults. */
   placeholder?: string;
-  /** This surface is the operator's conversation WINDOW, not an incidental card
-      of the same conversation, so the one hoisted composer belongs here even
-      while a board card for it is also on screen (the orchestrator dock, #977).
-      Without it the two surfaces would be ordinary competing places and a board
-      remount could take the form out from under the operator. */
+  /** Marks the operator's conversation WINDOW (the orchestrator dock, #977).
+      It placed the hoisted composer of the removed voice host; it has no
+      effect now and is kept only for the callers that still pass it. */
   primaryPlace?: boolean;
   /** The project whose orchestrator this composer is, set by the surfaces that
       know it (the dock, the kanban seat). The task chips the board's cards
@@ -1909,74 +1903,21 @@ function wireSelectedContext(reference: SelectedContextRef | undefined | null): 
  * straight into its tmux pane; a finished resumable conversation boots a new
  * agent window in the current tmux session with the text as the first prompt.
  * Sent messages stay visible as a queue above the input until dismissed.
- *
- * OWNERSHIP (#691 hoist): for a conversation card this component is only a
- * dispatcher. The composer machinery — draft, dictation, attachments and their
- * object URLs, the outbox and the whole send path — must survive the card
- * unmounting mid-call, so `VoiceComposerHost` (Viewer level) renders the one
- * `TmuxComposerCore` and portals its form into the place this card publishes.
- * The card contributes a place and fresh props, never a second composer. Trees
- * with no host mounted (component tests, the demo renderer) keep the inline
- * card-scoped composer unchanged, as does every non-conversation surface.
  */
 export function TmuxComposer(props: TmuxComposerProps) {
-  const hostMounted = useSyncExternalStore(
-    subscribeVoiceSlots,
-    isVoiceComposerHostMounted,
-    getServerVoiceComposerHostMounted,
-  );
-  const cardId = conversationIdentity(props.file);
-  if (!hostMounted || !cardId.startsWith("conversation_")) return <TmuxComposerCore {...props} />;
-  return <VoiceComposerCardSlot cardId={cardId} composerProps={props} primary={props.primaryPlace === true} />;
+  return <TmuxComposerCore {...props} />;
 }
 
-/** The card's half of the hoist: a place (a `display: contents` div the host
-    portals the form into) and the props the composer needs, republished every
-    render because `file` is a fresh snapshot each board poll. */
-function VoiceComposerCardSlot({ cardId, composerProps, primary }: { cardId: string; composerProps: TmuxComposerProps; primary: boolean }) {
-  const placeId = useId();
-  const publishNode = useCallback(
-    (node: HTMLDivElement | null) => {
-      if (!node) return undefined;
-      return publishVoiceComposerCardNode(cardId, node, primary, placeId);
-    },
-    [cardId, placeId, primary],
-  );
-  useEffect(() => {
-    publishVoiceComposerCardProps(cardId, placeId, {
-      file: composerProps.file,
-      viewActive: composerProps.viewActive ?? true,
-      pollPaused: composerProps.pollPaused ?? false,
-      deadHost: composerProps.deadHost ?? false,
-      sendBlockedReason: composerProps.sendBlockedReason ?? null,
-      placeholder: composerProps.placeholder,
-      taskChipsFor: composerProps.taskChipsFor,
-    });
-  }, [cardId, composerProps.deadHost, composerProps.file, composerProps.placeholder, composerProps.pollPaused, composerProps.sendBlockedReason, composerProps.taskChipsFor, composerProps.viewActive, placeId]);
-  return <div ref={publishNode} data-testid="voice-composer-card-slot" className="contents" />;
-}
-
-/**
- * The canonical composer machinery. Rendered inline by ordinary cards, and by
- * `VoiceComposerHost` for conversation cards — where `dockNode` says where the
- * form goes: a card's published slot, or (null) a hidden Viewer-level container
- * that keeps everything mounted while no card is on screen. State never lives in
- * the portal target; moving containment moves DOM, not lifetimes.
- */
+/** The canonical composer machinery, rendered inline by the card. */
 export const TmuxComposerCore = memo(function TmuxComposerCore({
   file,
   pollPaused = false,
   deadHost: paneDeadHost = false,
   sendBlockedReason = null,
   placeholder,
-  dockNode,
   viewActive = true,
   taskChipsFor,
-}: TmuxComposerProps & {
-  /** Absent: render the form inline (the card owns the composer, as ever).
-      A node: portal the form there. Null: keep the form mounted but hidden. */
-  dockNode?: HTMLElement | null;
-}) {
+}: TmuxComposerProps) {
   const { t } = useLocale();
   const runtimeDependencies = tmuxComposerRuntimeDependencies();
   const admissionTiming = composerAdmissionTiming();
@@ -2025,26 +1966,15 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
      composer stays usable meanwhile.
 
      `structuredSession` keeps its own meaning everywhere else: it is the LIVE
-     host that steering, the native queue, voice and the runtime pill need, and
+     host that steering, the native queue and the runtime pill need, and
      none of those exist for a host that is gone. */
   const deadHostRoute = caps.surface === "dead" ? runtime : null;
   const deliveryRoute = structuredSession ?? deadHostRoute;
-  const voiceEnabled = cardId.startsWith("conversation_")
+  /* A conversation hosted by a live codex app-server: the one the bridge
+     inbox drains into at the start of a turn. */
+  const codexHosted = cardId.startsWith("conversation_")
     && structuredSession?.session.hostKind === "codex-app-server"
     && structuredSession.session.host === "hosted";
-  const voiceWorkerTurn = structuredSession?.session.liveTurn;
-  const voice = useCodexRealtime(
-    cardId,
-    voiceEnabled,
-    voiceWorkerTurn?.turnId ?? "",
-    voiceWorkerTurn?.text ?? "",
-    Boolean(voiceWorkerTurn?.turnId && structuredSession?.session.activeTurnId === voiceWorkerTurn.turnId),
-    structuredSession?.session.voiceDeliveries ?? [],
-    structuredSession?.session.voiceTranscript ?? EMPTY_VOICE_TRANSCRIPT,
-    structuredSession?.session.host ?? "unknown",
-    structuredSession?.session.voiceDeliverySnapshotRevision,
-    structuredSession?.session.acknowledgedVoiceDeliveryIds,
-  );
   /* Codex's own queue (#1629). Available only where the host has actually
      advertised native queue support — the capability is observed from the
      running executable, never assumed from the engine name — so a Codex host
@@ -2068,23 +1998,6 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
     activeTurnId: structuredSession?.session.activeTurnId ?? null,
     changeRevision: structuredSession?.session.nativeQueueRevision ?? 0,
   }, runtimeDependencies.nativeQueue);
-  /* #691, ownership inverted: the voice panel is rendered by `VoicePipHost`, the
-     Viewer-level owner that survives this card unmounting. Docked, the panel lands
-     in the slot node this card publishes; floating, the HOST publishes a composer
-     slot inside the PiP window and this card portals its one `ComposerBar` there.
-     Containment is the only thing that changes — same panel, same composer. */
-  const pipComposerSlot = useSyncExternalStore(
-    subscribeVoiceSlots,
-    () => (voiceEnabled ? getVoiceComposerSlot(cardId) : null),
-    getServerVoiceSlot,
-  );
-  const publishDockSlot = useCallback(
-    (node: HTMLDivElement | null) => {
-      if (!node) return undefined;
-      return publishVoiceDockSlot(cardId, node);
-    },
-    [cardId],
-  );
   const structuredImageCapability = structuredSession?.session.capabilities?.imageInput;
   const structuredImageControl = caps.controls.images;
   const structuredImagesDisabled = Boolean(structuredSession && structuredImageControl.state !== "enabled");
@@ -2107,13 +2020,10 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
   const target = useHostTarget(file.pid, canMessageWithoutPane(file) ? file.path : undefined, !pollPaused);
   /* WHAT ELSE IS IN THE COMPOSER'S BOX, each on the predicate that actually puts
      it there: `NativeQueuePanel` draws nothing with no rows and no unanswered
-     hand-off, and the call panel is docked only while a call is up and no
-     floating window has taken it. A capability alone reserves nothing, and a
-     queue that empties or a call that ends gives its room straight back to the
-     draft. */
+     hand-off. A capability alone reserves nothing, and a queue that empties
+     gives its room straight back to the draft. */
   const queuePanelRendered = nativeQueueEnabled
     && (nativeQueue.view.rows.length > 0 || unresolvedAdmissions.length > 0);
-  const callPanelDocked = voiceEnabled && !pipComposerSlot && voice.phase !== "idle";
   /* And the box itself: the conversation this composer is laid out in. The
      form's budget is a share of it and the field's ceiling is what is left
      inside that share, so both read the same element (#1629). */
@@ -2175,10 +2085,10 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
     innerRows: statusLineHeight ? statusLineHeight + 6 : 0,
     viewActive,
   });
-  /* Pulls the bridge inbox once, at the start of a turn, and only for the voice
-     conversation. Returns "" for every other card and whenever nothing is pending. */
-  const drainBridgeTurnStart = useBridgeTurnStartDrain(voiceEnabled, { conversationId: cardId });
-  const { textRef, setText, setTextState, inputRef, setStatus, busy: composerBusy, setBusy, voiceSending, attachments } = composer;
+  /* Pulls the bridge inbox once, at the start of a turn, and only for a hosted
+     codex conversation. Returns "" for every other card and whenever nothing is pending. */
+  const drainBridgeTurnStart = useBridgeTurnStartDrain(codexHosted, { conversationId: cardId });
+  const { textRef, setText, setTextState, inputRef, setStatus, busy: composerBusy, setBusy, attachments } = composer;
   const parallelAsking = useSyncExternalStore(subscribeParallelRequests, () => parallelRequests.has(cardId), () => false);
   const busy = composerBusy || parallelAsking;
   /* CONTEXT MODE (docs/design/composer-context-mode.md). Offered on a Codex
@@ -2196,8 +2106,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
     active: contextOffered,
     reading: turnReading(structuredSession?.session.turn),
     supported: contextSupported,
-    dictating: composer.dictationRecording,
-    inFlight: injectsPending > 0 || busy || voiceSending || reconcilingSend || composerSubmissionSaving(cardId),
+    inFlight: injectsPending > 0 || busy || reconcilingSend || composerSubmissionSaving(cardId),
   });
   const contextShown = contextOffered && contextMachine.snapshot.shown === "context";
   const contextBlocked = contextShown && !contextSupported;
@@ -2301,7 +2210,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
   /* Intake ids of staged documents an Add to context request owns (#1688).
      Their chips stay fenced until delivery or a proven refusal, so a lost
      answer cannot let a second Add to context, the queue-first submit (Send, Enter,
-     steer, dictation) and Codex's queue hand-off (Alt+Enter, Queue for Codex)
+     steer) and Codex's queue hand-off (Alt+Enter, Queue for Codex)
      carry those bytes again. Codex does not deduplicate injections. */
   const contextDocumentFences = useRef(new Map<string, Record<string, string[]>>());
   const consumedContextDocuments = useRef(new Set<string>());
@@ -2940,7 +2849,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
   /* The undelivered list is a surface of the region only while it is open:
      at rest it is the chip in the composer's own row. */
   const receiptsInRegion = displayedRuntimeReceipts.length > 0 && receiptsDrawn;
-  const renderedAccessorySurfaces = (callPanelDocked ? 1 : 0) + (queuePanelRendered ? 1 : 0)
+  const renderedAccessorySurfaces = (queuePanelRendered ? 1 : 0)
     + (sent.length || echoedReceipts.length ? 1 : 0) + (hasPayloadRecovery || receiptsInRegion ? 1 : 0);
   useEffect(() => {
     setAccessorySurfaces(renderedAccessorySurfaces);
@@ -3516,7 +3425,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
     const requestedText = overrideText ?? textRef.current;
     const requestedImages: PendingImage[] = preserveDraft ? [] : (options?.idleParallelFallback?.images ?? attachments.imagesRef.current).map((image) => ({ ...image }));
     const requestedFiles: PendingFile[] = preserveDraft || options?.idleParallelFallback ? [] : attachments.filesRef.current.map((file) => ({ ...file }));
-    if (voiceSending || reconcilingSend) return;
+    if (reconcilingSend) return;
     if (!requestedText.trim() && !requestedImages.length && !requestedFiles.length) return;
     if (refuseWhileInjecting(requestedFiles)) return;
     /* A dead surface with NO runtime view at all reached this composer through
@@ -3663,15 +3572,9 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
           text: requestedText, images: requestedImages, files: requestedFiles, selectedContext,
           runtime: sendRuntime as Record<string, unknown> | undefined, policy,
         });
-        // Independent prerequisites overlap; both still gate the sealed payload.
-        const managerRead = withComposerAdmissionDeadline(
-          isDesignatedManagerConversation(cardId, submittedFile.project), admissionTiming.admissionDeadlineMs,
-        ).catch(() => false);
         const bridge = await drainBridgeTurnStart();
-        const prelude = (await managerRead) && isCachedDesignatedManagerConversation(cardId, submittedFile.project)
-          ? viewerContextPrelude({ path: submittedFile.path, project: submittedFile.project }) : "";
         const taskLines = taskReferencePrelude(selectedContext.tasks);
-        const composed = [taskLines, prelude, requestedText].filter(Boolean).join("\n");
+        const composed = [taskLines, requestedText].filter(Boolean).join("\n");
         const wireText = bridge?.text ? `${bridge.text}\n\n${composed}` : composed;
         const content = {
           text: wireText,
@@ -3958,36 +3861,12 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
        the same reason it replays the original bytes. */
     const queuedTasks = outboxId ? readOutbox(cardId).find((entry) => entry.id === outboxId)?.selectedContext?.tasks : undefined;
     const selectedContext = durable ? durable.submission.selectedContext as SelectedContextRef : replayGeneration ? replayGeneration.selectedContext : withSelectedTasks(composerSelectedContext(), queuedTasks);
-    // Start the optional identity read alongside the bridge drain. Handle its
-    // deadline immediately, including while an older bridge ack is pending.
-    // Retained generations already own their complete payload and skip both.
-    const managerRead = durable || replayGeneration ? Promise.resolve(false) : withComposerAdmissionDeadline(
-      isDesignatedManagerConversation(cardId, file.project), admissionTiming.admissionDeadlineMs,
-    ).catch(() => false);
     /* #691 §4, the no-call path: a turn is opening, so whatever the manager
        reported while nothing was live rides in with it. Never on a replay — a
        retained generation replays its original bytes under its original key, and
        changing them would defeat the idempotency the retry exists for. */
     const bridgeTurn = durable || replayGeneration ? null : await drainBridgeTurnStart();
-    /* The Viewer-global orchestrator travels with the operator: what they are
-       looking at right now — current project, focused conversation, explicit
-       selection, read from the same view bus presence publishes from — rides
-       into the turn, so "do this in the project I'm viewing" resolves without
-       re-docking the floating window. Composed at dispatch and never on a
-       replay, exactly like the bridge prelude above; empty whenever the operator
-       is simply looking at this conversation itself.
-
-       SCOPED TO THE MANAGER'S IDENTITY. `voiceEnabled` is
-       true of every hosted codex-app-server conversation, so gating on it
-       prepended the operator's view to unrelated workers' turns. The one thing
-       that names the manager is the project's active seat (`managerIdentity`),
-       queried per dispatch and cached. */
-    // This optional read precedes admission. A lost seat response must not hold
-    // the local wire fence forever; an unconfirmed designation adds no context.
-    const viewerPrelude = (await managerRead) && isCachedDesignatedManagerConversation(cardId, file.project)
-      ? viewerContextPrelude({ path: file.path, project: file.project })
-      : "";
-    const composedText = [taskReferencePrelude(selectedContext?.tasks), viewerPrelude, requestedText].filter(Boolean).join("\n");
+    const composedText = [taskReferencePrelude(selectedContext?.tasks), requestedText].filter(Boolean).join("\n");
     const payloadText = durable?.envelope?.body.text as string | undefined ?? replayGeneration?.text
       ?? (bridgeTurn?.text ? `${bridgeTurn.text}\n\n${composedText}` : composedText);
     const sentImages: PendingImage[] = replayGeneration
@@ -4007,7 +3886,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
       if (outboxId) cancelOutbox(cardId, outboxId);
       return;
     }
-    if (busy || voiceSending || reconcilingSend) {
+    if (busy || reconcilingSend) {
       /* The composer became unavailable between dispatch and here; the entry
          returns to the queue and the dispatcher retries when it clears. */
       if (outboxId) updateOutbox(cardId, outboxId, { state: "queued" });
@@ -4647,7 +4526,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
   };
 
   const retryRuntimeReceipt = async (receipt: RuntimeReceipt, mode?: "uncertain") => {
-    if (busy || voiceSending || reconcilingSend) return;
+    if (busy || reconcilingSend) return;
     if (receipt.operationId.startsWith(UNCONFIRMED_RECEIPT_PREFIX)) {
       const entry = localRecoveryEntry(receipt);
       if (!entry) return;
@@ -4668,7 +4547,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
      and the composer stays busy for the whole run. A retry that is refused
      stops the run: sending the later ones would put them ahead of it. */
   const retryRuntimeReceiptsInOrder = async (receipts: RuntimeReceipt[]) => {
-    if (busy || voiceSending || reconcilingSend) return;
+    if (busy || reconcilingSend) return;
     setBusy(true);
     setStatus(null);
     try {
@@ -4711,7 +4590,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
   };
 
   const discardRuntimeReceipt = async (receipt: RuntimeReceipt) => {
-    if (busy || voiceSending || reconcilingSend) return;
+    if (busy || reconcilingSend) return;
     if (receipt.operationId.startsWith(UNCONFIRMED_RECEIPT_PREFIX)) {
       const entry = localRecoveryEntry(receipt);
       if (!entry) return;
@@ -4833,7 +4712,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
   const unownedRuntimeReceipts = displayedRuntimeReceipts.filter((receipt) => !rowOwnedKeys.has(receipt.idempotencyKey));
 
   const editRuntimeReceipt = (receipt: RuntimeReceipt) => {
-    if (busy || voiceSending || !receipt.text) return;
+    if (busy || !receipt.text) return;
     idempotencyKey.current = mintIdempotencyKey();
     const draftText = chipProject ? stripTaskReferenceLines(receipt.text) : receipt.text;
     if (chipProject && !restoreTaskChips(chipProject, taskReferencesFromText(receipt.text))) {
@@ -4881,7 +4760,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
        unanswered Add to context is carrying would be queued a second time, or
        gone if the injection is refused (#1560). */
     if (refuseWhileInjecting(requestedFiles)) return;
-    if (voiceSending || reconcilingSend) return;
+    if (reconcilingSend) return;
     if (effectiveSendBlockedReason) {
       setStatus({ kind: "err", text: effectiveSendBlockedReason });
       return;
@@ -5172,7 +5051,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
     }
     if (!requestedText && !attachments.filesRef.current.length) return;
     if (refuseWhileInjecting(attachments.filesRef.current)) return;
-    if (voiceSending || reconcilingSend) return;
+    if (reconcilingSend) return;
     if (effectiveSendBlockedReason) {
       setStatus({ kind: "err", text: effectiveSendBlockedReason });
       return;
@@ -5338,7 +5217,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
      answers with, takes the place a sent message would have. Pictures ride
      along; documents are refused by name rather than dropped. */
   const askInParallel = () => {
-    if (!seatProject || parallelRequests.has(cardId) || busy || voiceSending || sendBlocked) return;
+    if (!seatProject || parallelRequests.has(cardId) || busy || sendBlocked) return;
     const retainedFallback = retainedParallelFallback(textRef.current);
     if (retainedFallback) {
       // A failed idle fallback still owns this authored generation. Retry its
@@ -5422,7 +5301,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
     else queueSubmit(undefined, { policy: "steer-if-active" });
   };
 
-  /* WHAT THE DRAFT BECOMES. In context mode Enter, Send and dictation add the
+  /* WHAT THE DRAFT BECOMES. In context mode Enter and Send add the
      draft to the thread's context; otherwise they are the ordinary queue-first
      send. A submission is never converted from one kind to the other: when
      context mode is on but the host cannot inject, the draft stays where it is
@@ -5445,9 +5324,8 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
   };
 
   /* Every submission method funnels through the queue-first path (round-1 P1#1):
-     the Send button (this form submit), the Enter key (ComposerBar → the
-     composer's `submit`), and one-tap dictation (`stopAndSend` → the same
-     `submit`) all call `queueSubmit`. Clicking Send therefore gets the identical
+     the Send button (this form submit) and the Enter key (ComposerBar → the
+     composer's `submit`) both call `queueSubmit`. Clicking Send therefore gets the identical
      optimistic bubble, composer clear, and queue inspection/cancellation as
      Enter — never a bypassed direct `send()`. */
   const handleSubmit = (event: React.FormEvent) => {
@@ -5468,7 +5346,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
   const sendBlocked = deadHostBlocksSend || reconcilingSend || Boolean(effectiveSendBlockedReason);
   const canQuickAck = (!spawnMode || relayMode) && !sendBlocked;
   const composerHistory = outboxHistory(outbox);
-  const quickAckDisabled = busy || voiceSending || attachments.images.length > 0;
+  const quickAckDisabled = busy || attachments.images.length > 0;
 
   const composerAriaLabel = deliveryRoute
     ? t("composer.sendStructuredAria")
@@ -5481,11 +5359,10 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
   /* ── The phone's send slot (mobile v2 §2 rule 8, §4.2) ──────────────────────
      The one inline control under the field. It replaced two rows the operator
      photographed above the keyboard: the live-tail pill and the «working …»
-     status bar. Its kind is decided from the SAME state authority every other
-     phone surface reads (`chatState`), so the slot and the bar's meta line can
-     never disagree about what the conversation is doing. Desktop passes no slot
-     and keeps its plain send. */
-  const phoneState = chatState(file);
+     status bar. Its kind follows whether the conversation is working
+     (`conversationWorking`), the same read the desktop's Stop uses. Desktop
+     passes no slot and keeps its plain send. */
+  const working = conversationWorking(file);
   /* Respawn answers to the HOST, not to the turn (#1487). A host stopped after
      its turn settled is not a killed conversation — the bar reads «done» — but
      it is still a conversation with nobody to send to, and its way back is the
@@ -5495,7 +5372,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
   const slotKind = composerSlotKind({
     killed: hostGone,
     offline: runtimeOffline && !contextOffline,
-    working: phoneState === "working",
+    working,
     hasDraft: composerHasDraft,
   });
 
@@ -5561,16 +5438,6 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
     respawn: { label: t("mobile2.composer.respawnAria"), text: t("mobile2.composer.respawn"), onAct: () => void respawnAgent() },
   };
 
-  /* The placeholder says what happens to what is typed, in the same words the
-     bar's meta line uses (§4.2's state table). */
-  const phonePlaceholder = hostGone
-    ? t(phoneState === "killed" ? "mobile2.composer.placeholderKilled" : "mobile2.composer.placeholderStopped")
-    : runtimeOffline
-      ? t(contextShown ? "composer.context.placeholderOffline" : "mobile2.composer.placeholderOffline")
-      : phoneState === "held"
-        ? t("mobile2.composer.placeholderHeld")
-        : null;
-
   /* SENDS WAITING FOR AN ANSWER, and the quiet echoes of the ones that landed:
      a surface of the accessory region (#1629), where it shares one budget and
      one scrollport with the call, the queue and the receipts of the sends that
@@ -5618,7 +5485,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
               type="button"
               aria-label={t("composer.retrySend")}
               title={t("composer.retrySend")}
-              disabled={busy || voiceSending}
+              disabled={busy}
               className={`inline-flex shrink-0 items-center justify-center rounded text-muted hover:text-accent disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${
                 isMobile ? "h-11 w-11" : "px-0.5"
               }`}
@@ -5750,7 +5617,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
           onRecheck: () => void recheckPayloadRow(row),
           actions: <>
             {retryable ? <button type="button" data-payload-retry aria-label={t("composer.payloadRetry")} title={t("composer.payloadRetry")}
-              disabled={busy || voiceSending || Boolean(retiredOrchestrator)} className={`${noticeActionClass} hover:text-accent`}
+              disabled={busy || Boolean(retiredOrchestrator)} className={`${noticeActionClass} hover:text-accent`}
               onClick={() => {
                 if (rejectRetiredSend()) return;
                 void withComposerSubmission(cardId, async () => {
@@ -5793,7 +5660,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
      keeps its controls where they are (the send slot, the conversation's ⋯)
      and gets one row above the field. */
   const agentControlsShown = !agentActions.empty;
-  const stopControl = isMobile ? undefined : <AgentInterruptButton actions={agentActions} working={phoneState === "working"} />;
+  const stopControl = isMobile ? undefined : <AgentInterruptButton actions={agentActions} working={working} />;
   const rowControls = isMobile ? undefined : (
     <span
       className="flex min-w-0 items-center gap-1"
@@ -5827,68 +5694,31 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
          line is the only instruction and stays. */
       composer={{ ...composer, status: payloadDiagnostics && composer.status && ([t("composer.admissionTimedOut"), t("composer.deliveryUnconfirmed")].includes(composer.status.text)
         || displayedRuntimeReceipts.some(receipt => receipt.reason === composer.status!.text)) ? null : composer.status }}
-      placeholder={contextShown && !(isMobile && phonePlaceholder) ? t("composer.context.placeholder") : placeholder ?? (isMobile && phonePlaceholder
-        ? phonePlaceholder
-        : unresolvedOwnership
-          ? t("composer.placeholderResolving")
-          : relayMode
-            ? t("composer.placeholderRelay")
-            : spawnMode && !isSettledLaunchPlaceholder(file)
-              ? t("composer.placeholderSpawn")
-              : t("composer.placeholderSend"))}
+      placeholder={contextShown ? t("composer.context.placeholder") : placeholder ?? (unresolvedOwnership
+        ? t("composer.placeholderResolving")
+        : relayMode
+          ? t("composer.placeholderRelay")
+          : spawnMode && !isSettledLaunchPlaceholder(file)
+            ? t("composer.placeholderSpawn")
+            : t("composer.placeholderSend"))}
       sendSlot={isMobile ? { kind: slotKind, busy: slotBusy, ...SLOT[slotKind] } : null}
       textareaAriaLabel={t("composer.textAria")}
       imageAriaLabel={t("composer.addAttachments")}
       sendLabelIdle={contextShown ? t("composer.context.send") : spawnMode ? t("composer.launchAgent") : t("composer.sendToAgent")}
       sendIcon={contextShown ? Layers : undefined}
       mode={contextShown ? "context" : undefined}
-      sendLabelRecording={t("composer.stopAndSend")}
-      sendTitleRecording={t("composer.stopAndSendTitle")}
       sendIdleClassName={contextShown ? "border-info bg-info hover:opacity-90" : "border-accent bg-accent hover:opacity-90"}
       sendMenuLabel={t("composer.sendMenuTitle")}
       /* ArrowUp/ArrowDown in an empty composer walk what is queued and what
          was already sent, newest first (issue #561). */
       history={composerHistory}
-      voiceControl={voiceEnabled ? (
-        <>
-          <VoiceConversationButton
-            phase={voice.phase}
-            start={voice.start}
-            stop={voice.stop}
-            t={t}
-          />
-          {/* #691 §5: re-float a call whose window the operator closed. Only while a
-              call is up, and only where Document PiP exists — the floater opens
-              itself on voice start, so this is the way back, not the way in. It has
-              to be a real click: `requestWindow` needs transient user activation. */}
-          <VoiceFloatButton phase={voice.phase} t={t} />
-        </>
-      ) : undefined}
-      voicePanel={voiceEnabled && !pipComposerSlot ? (
-        /* An empty slot, not a panel: `VoicePipHost` owns the ONE panel rendering
-           and portals it here while no floating window is open. While one is,
-           the panel lives in the PiP window and this slot stands down.
-
-           A SURFACE OF THE ACCESSORY REGION, and the tallest one this composer
-           can gain — a transcript, a notice and the call controls. The region
-           gives it its share and this slot scrolls what does not fit into that
-           share; the panel inside must NOT shrink with the slot
-           (`[&>*]:shrink-0`), because a panel that collapses alongside its
-           scroller leaves it nothing to scroll and its own `overflow-hidden`
-           then clips the transcript away. An empty slot — every conversation
-           that is not on a call — takes no row at all (`[&:empty]:hidden`),
-           down to the gap a row of nothing would still have cost above the
-           input; the portal fills it and it returns. */
-        <div ref={publishDockSlot} data-testid="voice-dock-slot" className="flex flex-col overflow-y-auto overscroll-contain [&:empty]:hidden [&>*]:shrink-0" />
-      ) : undefined}
       /* Sends still waiting for their answer, in the accessory region with the
          rest of what a send produced (#1629). */
       deliveries={deliveries}
       /* The card and phone forms are bounded boxes that scroll their own
          content, so the input unit pins to the bottom edge of whichever one
-         holds it. In the floating call window the bar is in a form of its own
-         with no budget to be pinned against. */
-      pinInput={!pipComposerSlot}
+         holds it. */
+      pinInput
       /* Codex's own queue, above the field that fills it (#1629). */
       queuePanel={nativeQueueEnabled ? (
         <NativeQueuePanel
@@ -5952,7 +5782,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
             id: "ask-in-parallel",
             label: t("composer.askInParallel"),
             description: t(seatParallelBusy === false ? "composer.parallelIdleHint" : "composer.askInParallelHint"),
-            disabled: busy || voiceSending || sendBlocked,
+            disabled: busy || sendBlocked,
             onSelect: askInParallel,
           } as const]
           : []),
@@ -5961,7 +5791,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
             id: "native-queue",
             label: t("queue.queueMessage"),
             description: t("queue.queueMessageHint"),
-            disabled: busy || voiceSending || sendBlocked,
+            disabled: busy || sendBlocked,
             onSelect: queueForCodex,
           } as const]
           : []),
@@ -5978,7 +5808,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
             description: structuredSession.session.turn === "running"
               ? t("inject.hintActive")
               : t("inject.hintIdle"),
-            disabled: busy || voiceSending || sendBlocked || attachments.images.length > 0,
+            disabled: busy || sendBlocked || attachments.images.length > 0,
             onSelect: injectContext,
           } as const]
           : []),
@@ -5990,7 +5820,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
             /* Refused BEFORE anything is admitted: a steer with nothing running
                is not a steer, and a durable operation that fails later reads to
                the operator as a message lost rather than never accepted. */
-            disabled: busy || voiceSending || sendBlocked || structuredSession?.session.turn !== "running",
+            disabled: busy || sendBlocked || structuredSession?.session.turn !== "running",
             onSelect: steerRunningTurn,
           } as const]
           : []),
@@ -6046,7 +5876,7 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
                 }
                 void runtimeDependencies.refreshRuntime().then(() => refreshPayloads());
               }}
-              actionsDisabled={busy || voiceSending || deadHostBlocksSend || Boolean(retiredOrchestrator)}
+              actionsDisabled={busy || deadHostBlocksSend || Boolean(retiredOrchestrator)}
               dismissed={dismissedReceipts}
               session={structuredSession
                 ? { host: structuredSession.session.host, turn: structuredSession.session.turn }
@@ -6179,35 +6009,16 @@ export const TmuxComposerCore = memo(function TmuxComposerCore({
           </span>
         </div>
       ) : null}
-      {pipComposerSlot
-        ? /* Floating (#691): the SAME ComposerBar, moved into the PiP window
-             through the slot the host published. The wrapper form re-creates the
-             submit surface the card's form provides here — the handler is the
-             identical `handleSubmit`, so there is still exactly one send path. */
-          createPortal(
-            <form
-              onSubmit={handleSubmit}
-              aria-label={composerAriaLabel}
-              className="flex flex-col gap-1.5"
-            >
-              {composerBar}
-            </form>,
-            pipComposerSlot,
-          )
-        : composerBar}
+      {composerBar}
       {isMobile ? null : <AgentControlStatus status={agentActions.status} />}
       {agentActions.attachOpen ? <AttachTerminalDialog file={file} mode={agentActions.attachMode} onClose={agentActions.closeAttach} /> : null}
     </form>
   );
 
-  /* Inline for a card that owns its composer; portalled into the card's slot for
-     a hoisted one; parked hidden — mounted, draining, recording — when the card
-     is gone mid-call. The `hidden` container is what keeps a dictation, a staged
-     image's object URL alive across board navigation. The dispatcher below
-     remains outside the dormant presentation boundary. */
+  /* The dispatcher below remains outside the dormant presentation boundary. */
   const view = <DormantView active={viewActive}>{body}</DormantView>;
   return <>
-    <OutboxDispatcher entries={outbox} ready={payloadHydrated && !busy && !voiceSending && !reconcilingSend && !isRetiredRecipient} onDispatch={dispatchQueued} />
-    {dockNode === undefined ? view : dockNode ? createPortal(view, dockNode) : <div hidden data-testid="voice-composer-parked">{view}</div>}
+    <OutboxDispatcher entries={outbox} ready={payloadHydrated && !busy && !reconcilingSend && !isRetiredRecipient} onDispatch={dispatchQueued} />
+    {view}
   </>;
 });

@@ -103,18 +103,6 @@ const cases: Array<{ name: string; setup: string; run: string; check: string }> 
   { name: "deputies.mutateDeputies", setup: `const deputies = await import("@/lib/orchestrator/deputies");`,
     run: `const result = deputies.beginDeputy({ project: "proj-fixture", seatConversationId: "conversation_fixture", seatEpoch: 1, seatPath: path.join(state, "session.jsonl"), clientRequestId: "fixture-deputy", ask: { text: "Review the change", images: 0, sender: null } });`,
     check: `assert.equal(result.kind, "begun"); assert.equal(deputies.readDeputies().length, 1);` },
-  { name: "reportReplies.withdraw", setup: `
-      const { productionReportReplyPorts } = await import("@/lib/telegram/bot/reportReplies");
-      const { agentRegistry } = await import("@/lib/agent/registry");
-      const registry = agentRegistry();
-      const begun = registry.beginSpawnRequest({ engine: "codex", cwd: state, transport: "structured", accountId: null, launchProfile: { title: "Reply fixture" } });
-      const delivery = registry.holdDelivery(begun.receipt.conversationId, "Operator reply", "fixture-reply");
-      const snapshot = registry.readOnlySnapshot(); const held = structuredClone(snapshot);
-      Object.assign(held.heldDeliveries[delivery.id], { state: "held", generationId: null, assignedAt: null });
-      registry.restoreSnapshot(snapshot, held);
-      assert.equal(registry.readOnlySnapshot().heldDeliveries[delivery.id].state, "held");`,
-    run: `const result = await productionReportReplyPorts.withdraw(delivery.command.operationId, delivery.id);`,
-    check: `assert.equal(result, "withdrawn"); assert.equal(registry.readOnlySnapshot().heldDeliveries[delivery.id].state, "failed");` },
   { name: "spawnCommand.fenceSpawnAdmissionRejection", setup: registrySetup + `const { fenceSpawnAdmissionRejection } = await import("@/lib/agent/spawnCommand");`,
     run: `const result = await fenceSpawnAdmissionRejection({ clientAttemptId: "fixture-fence-local" }, 400, "Launch refused", { registry: () => registry });`,
     check: `assert.equal(result?.kind, "fenced"); const { readSpawnAdmissionFence } = await import("@/lib/agent/spawnAdmission"); assert.equal(readSpawnAdmissionFence("fixture-fence-local")?.error, "Launch refused");` },

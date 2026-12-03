@@ -98,7 +98,6 @@ test("one authorized task fan-out records one durable operator gesture across re
     updatedAt: "2026-08-15T10:00:00.000Z",
   };
   const files = [entry("/sessions/a.jsonl", "claude"), entry("/sessions/b.jsonl", "codex")];
-  const recorded = new Map<string, unknown>();
   let deliveries = 0;
   const dependencies = {
     loadTasks: () => deepFreeze(structuredClone([task])),
@@ -108,10 +107,6 @@ test("one authorized task fan-out records one durable operator gesture across re
       return { ok: false as const, outcome: "failed" as const, error: "offline", status: 503 };
     },
     mutateTasks: <R>(mutator: (tasks: BoardTask[]) => { tasks?: BoardTask[]; result: R }) => mutator([task]).result,
-    recordOperatorRequest: (_request: unknown, input: { idempotencyKey?: string | null; project?: string | null; kind: string }) => {
-      recorded.set(input.idempotencyKey ?? "", input);
-      return null;
-    },
   };
   const request = () => new NextRequest("http://127.0.0.1/api/tasks/task-fanout-one/send", {
     method: "POST",
@@ -125,11 +120,6 @@ test("one authorized task fan-out records one durable operator gesture across re
 
   expect([first.status, retry.status]).toEqual([200, 200]);
   expect(deliveries).toBe(4);
-  expect([...recorded.values()]).toEqual([{
-    kind: "message",
-    idempotencyKey: "task-send:task-send-gesture-one",
-    project: "project-fixture",
-  }]);
 });
 
 /* docs/design/linked-installs.md M.4 seam 3: handing a task to agents is

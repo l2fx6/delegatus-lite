@@ -104,7 +104,6 @@ function Harness() {
          operator lost, now inside the box (mobile v2 §2 rule 8). */
       leftSlot={<button type="button">model picker</button>}
       sendLabelIdle="Send"
-      sendLabelRecording="Stop"
       sendIdleClassName="bg-accent"
     />
   );

@@ -127,9 +127,6 @@ afterEach(() => {
 
 const dashboardProps = (project: string) => ({
   files: [],
-  flows: [],
-  pipelines: [],
-  workflows: [],
   tasks: [],
   project,
   loaded: true,

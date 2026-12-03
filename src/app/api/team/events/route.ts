@@ -1,7 +1,8 @@
 import { workspaceScope } from "@/lib/team/workspaceAccess";
 import { NextResponse, type NextRequest } from "next/server";
 
-import { catalogProjectNames } from "@/lib/activity/report";
+import { projectAliasSnapshot } from "@/lib/projects/aliases";
+import { lastScannedProjectCatalog } from "@/lib/scanner/scanCache";
 import { crossOrigin, requireMember, teamErrorResponse, teamJson } from "@/lib/team/http";
 import { memberSummary } from "@/lib/team/members";
 
@@ -9,6 +10,24 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const PAGE = 60;
+
+/** Display names for projects: the last scan's catalog, then the alias file. */
+function catalogProjectNames(): ReadonlyMap<string, string> {
+  const names = new Map<string, string>();
+  try {
+    for (const entry of lastScannedProjectCatalog() ?? []) {
+      if (entry.displayName?.trim()) names.set(entry.project, entry.displayName.trim());
+    }
+  } catch {
+    /* No scan state yet. */
+  }
+  try {
+    for (const [project, name] of Object.entries(projectAliasSnapshot().displayNames)) if (name.trim()) names.set(project, name.trim());
+  } catch {
+    /* No alias file. */
+  }
+  return names;
+}
 /* The work people did, which is what "who did what" is asked for; the
    account housekeeping (sign-ins, invites, passkeys) is one choice away. */
 const WORK_ACTIONS = ["message.sent", "question.answered", "agent.started", "task.created", "task.changed"] as const;
@@ -36,8 +55,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
     });
     const page = events.filter(event => scope.owner || (event.project ? scope.access(event.project) !== "none" : event.actor.kind === "member" && event.actor.memberId === authed.live.member.id)).slice(0, PAGE);
     const members = authed.store.members().map(memberSummary);
-    /* Projects are named the way the Activity dashboard names them. */
-    const names = await catalogProjectNames().catch(() => new Map<string, string>());
+    const names = catalogProjectNames();
     return teamJson({
       events: page,
       members,

@@ -1,4 +1,3 @@
-import { isRelayConversationDir } from "@/lib/externalRelay/conversationPrivacy";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -121,10 +120,10 @@ export function pathAllowed(candidate: string): boolean {
 }
 
 /** One synchronous album collection can reuse its enumerated root list.
- * Candidate and root realpaths, including relay exclusions, remain live. */
+ * Candidate and root realpaths remain live. */
 export function pathAllowedWithRoots(candidate: string, roots?: readonly [RootKey, string][]): boolean {
   const real = realpathSafe(candidate);
-  if (!real || candidate.split(path.sep).some(isRelayConversationDir) || real.split(path.sep).some(isRelayConversationDir)) return false;
+  if (!real) return false;
   return (roots ?? scanRootEntries()).some(([, root]) => {
     const rootReal = realpathSafe(root);
     return rootReal !== null && real.startsWith(rootReal + path.sep);

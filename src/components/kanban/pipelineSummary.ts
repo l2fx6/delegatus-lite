@@ -1,10 +1,9 @@
-import type { ReviewGroup as Flow } from "@/components/flows/reviewGroup";
 import { failEdgeRoundsUsed as stageFailEdgeRoundsUsed } from "@/lib/pipelines/failEdgeBudget";
 import { latestAttempt, stageAttempts, stageChipState, type StageChipState } from "@/lib/pipelines/stageChip";
 import type { Pipeline, PipelineStage } from "@/lib/pipelines/types";
 
 import type { GlyphMotion } from "./modelGlyph";
-import { stageViews, type StageView, type WorkingConversations } from "./pipelineGraph";
+import { stageViews, type FlowRounds as Flow, type StageView, type WorkingConversations } from "./pipelineGraph";
 
 /* The pipeline's chain as a card draws it: ordered stage chips and the fail
    loops between them. The module holds no React, so the lane feed a linked

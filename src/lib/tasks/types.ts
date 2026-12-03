@@ -292,7 +292,8 @@ export interface BoardTask {
   icon?: string;
   /** PRs and issues attached to the task by hand (#2059). The card adds the
       links of every pipeline the task carries at read time. */
-  workLinks?: import("@/lib/forge/workLinks").StoredWorkLink[];
+  /** PR and issue links attached before lite removed the forge; kept as stored, never edited. */
+  workLinks?: { repository: string; number: number; kind: "pr" | "issue" | null; addedAt: string; addedBy: "operator" | "agent" }[];
   /** Set while the task's group is hidden from the kanban board. Unlike
       `board`, it holds whatever the group contains. */
   groupHidden?: TaskGroupHidden;

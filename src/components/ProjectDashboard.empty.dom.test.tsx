@@ -106,7 +106,7 @@ afterEach(() => { for (const root of roots) flushSync(() => root.unmount()); roo
 /** A project the operator just created: no conversations, no tasks, no catalog
     rows — the exact state this issue is about. */
 const emptyProjectProps = () => ({
-  files: [], flows: [], pipelines: [], workflows: [], tasks: [],
+  files: [], tasks: [],
   project: "atlas", loaded: true, openNonce: 0, archived: false, catalogKnown: false,
   projectCwd: "/repo/atlas", catalogConversationCount: 0,
   onArchive: () => {}, onUnarchive: () => {},
@@ -173,19 +173,6 @@ test("desktop: with no orchestrator dock wired, the agent offer still stands alo
   expect(q(host, '[data-testid="project-empty-orchestrator"]')).toBeNull();
   expect(q(host, '[data-testid="project-empty-agent"]')).not.toBeNull();
   expect(leaf(host)!.textContent).toContain(en["dash.emptyOneAgent"]);
-});
-
-test("the phone leaf carries the same two lines, and no duplicate controls", async () => {
-  mobile = true;
-  const host = await mount({ onToggleOrchestratorPanel: () => {} });
-  const empty = leaf(host)!;
-  expect(empty.textContent).toContain(translate("en", "dash.emptyStartHere", { project: "atlas" }));
-  expect(empty.textContent).toContain(en["dash.emptyOneAgent"]);
-  /* The phone's orchestrator row sits above this leaf and its header owns
-     «Create», so the leaf itself adds no second copy of either. */
-  expect(q(host, '[data-testid="project-empty-orchestrator"]')).toBeNull();
-  expect(q(host, '[data-testid="project-empty-agent"]')).toBeNull();
-  expect(q(host, '[data-testid="mobile-orchestrator-slot"]')).not.toBeNull();
 });
 
 test("the retired switchboard advice is gone from both dictionaries and both leaves", async () => {

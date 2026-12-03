@@ -333,101 +333,21 @@ test("an engine whose command is missing reads Not installed even with a credent
   host.remove();
 });
 
-test("#2166: four numbered steps with the optional Telegram one, then Agents, Phone, Voice, Check and Relay service under Later, counted to four", () => {
+test("#2166: three numbered steps, then Agents, Phone and Check under Later, counted to three", () => {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const root = createRoot(host);
   flushSync(() => root.render(<OnboardingDialog mode="guide" marker={null} onClose={() => {}} />));
   const steps = Array.from(host.querySelectorAll("[data-onboarding-step]")).map((element) => element.getAttribute("data-onboarding-step"));
-  expect(steps).toEqual(["engines", "project", "telegram", "orchestrator", "agents", "phone", "voice", "check", "relay"]);
-  expect(Array.from(host.querySelectorAll("[data-step-mark=later]")).length).toBe(5);
+  expect(steps).toEqual(["engines", "project", "orchestrator", "agents", "phone", "check"]);
+  expect(Array.from(host.querySelectorAll("[data-step-mark=later]")).length).toBe(3);
   expect(host.textContent).toContain("Later, any time");
   expect(host.querySelector("[data-onboarding-step=engines]")?.getAttribute("aria-current")).toBe("step");
-  expect(host.textContent).toContain("Step 1 of 4");
-  expect(host.textContent).toContain("Telegram (optional)");
+  expect(host.textContent).toContain("Step 1 of 3");
   /* Copilot sits beside Claude and Codex. */
   expect(host.querySelector("[data-onboarding-engine=copilot]")).not.toBeNull();
   flushSync(() => root.unmount());
   host.remove();
-});
-
-test("the relay service step is optional: it offers the engine that answers, and leaving it unpaired is a skip", async () => {
-  answerAccounts({ claude: { active: "a", accounts: [signedIn("a", "Main")] }, codex: { active: "", accounts: [] } });
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  requests.length = 0;
-  flushSync(() => root.render(<OnboardingDialog mode="guide" initialStep="relay" marker={null} onClose={() => {}} />));
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(host.querySelector("[data-onboarding-current]")?.getAttribute("data-onboarding-current")).toBe("relay");
-  expect(host.textContent).toContain("Answer for a relay service");
-  expect(host.querySelector("[data-onboarding-relay-engine=claude]")?.getAttribute("aria-checked")).toBe("true");
-  expect(host.querySelector("[data-external-relay-connect-known=celestia]")).not.toBeNull();
-  flushSync(() => host.querySelector<HTMLElement>("[data-onboarding-primary]")!.click());
-  expect(requests.find((request) => request.url.includes("/api/onboarding") && request.method === "PUT")?.body).toEqual({ steps: { relay: "skipped" } });
-  expect(host.querySelector("[data-onboarding-current]")?.getAttribute("data-onboarding-current")).toBe("engines");
-  flushSync(() => root.unmount());
-  host.remove();
-});
-
-/* Audit B29: a step mark shows at once; a write the server did not keep puts
-   the step back as it was and says so on its row, and Retry sends it again. */
-test("a step mark the server did not keep puts the step back and says so on its row, with Retry", async () => {
-  answerAccounts({ claude: { active: "a", accounts: [signedIn("a", "Main")] }, codex: { active: "", accounts: [] } });
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  requests.length = 0;
-  onboardingRefusal = "the marker file is read-only";
-  try {
-    flushSync(() => root.render(<OnboardingDialog mode="guide" initialStep="relay" marker={null} onClose={() => {}} />));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    flushSync(() => host.querySelector<HTMLElement>("[data-onboarding-primary]")!.click());
-    /* The step is skipped at once: the guide moves on before the write answers. */
-    expect(host.querySelector("[data-onboarding-current]")?.getAttribute("data-onboarding-current")).toBe("engines");
-    await until(() => Boolean(host.querySelector("[data-onboarding-mark-failed=relay]")));
-    expect(host.querySelector("[data-onboarding-mark-failed=relay]")?.textContent).toContain("Couldn't save this step");
-    const writes = () => requests.filter((request) => request.url.includes("/api/onboarding") && request.method === "PUT").map((request) => request.body);
-    expect(writes()).toEqual([{ steps: { relay: "skipped" } }]);
-
-    onboardingRefusal = null;
-    flushSync(() => host.querySelector<HTMLElement>("[data-onboarding-mark-retry=relay]")!.click());
-    expect(host.querySelector("[data-onboarding-mark-failed=relay]")).toBeNull();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(writes()).toEqual([{ steps: { relay: "skipped" } }, { steps: { relay: "skipped" } }]);
-    expect(host.querySelector("[data-onboarding-mark-failed=relay]")).toBeNull();
-  } finally {
-    onboardingRefusal = null;
-    flushSync(() => root.unmount());
-    host.remove();
-  }
-});
-
-test("the relay service step left without pairing is done, never skipped, when a relay was paired before", async () => {
-  answerAccounts({ claude: { active: "a", accounts: [signedIn("a", "Main")] }, codex: { active: "", accounts: [] } });
-  relayBody = {
-    relays: [{ id: "relay-1", origin: "https://relay.example", name: "Example relay", description: "", owner: { namespace: "example", id: "owner-1", display_name: "Person A", handle: null }, pairedAt: "2026-09-27T10:00:00.000Z", paused: false, targets: [] }],
-    pending: [],
-    status: [],
-  };
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  requests.length = 0;
-  try {
-    const marker = { schemaVersion: 1, completedAt: null, dismissedAt: null, reason: null, lastHealth: null, walk: null, steps: { engines: "done", project: null, telegram: null, orchestrator: null, agents: null, phone: null, voice: null, check: null, relay: null } } as const;
-    flushSync(() => root.render(<OnboardingDialog mode="guide" initialStep="relay" marker={marker} onClose={() => {}} />));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(host.querySelector("[data-external-relay=relay-1]")).not.toBeNull();
-    expect(host.querySelector("[data-onboarding-relay-skip]")).toBeNull();
-    flushSync(() => host.querySelector<HTMLElement>("[data-onboarding-primary]")!.click());
-    const writes = requests.filter((request) => request.url.includes("/api/onboarding") && request.method === "PUT").map((request) => request.body);
-    expect(writes).toEqual([{ steps: { relay: "done" } }]);
-  } finally {
-    relayBody = { relays: [], pending: [], status: [] };
-    flushSync(() => root.unmount());
-    host.remove();
-  }
 });
 
 test("#2166: a six-step marker with Engines done lands on Project; the Tour is gone", () => {
@@ -437,7 +357,7 @@ test("#2166: a six-step marker with Engines done lands on Project; the Tour is g
   const marker = { schemaVersion: 1, completedAt: null, dismissedAt: null, reason: null, lastHealth: null, walk: null, steps: { engines: "done", project: null, telegram: null, orchestrator: null, agents: "done", phone: null, voice: null, check: null, relay: null } } as const;
   flushSync(() => root.render(<OnboardingDialog mode="guide" marker={marker} onClose={() => {}} />));
   expect(host.querySelector("[data-onboarding-step=project]")?.getAttribute("aria-current")).toBe("step");
-  expect(host.textContent).toContain("Step 2 of 4");
+  expect(host.textContent).toContain("Step 2 of 3");
   expect(host.textContent).toContain("Pick the project it will work on");
   expect(host.querySelector("[data-onboarding-step=tour]")).toBeNull();
   flushSync(() => root.unmount());
@@ -449,9 +369,8 @@ test("#2166: a Later step is outside Back and Continue and returns to the guide 
   document.body.appendChild(host);
   const root = createRoot(host);
   flushSync(() => root.render(<OnboardingDialog mode="guide" initialStep="project" marker={null} onClose={() => {}} />));
-  flushSync(() => (host.querySelector("[data-onboarding-step=voice]") as HTMLElement).click());
-  expect(host.querySelector("[data-onboarding-step=voice]")?.getAttribute("aria-current")).toBe("step");
-  expect(host.textContent).toContain("Where your dictation is transcribed");
+  flushSync(() => (host.querySelector("[data-onboarding-step=check]") as HTMLElement).click());
+  expect(host.querySelector("[data-onboarding-step=check]")?.getAttribute("aria-current")).toBe("step");
   expect(host.querySelector("[data-onboarding-back]")).toBeNull();
   const primary = host.querySelector("[data-onboarding-primary]") as HTMLElement;
   expect(primary.textContent).toBe("Back to setup");
@@ -499,7 +418,7 @@ async function typeName(host: HTMLElement, value: string): Promise<void> {
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
 }
 
-const onProjectStep = (host: HTMLElement) => (host.textContent ?? "").includes("Step 2 of 4");
+const onProjectStep = (host: HTMLElement) => (host.textContent ?? "").includes("Step 2 of 3");
 
 test("the Project step: Continue with a name typed creates the project and moves on", async () => {
   const host = document.createElement("div");
@@ -605,7 +524,6 @@ test("#2166: Create hands the project's draft a confirm on the chosen runtime an
   await until(() => Boolean(host.querySelector<HTMLButtonElement>("[data-onboarding-orchestrator-create]:not([disabled])")) && (host.querySelector("[data-onboarding-orchestrator-runs-on]")?.textContent ?? "").includes("account Main"));
   expect(host.querySelector("[data-onboarding-orchestrator-runs-on]")?.textContent).toContain("Claude · Opus");
   expect(host.querySelector("[data-onboarding-orchestrator-runs-on]")?.textContent).toContain("high effort");
-  expect(host.querySelector("[data-onboarding-cost]")?.textContent).toContain("$0.60 for 100k uncached input + 10k output tokens");
   expect(host.querySelector("[data-onboarding-permissions]")?.textContent).toContain("without per-action confirmations by default");
   /* Codex is not connected, so no cheaper Codex choice is offered. */
   expect(host.querySelector("[data-onboarding-cheaper]")).toBeNull();
@@ -667,22 +585,6 @@ test("#2166: step 3 says what is missing: a project, an engine, or a signed-in a
   answerAccounts({ claude: { active: "", accounts: [] }, codex: { active: "", accounts: [] } });
 });
 
-test("slice 3: the Dictation menu mode shows the Voice step alone, without the step list or the footer", async () => {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  flushSync(() => root.render(<OnboardingDialog mode="voice" marker={null} onClose={() => {}} />));
-  expect(host.querySelector("[data-onboarding-dialog]")?.getAttribute("data-onboarding-dialog")).toBe("voice");
-  expect(host.querySelector("[data-onboarding-step]")).toBeNull();
-  expect(host.querySelector("[data-onboarding-primary]")).toBeNull();
-  expect(host.querySelector("[role=dialog]")?.getAttribute("aria-label")).toBe("Dictation");
-  expect(host.textContent).toContain("Where your dictation is transcribed");
-  for (let attempt = 0; attempt < 50 && !host.querySelector("[data-onboarding-voice]"); attempt += 1) await new Promise((resolve) => setTimeout(resolve, 5));
-  expect(host.querySelector("[data-onboarding-voice]")).not.toBeNull();
-  flushSync(() => root.unmount());
-  host.remove();
-});
-
 /* Delegatus rename, slice 2: the guide names the product Delegatus in both
    languages, and the former name is gone from what it renders; #2166: the
    last step is the orchestrator's, in both languages. */
@@ -706,236 +608,6 @@ test("the guide's title names Delegatus and its last step creates the orchestrat
       flushSync(() => root.unmount());
       host.remove();
     }
-  } finally {
-    setLocale("en");
-  }
-});
-
-/* docs/design/orchestrator-reports.md §5.6: the optional "Reports to Telegram"
-   step, built from the bot panel's own pieces. Chats and names are invented. */
-
-const PROJECTS = [{ project: "repo-widgets", name: "widgets", cwd: "projects/widgets", conversations: 2 }];
-const chatView = (over: Record<string, unknown>) => ({
-  chatId: "-100101", title: "Team Reports", type: "supergroup", username: null, isForum: false, member: true, alias: "team-reports",
-  postAllowed: true, postable: true, seesAllMessages: false, readdToApply: false, lastMessageAt: null, lastPostAt: null, lastPostBy: null, storedMessages: 0, ...over,
-});
-const connectedBot = (chats: unknown[]) => ({
-  connected: true, bot: { name: "Report Bot", username: "report_test_bot", canReadAllGroupMessages: false, canJoinGroups: true },
-  receiving: "polling", lastUpdateAt: null, lastCheckedAt: null, chats, limits: [],
-});
-
-function renderTelegramStep(onClose: (outcome: string, steps?: unknown) => void = () => {}) {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  flushSync(() => root.render(<OnboardingDialog mode="guide" initialStep="telegram" marker={null} projects={PROJECTS} currentProject="repo-widgets" onClose={onClose} />));
-  chooseProject(host, "telegram");
-  return { host, done: () => { flushSync(() => root.unmount()); host.remove(); } };
-}
-
-test("with no bot connected the step shows the bot panel's token form, and Skip leaves reports bridge-only", async () => {
-  requests.length = 0;
-  botStatus = { connected: false, bot: null, receiving: "stopped", lastUpdateAt: null, lastCheckedAt: null, chats: [], limits: [] };
-  const { host, done } = renderTelegramStep();
-  await until(() => (host.textContent ?? "").includes("paste the token BotFather gave you"));
-  expect(host.textContent).toContain("Step 3 of 4");
-  expect(host.querySelector("input[type=password]")).not.toBeNull();
-  expect(host.textContent).toContain("reports carry no private information, and they are posted silently, with no links");
-  flushSync(() => (host.querySelector("[data-onboarding-telegram-skip]") as HTMLElement).click());
-  expect(host.querySelector("[data-onboarding-step=orchestrator]")?.getAttribute("aria-current")).toBe("step");
-  expect(host.querySelector("[data-onboarding-step=telegram]")?.textContent).toContain("skipped");
-  expect(requests.filter((request) => request.url.includes("/api/projects/settings") && request.method === "PUT")).toEqual([]);
-  expect(requests.some((request) => request.url.includes("/api/onboarding") && JSON.stringify(request.body) === JSON.stringify({ steps: { telegram: "skipped" } }))).toBe(true);
-  done();
-});
-
-test("a connected bot lists the chats that accept posts, allows another in place, prefills the name and requires it, and Use this writes the destination", async () => {
-  requests.length = 0;
-  botStatus = connectedBot([chatView({}), chatView({ chatId: "-100202", title: "Lounge", alias: null, postAllowed: false, postable: false })]);
-  const { host, done } = renderTelegramStep();
-  await until(() => Boolean(host.querySelector("[data-onboarding-report-chat=team-reports]")) && (host.querySelector<HTMLInputElement>("[data-onboarding-report-name]")?.value ?? "") === "Widgets");
-  expect(host.textContent).toContain("Bot: Report Bot");
-  expect(host.querySelector("[data-onboarding-report-chat=log-only]")).not.toBeNull();
-  /* The chat the bot may not post to yet has the panel's own switch; the bot
-     route answers the switch with both chats accepting posts. */
-  botStatus = connectedBot([chatView({}), chatView({ chatId: "-100202", title: "Lounge", alias: "lounge" })]);
-  const allow = host.querySelector("[role=switch]") as HTMLButtonElement;
-  expect(allow.getAttribute("aria-label")).toContain("Lounge");
-  flushSync(() => allow.click());
-  await until(() => Boolean(host.querySelector("[data-onboarding-report-chat=lounge]")));
-  expect(requests.find((request) => request.method === "POST")!.body).toEqual({ action: "chat", chatId: "-100202", alias: "lounge", postAllowed: true });
-
-  /* Two chats now accept posts and none was chosen: nothing to use yet. */
-  const save = host.querySelector("[data-onboarding-telegram-save]") as HTMLButtonElement;
-  expect(save.disabled).toBe(true);
-  flushSync(() => (host.querySelector("[data-onboarding-report-chat=team-reports]") as HTMLElement).click());
-  flushSync(() => (host.querySelector("[data-onboarding-telegram-save]") as HTMLElement).click());
-  await until(() => Boolean(host.querySelector("[data-onboarding-report-saved]")));
-  expect(requests.find((request) => request.url.includes("/api/projects/settings") && request.method === "PUT")!.body).toEqual({ project: "repo-widgets", reportTelegram: { chat: "team-reports", name: "Widgets" } });
-  expect(host.querySelector("[data-onboarding-report-saved]")?.textContent).toBe("Reports go to the log and to team-reports.");
-  /* The destination shows at once (audit B42); the step is marked once the server keeps it. */
-  await until(() => requests.some((request) => request.url.includes("/api/onboarding") && JSON.stringify(request.body) === JSON.stringify({ steps: { telegram: "done" } })));
-  done();
-});
-
-/* Only a project the operator marked reports to Telegram: with no choice
-   stored, the step says reports are not going to Telegram and offers the
-   chats, and nothing is preselected or marked in use, however many chats
-   accept posts. */
-const NOT_REPORTING = "Not reporting to Telegram: reports go to the log only until you pick a chat for this project.";
-
-for (const [label, chats] of [
-  ["exactly one allowed chat", [chatView({})]],
-  ["several allowed chats", [chatView({}), chatView({ chatId: "-100202", title: "Lounge", alias: "lounge" })]],
-] as const) {
-  test(`a project that never chose, with ${label}, is not reporting to Telegram and nothing is preselected`, async () => {
-    botStatus = connectedBot([...chats]);
-    reportSettings = { reportTelegram: null, reportDestination: null, postableChats: chats.length };
-    try {
-      const { host, done } = renderTelegramStep();
-      await until(() => Boolean(host.querySelector("[data-onboarding-report-not-reporting]")));
-      expect(host.querySelector("[data-onboarding-report-not-reporting]")!.textContent).toBe(NOT_REPORTING);
-      const radios = [...host.querySelectorAll("[data-onboarding-report-chat]")];
-      expect(radios.map((node) => node.getAttribute("data-onboarding-report-chat"))).toEqual([...chats.map((chat) => chat.alias), "log-only"]);
-      expect(radios.map((node) => node.getAttribute("aria-checked"))).toEqual(radios.map(() => "false"));
-      expect(host.querySelector("[data-onboarding-report-in-use]")).toBeNull();
-      expect((host.querySelector("[data-onboarding-telegram-save]") as HTMLButtonElement).disabled).toBe(true);
-      /* Picking the chat is what marks it. */
-      flushSync(() => (host.querySelector("[data-onboarding-report-chat=team-reports]") as HTMLElement).click());
-      expect(host.querySelector("[data-onboarding-report-chat=team-reports]")!.getAttribute("aria-checked")).toBe("true");
-      expect((host.querySelector("[data-onboarding-telegram-save]") as HTMLButtonElement).disabled).toBe(false);
-      done();
-    } finally {
-      reportSettings = { reportTelegram: null, reportDestination: null, postableChats: 0 };
-    }
-  });
-}
-
-/* Allowing the bot's only chat inside the step offers it; it does not make it
-   the destination. */
-test("allowing the only chat in the step offers it without choosing it", async () => {
-  botStatus = connectedBot([chatView({ alias: null, postAllowed: false, postable: false })]);
-  reportSettings = { reportTelegram: null, reportDestination: null, postableChats: 0 };
-  try {
-    const { host, done } = renderTelegramStep();
-    await until(() => Boolean(host.querySelector("[data-onboarding-report-not-reporting]")));
-    expect(host.querySelector("[data-onboarding-report-chat=log-only]")!.getAttribute("aria-checked")).toBe("false");
-    botStatus = connectedBot([chatView({})]);
-    flushSync(() => (host.querySelector("[role=switch]") as HTMLElement).click());
-    await until(() => Boolean(host.querySelector("[data-onboarding-report-chat=team-reports]")));
-    expect(host.querySelector("[data-onboarding-report-chat=team-reports]")!.getAttribute("aria-checked")).toBe("false");
-    expect(host.querySelector("[data-onboarding-report-in-use]")).toBeNull();
-    expect(host.querySelector("[data-onboarding-report-not-reporting]")).not.toBeNull();
-    done();
-  } finally {
-    reportSettings = { reportTelegram: null, reportDestination: null, postableChats: 0 };
-  }
-});
-
-test("a stored Log only starts on Log only, in use, even with one allowed chat", async () => {
-  botStatus = connectedBot([chatView({})]);
-  reportSettings = { reportTelegram: { chat: null, changedAt: "2026-09-26T10:00:00.000Z", changedBy: "operator" }, reportDestination: null, postableChats: 1 };
-  try {
-    const { host, done } = renderTelegramStep();
-    await until(() => host.querySelector("[data-onboarding-report-chat=log-only]")?.getAttribute("aria-checked") === "true");
-    expect(host.querySelector("[data-onboarding-report-chat=team-reports]")!.getAttribute("aria-checked")).toBe("false");
-    expect(host.querySelector("[data-onboarding-report-chat=log-only] [data-onboarding-report-in-use]")?.getAttribute("data-onboarding-report-in-use")).toBe("chosen");
-    expect(host.querySelector("[data-onboarding-report-chat=team-reports] [data-onboarding-report-in-use]")).toBeNull();
-    done();
-  } finally {
-    reportSettings = { reportTelegram: null, reportDestination: null, postableChats: 0 };
-  }
-});
-
-/* The operator chose a chat, then switched posting off in the bot panel: the
-   Viewer still addresses that chat, so the step shows it chosen and in use,
-   says posts are refused, and Save cannot write it again. */
-test("a chosen chat that refuses posts stays chosen and in use, cannot be saved again, and a pick moves Save on", async () => {
-  requests.length = 0;
-  botStatus = connectedBot([chatView({}), chatView({ chatId: "-100202", title: "Design Lounge", alias: "design-lounge", postAllowed: false, postable: false })]);
-  reportSettings = { reportTelegram: { chat: "design-lounge", name: "Atlas", changedAt: "2026-09-26T10:00:00.000Z", changedBy: "operator" }, reportDestination: { chat: "design-lounge", name: "Atlas", source: "chosen" }, postableChats: 1 };
-  try {
-    const { host, done } = renderTelegramStep();
-    await until(() => host.querySelector("[data-onboarding-report-chat=design-lounge]")?.getAttribute("aria-checked") === "true");
-    const lounge = host.querySelector("[data-onboarding-report-chat=design-lounge]") as HTMLButtonElement;
-    expect(lounge.disabled).toBe(true);
-    expect(lounge.textContent).toContain("Design Lounge");
-    expect(lounge.querySelector("[data-onboarding-report-in-use]")?.getAttribute("data-onboarding-report-in-use")).toBe("chosen");
-    expect(lounge.querySelector("[data-onboarding-report-refused]")?.textContent).toBe("Agents may not post in this chat now, so reports reach the log only. Allow it, or pick another chat.");
-    expect(host.querySelector("[data-onboarding-report-chat=team-reports]")!.getAttribute("aria-checked")).toBe("false");
-    expect(host.querySelector("[data-onboarding-report-chat=team-reports] [data-onboarding-report-in-use]")).toBeNull();
-    expect(host.querySelector<HTMLInputElement>("[data-onboarding-report-name]")!.value).toBe("Atlas");
-    const save = host.querySelector("[data-onboarding-telegram-save]") as HTMLButtonElement;
-    expect(save.disabled).toBe(true);
-    flushSync(() => save.click());
-    expect(requests.some((request) => request.method === "PUT")).toBe(false);
-    /* The switch to allow it again is right there. */
-    expect((host.querySelector("[role=switch]") as HTMLElement).getAttribute("aria-label")).toContain("Design Lounge");
-    flushSync(() => (host.querySelector("[data-onboarding-report-chat=team-reports]") as HTMLElement).click());
-    expect(host.querySelector("[data-onboarding-report-chat=team-reports]")!.getAttribute("aria-checked")).toBe("true");
-    expect(lounge.getAttribute("aria-checked")).toBe("false");
-    expect(lounge.querySelector("[data-onboarding-report-in-use]")).not.toBeNull();
-    expect(save.disabled).toBe(false);
-    done();
-  } finally {
-    reportSettings = { reportTelegram: null, reportDestination: null, postableChats: 0 };
-  }
-});
-
-test("with no GitHub name to suggest, a chosen chat needs a name before it can be used", async () => {
-  nameSuggestion = null;
-  botStatus = connectedBot([chatView({}), chatView({ chatId: "-100202", title: "Lounge", alias: "lounge" })]);
-  try {
-    const { host, done } = renderTelegramStep();
-    await until(() => Boolean(host.querySelector("[data-onboarding-report-chat=team-reports]")));
-    flushSync(() => (host.querySelector("[data-onboarding-report-chat=team-reports]") as HTMLElement).click());
-    expect(host.querySelector<HTMLInputElement>("[data-onboarding-report-name]")!.value).toBe("");
-    expect(host.querySelector("[data-onboarding-report-name]")!.getAttribute("aria-invalid")).toBe("true");
-    expect((host.querySelector("[data-onboarding-telegram-save]") as HTMLButtonElement).disabled).toBe(true);
-    expect(host.textContent).toContain("Required with a chat: a folder name stays on this computer.");
-    /* Log only needs no name. */
-    flushSync(() => (host.querySelector("[data-onboarding-report-chat=log-only]") as HTMLElement).click());
-    expect((host.querySelector("[data-onboarding-telegram-save]") as HTMLButtonElement).disabled).toBe(false);
-    done();
-  } finally {
-    nameSuggestion = "Widgets";
-  }
-});
-
-test("a skipped Telegram step is settled: the guide never reopens on it", () => {
-  const host = document.createElement("div");
-  document.body.appendChild(host);
-  const root = createRoot(host);
-  const marker = { schemaVersion: 1, completedAt: null, dismissedAt: null, reason: null, lastHealth: null, walk: null, steps: { engines: "done", project: "done", telegram: "skipped", orchestrator: null, agents: null, phone: null, voice: null, check: null, relay: null } } as const;
-  flushSync(() => root.render(<OnboardingDialog mode="guide" marker={marker} onClose={() => {}} />));
-  expect(host.querySelector("[data-onboarding-step=orchestrator]")?.getAttribute("aria-current")).toBe("step");
-  flushSync(() => root.unmount());
-  host.remove();
-});
-
-test("Continue on the Telegram step without choosing anything is a skip, and writes no destination", async () => {
-  requests.length = 0;
-  botStatus = connectedBot([chatView({})]);
-  const { host, done } = renderTelegramStep();
-  await until(() => Boolean(host.querySelector("[data-onboarding-report-chat=team-reports]")));
-  flushSync(() => (host.querySelector("[data-onboarding-primary]") as HTMLElement).click());
-  expect(host.querySelector("[data-onboarding-step=orchestrator]")?.getAttribute("aria-current")).toBe("step");
-  expect(requests.filter((request) => request.url.includes("/api/projects/settings") && request.method === "PUT")).toEqual([]);
-  expect(requests.some((request) => request.url.includes("/api/onboarding") && JSON.stringify(request.body) === JSON.stringify({ steps: { telegram: "skipped" } }))).toBe(true);
-  done();
-});
-
-test("the Telegram step reads in Ukrainian", async () => {
-  const { setLocale } = await import("@/lib/i18n");
-  setLocale("uk");
-  try {
-    botStatus = connectedBot([chatView({})]);
-    const { host, done } = renderTelegramStep();
-    await until(() => Boolean(host.querySelector("[data-onboarding-report-chat=log-only]")));
-    expect(host.textContent).toContain("Надсилати звіти ще й у Telegram");
-    expect(host.textContent).toContain("Лише журнал, без Telegram");
-    expect(host.textContent).toContain("Назва у звітах");
-    done();
   } finally {
     setLocale("en");
   }
@@ -1084,7 +756,7 @@ test("the mapping marks a replaced prompt and restores the shipped one", async (
   }
 });
 
-function chooseProject(host: HTMLElement, target: "telegram" | "orchestrator"): void {
+function chooseProject(host: HTMLElement, target: "orchestrator"): void {
   flushSync(() => (host.querySelector("[data-onboarding-step=project]") as HTMLElement).click());
   flushSync(() => (host.querySelector("[data-onboarding-project]") as HTMLElement).click());
   flushSync(() => (host.querySelector(`[data-onboarding-step=${target}]`) as HTMLElement).click());
@@ -1174,13 +846,11 @@ test("a new install can choose the cheaper orchestrator without changing saved r
   await until(() => Boolean(host.querySelector<HTMLButtonElement>("[data-onboarding-orchestrator-create]:not([disabled])")) && (host.querySelector("[data-onboarding-orchestrator-runs-on]")?.textContent ?? "").includes("account Main"));
   expect(host.querySelector("[data-onboarding-orchestrator-runs-on]")?.textContent).toContain("Claude · Opus");
   expect(host.querySelector("[data-onboarding-orchestrator-runs-on]")?.textContent).toContain("high effort");
-  expect(host.querySelector("[data-onboarding-cost]")?.textContent).toContain("$0.60 for 100k uncached input + 10k output tokens");
   expect(host.querySelector("[data-onboarding-permissions]")?.textContent).toContain("without per-action confirmations by default");
 
   expect(host.querySelector("[data-onboarding-cheaper]")?.textContent).toBe("Use cheaper Codex · GPT-6.1-Sol");
   const writesBefore = requests.filter((request) => request.method === "PUT" && request.url.includes("/api/roles")).length;
   flushSync(() => (host.querySelector("[data-onboarding-cheaper]") as HTMLElement).click());
-  expect(host.querySelector("[data-onboarding-cost]")?.textContent).toContain("$0.30");
   expect(host.querySelector("[data-onboarding-cheaper]")).toBeNull();
   expect(requests.filter((request) => request.method === "PUT" && request.url.includes("/api/roles"))).toHaveLength(writesBefore);
   flushSync(() => (host.querySelector("[data-onboarding-orchestrator-create]") as HTMLElement).click());
@@ -1214,7 +884,7 @@ for (const [label, marker] of finishedMarkers) {
     /* The saved launch configuration is what it offers. */
     expect(host.querySelector("[data-onboarding-orchestrator-runs-on]")?.textContent).toContain("Claude · Opus");
     expect(host.querySelector("[data-onboarding-permissions]")?.textContent).toContain("without per-action confirmations by default");
-    expect({ cost: Boolean(host.querySelector("[data-onboarding-cost]")), cheaper: Boolean(host.querySelector("[data-onboarding-cheaper]")) }).toEqual({ cost: false, cheaper: false });
+    expect({ cheaper: Boolean(host.querySelector("[data-onboarding-cheaper]")) }).toEqual({ cheaper: false });
     flushSync(() => root.unmount());
     host.remove();
   });
@@ -1231,7 +901,6 @@ test("a first run still in progress keeps the cost estimate and the cheaper choi
   flushSync(() => root.render(<OnboardingDialog mode="guide" initialStep="orchestrator" marker={marker} markerStatus="read" projects={projects} onClose={() => {}} />));
   chooseProject(host, "orchestrator");
   await until(() => Boolean(host.querySelector<HTMLButtonElement>("[data-onboarding-orchestrator-create]:not([disabled])")) && (host.querySelector("[data-onboarding-orchestrator-runs-on]")?.textContent ?? "").includes("account Main"));
-  expect(host.querySelector("[data-onboarding-cost]")?.textContent).toContain("$0.60 for 100k uncached input + 10k output tokens");
   expect(host.querySelector("[data-onboarding-cheaper]")?.textContent).toBe("Use cheaper Codex · GPT-6.1-Sol");
   flushSync(() => root.unmount());
   host.remove();
@@ -1242,7 +911,7 @@ test("a first run still in progress keeps the cost estimate and the cheaper choi
    cost estimate nor the cheaper choice, and Create keeps the saved launch. */
 const onboardingGets = () => requests.filter((request) => request.method === "GET" && request.url.includes("/api/onboarding")).length;
 const savedLaunch = { engine: "claude", model: "opus", effort: "high", account: "default" };
-const helpShown = (host: HTMLElement) => ({ cost: Boolean(host.querySelector("[data-onboarding-cost]")), cheaper: Boolean(host.querySelector("[data-onboarding-cheaper]")) });
+const helpShown = (host: HTMLElement) => ({ cheaper: Boolean(host.querySelector("[data-onboarding-cheaper]")) });
 
 async function openHostOnOrchestrator(read: () => Promise<Response>, status: "pending" | "failed" | "read") {
   rolesBody = { roles: [] };
@@ -1291,7 +960,7 @@ const unreadMarkers = [
 for (const [label, read] of unreadMarkers) {
   test(`host: ${label} offers no newcomer help and keeps the saved launch`, async () => {
     const { host, done } = await openHostOnOrchestrator(read, "failed");
-    expect(helpShown(host)).toEqual({ cost: false, cheaper: false });
+    expect(helpShown(host)).toEqual({ cheaper: false });
     expect(await createLaunches(host)).toEqual([{ project: "repo-todo", launch: savedLaunch, confirm: true }]);
     done();
   });
@@ -1301,16 +970,16 @@ test("host: a marker read still pending offers no newcomer help until it answers
   let answer: (response: Response) => void = () => {};
   const held = new Promise<Response>((resolve) => { answer = resolve; });
   const { host, done } = await openHostOnOrchestrator(() => held, "pending");
-  expect(helpShown(host)).toEqual({ cost: false, cheaper: false });
+  expect(helpShown(host)).toEqual({ cheaper: false });
   answer(new Response(JSON.stringify({ marker: null }), { status: 200, headers: { "content-type": "application/json" } }));
   await until(() => Boolean(host.querySelector("[data-onboarding-marker=read]")) && Boolean(host.querySelector("[data-onboarding-cheaper]")));
-  expect(helpShown(host)).toEqual({ cost: true, cheaper: true });
+  expect(helpShown(host)).toEqual({ cheaper: true });
   done();
 });
 
 test("host: a marker read still pending keeps the saved launch", async () => {
   const { host, done } = await openHostOnOrchestrator(() => new Promise<Response>(() => {}), "pending");
-  expect(helpShown(host)).toEqual({ cost: false, cheaper: false });
+  expect(helpShown(host)).toEqual({ cheaper: false });
   expect(await createLaunches(host)).toEqual([{ project: "repo-todo", launch: savedLaunch, confirm: true }]);
   done();
 });
@@ -1324,7 +993,7 @@ const readMarkers = [
 for (const [label, marker, newcomer] of readMarkers) {
   test(`host: a read marker, ${label}, ${newcomer ? "offers" : "offers no"} newcomer help`, async () => {
     const { host, done } = await openHostOnOrchestrator(() => json({ marker }), "read");
-    expect(helpShown(host)).toEqual({ cost: newcomer, cheaper: newcomer });
+    expect(helpShown(host)).toEqual({ cheaper: newcomer });
     if (!newcomer) expect(await createLaunches(host)).toEqual([{ project: "repo-todo", launch: savedLaunch, confirm: true }]);
     done();
   });

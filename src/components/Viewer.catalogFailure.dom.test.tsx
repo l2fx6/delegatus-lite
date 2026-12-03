@@ -144,9 +144,8 @@ function unmountViewer() {
 /* The original load mismatch came from restoring browser state in the first
    hydration render. Exercise the real Viewer boundary, including the mount
    handoff into ViewerApp; hydrating BootShell alone cannot protect that gate. */
-for (const phone of [false, true]) for (const restore of ["saved", "hash", "file"] as const) {
-  test(`Viewer hydrates without warnings before ${restore} restoration on ${phone ? "phone" : "desktop"}`, async () => {
-    phoneWidth = phone;
+for (const restore of ["saved", "hash", "file"] as const) {
+  test(`Viewer hydrates without warnings before ${restore} restoration`, async () => {
     const serverHtml = renderToString(<Viewer />);
     dom.localStorage.setItem("llvProject", restore === "hash" ? "other-project" : RESTORED_PROJECT);
     dom.localStorage.setItem("llv_lang", "uk");
@@ -210,25 +209,6 @@ test("a project restored from a #p= hash gets the same failure treatment", async
   expect(host.querySelector('[data-catalog-error="true"]')).toBeTruthy();
   expect(host.textContent).toContain(en["catalog.errorTitle"]);
   dom.location.hash = "";
-});
-
-test("on a phone, where the rail is behind a drawer, the failure is still named", async () => {
-  /* The review's core point: with the rail hidden the dashboard is the only
-     surface on screen, so before the fix a dead server was indistinguishable
-     from a slow load — no failure was visible ANYWHERE. */
-  phoneWidth = true;
-  dom.localStorage.setItem("llvProject", RESTORED_PROJECT);
-  stubFetch(() => new Response("upstream is down", { status: 500 }));
-
-  const host = await mountViewer();
-
-  /* The rail really is gone. */
-  expect(host.querySelector("[data-rail-brand]")).toBeNull();
-  /* And the failure is named anyway, with its recovery action. */
-  expect(host.querySelector('[data-catalog-error="true"]')).toBeTruthy();
-  expect(host.textContent).toContain(en["catalog.errorTitle"]);
-  expect(host.textContent).toContain(en["catalog.retry"]);
-  expect(host.textContent).not.toContain(en["common.nothingRunning"]);
 });
 
 test("a healthy catalog on the same restored project shows no failure at all", async () => {

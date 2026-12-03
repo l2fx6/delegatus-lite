@@ -50,7 +50,7 @@ export function useTaskCreateDraft(
 
   const save = async (overrideText?: string) => {
     const text = (overrideText ?? composer.textRef.current).trim();
-    if (composer.busy || composer.voiceSending) return;
+    if (composer.busy) return;
     if (!text) {
       composer.setStatus({ kind: "err", text: t("tasks.composerNeedsText") });
       return;

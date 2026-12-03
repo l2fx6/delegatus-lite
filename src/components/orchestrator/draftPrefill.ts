@@ -3,7 +3,19 @@
 import { useEffect, useRef, type RefObject } from "react";
 
 import { launchReadiness, type AgentLaunchDraft, type LaunchEngine } from "@/components/draft/AgentLaunchControls";
-import { writeSeatDraftField } from "@/components/mobile/orchestratorDraftStorage";
+
+/** The create draft's stored field, under the same session key the dock's
+    `OrchestratorPanel` reads (`llvOrchestratorDraft:<project>:<name>`). */
+function writeSeatDraftField(project: string, name: string, value: string): void {
+  if (typeof window === "undefined") return;
+  const key = `llvOrchestratorDraft:${project}:${name}`;
+  try {
+    if (value) window.sessionStorage.setItem(key, value);
+    else window.sessionStorage.removeItem(key);
+  } catch {
+    /* private mode */
+  }
+}
 
 /**
  * The setup guide's hand-off to a project's orchestrator create draft (#1876

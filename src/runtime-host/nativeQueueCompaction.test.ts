@@ -669,7 +669,7 @@ test("the journal event of a proof reaches the browser model as one native queue
     sessions: [{ conversationId, sessionKey: { engine: "codex", sessionId: binding.threadId }, hostKind: "codex-app-server", host: "hosted", turn: "running",
       provenance: "structured", revision: 1, attentionIds: [], recentReceipts: [], accountId: binding.accountId, parentConversationId: null, flowId: null,
       workflowId: null, cwd: "/tmp", artifactPath: null, capabilities: { steer: true, structuredAttention: true }, activeTurnId: "active-a", drift: null }],
-    attentions: [], recentOperations: [], edges: [], flows: [], workflows: [], tasks: [] } as unknown as RuntimeSnapshot);
+    attentions: [], recentOperations: [], edges: [], tasks: [] } as unknown as RuntimeSnapshot);
   const revisionAfter = (replayFrom: number) => {
     let store = model;
     for (const event of journal.replay(replayFrom).events as unknown as RuntimeEnvelope[]) {

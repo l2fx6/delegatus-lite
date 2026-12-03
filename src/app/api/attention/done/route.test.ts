@@ -39,7 +39,6 @@ afterEach(() => {
 
 const world = (): DoneWorld => ({
   now: () => now,
-  forge: () => ({ schemaVersion: 1, repositories: {} }),
   pipelines: () => [],
   tasks: () => tasks,
   deployments: () => [],

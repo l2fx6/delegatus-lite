@@ -1,5 +1,4 @@
 import type { BridgeReportV1 } from "@/lib/bridge/types";
-import type { ForgeCacheFile } from "@/lib/forge/cache";
 import type { Pipeline } from "@/lib/pipelines/types";
 import type { BoardTask } from "@/lib/tasks/types";
 import type { LimitSample } from "@/lib/types";
@@ -27,7 +26,6 @@ export interface DoneWorld extends DoneFramePorts {
   preserveFrame?(key: string, frame: NonNullable<DoneItemV1["frame"]>, refs: DoneItemV1["refs"], replaceProvisional?: boolean, observedAt?: number, expectedPreviousSrc?: string): Promise<{ frame: NonNullable<DoneItemV1["frame"]>; settled: boolean }>;
   removeFrames?(keys: readonly string[]): Promise<void>;
   now(): number;
-  forge(): ForgeCacheFile;
   pipelines(): readonly Pipeline[] | Promise<readonly Pipeline[]>;
   tasks(): readonly BoardTask[];
   deployments(): readonly DoneDeployment[];
@@ -69,7 +67,6 @@ export async function projectDoneItems(world: DoneWorld, options: { force?: bool
   const { candidates, limitEpisodes } = doneCandidates({
     now,
     floor: activation,
-    forge: world.forge(),
     pipelines: await world.pipelines(),
     tasks: world.tasks(),
     deployments: world.deployments(),

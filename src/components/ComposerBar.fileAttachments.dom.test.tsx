@@ -72,7 +72,6 @@ function Harness({ acceptFiles, imageDisabled = false }: { acceptFiles: boolean;
       imageAriaLabel="Add files or images"
       leftSlot={null}
       sendLabelIdle="Send"
-      sendLabelRecording="Stop"
       sendIdleClassName="bg-accent"
       imageDisabled={imageDisabled}
       imageDisabledReason={imageDisabled ? "This host has no negotiated image capability." : undefined}
@@ -418,7 +417,6 @@ test("round-2 finding 2: a restored draft names the attachment it could not brin
         imageAriaLabel="Add files or images"
         leftSlot={null}
         sendLabelIdle="Send"
-        sendLabelRecording="Stop"
         sendIdleClassName="bg-accent"
       />
     );

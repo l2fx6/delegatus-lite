@@ -9,7 +9,6 @@ import { proactiveAuthority, proactiveCandidateAuthority, proactiveCandidateDeci
 import { proactiveScopeHash } from "./proactiveScope";
 import { TASKS_FILE, patchTaskCompanion, loadTasksByIds } from "./store";
 import { findPipelineRecord } from "@/lib/pipelines/store";
-import { isCloudRuntime } from "@/lib/pipelines/cloudStage";
 import type { BoardTask } from "./types";
 
 const digest = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -141,7 +140,6 @@ export async function reserveProactiveLane(pipeline: Pipeline, requestKey: strin
       }
       const first = pipeline.stages[0];
       if (!proactiveScopeReview(first)) throw new Error("proactive lane must begin with independent read-only scope review");
-      if (isCloudRuntime(first!.runtime)) throw new Error("proactive scope review requires the local read-only runtime");
       const reviewError = proactiveResultReviewError(pipeline);
       if (reviewError) throw new Error(reviewError);
       const all = rows(store, task.project, true);
@@ -152,8 +150,6 @@ export async function reserveProactiveLane(pipeline: Pipeline, requestKey: strin
         const lane = findPipelineRecord(row.laneId);
         const report = lane?.closeReport;
         if (lane?.merge && (lane.merge.state === "merging" || lane.merge.effectUncertain)) return false;
-        if (lane?.runs.some(run => run.attempts.some(attempt => attempt.cloud
-          && (attempt.cloud.submissionUnresolved || ["reserved", "submitting", "polling"].includes(attempt.cloud.phase))))) return false;
         return lane?.state === "closed" && lane.closeTeardown?.phase === "settled" && report?.status === "settled"
           && !report.pending.length && !report.pendingContinuations?.length && !report.stillRunning.length && !report.unconfirmed.length
           && lane.delivery?.operation?.state !== "running" && !(lane.delivery?.operation?.result && "uncertain" in lane.delivery.operation.result && lane.delivery.operation.result.uncertain);

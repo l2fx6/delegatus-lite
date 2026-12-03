@@ -475,7 +475,7 @@ test("lifecycle_events surfaces an absent deployment plane instead of silently p
   };
   const bindings = viewerMcpBindings(undefined, control, {
     registrySnapshot: () => ({ heldDeliveries: {} }),
-    getPipelines: () => ({ pipelines: [] }),
+    listPipelineRecords: () => [],
     refreshLifecycleJournal: (input: unknown) => {
       projected.push(input);
       return { appended: 0, skipped: 0, throttled: false };
@@ -512,7 +512,7 @@ test("lifecycle_events distinguishes an unreachable deployment plane from an hon
   };
   const bindings = viewerMcpBindings(undefined, control, {
     registrySnapshot: () => ({ heldDeliveries: {} }),
-    getPipelines: () => ({ pipelines: [] }),
+    listPipelineRecords: () => [],
     refreshLifecycleJournal: (input: unknown) => {
       projectionInputs.push(input);
       return { appended: 0, skipped: 0, throttled: false };

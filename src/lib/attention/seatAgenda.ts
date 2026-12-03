@@ -1,16 +1,13 @@
 import { attentionReason } from "@/components/attention";
-import { laneState } from "@/components/kanban/cardState";
 import { withoutArchivedPredecessors } from "@/lib/accounts/identity";
 import type { SeatTickWorkerAskInput } from "@/lib/monitor/types";
 import { canonicalOrchestratorProject } from "@/lib/orchestrator/seats";
 import type { Pipeline } from "@/lib/pipelines/types";
-import { MERGE_REASON_PATTERNS, MERGE_REASONS } from "@/lib/forge/mergeReasons";
 import { laneStopKind } from "@/lib/pipelines/laneStop";
-import { indexMergeSuccessors, mergeSuccessor } from "@/lib/pipelines/mergeSuccessor";
 import { cleanTitle } from "@/lib/title";
 import type { FileEntry } from "@/lib/types";
 
-import { laneNeedKind, laneWaitCleared } from "./routeTypes";
+import { laneNeedKind } from "./routeTypes";
 
 /*
  * The seat's half of routing (docs/design/attention-auto-resolve.md,
@@ -70,18 +67,8 @@ function laneQuestion(pipeline: Pipeline): string {
     (docs/design/calm-task-cards-build.md §7.2): a retry only helps where the
     next read can pass, so a PR that is gone is cleared and a conflict is
     refreshed first. */
-function mergeStep(pipeline: Pipeline): string {
-  const reason = pipeline.merge?.reason ?? null;
-  const target = `{kind:"pipeline", pipelineId:"${pipeline.id}"}`;
-  if (reason === MERGE_REASONS.closed || reason === MERGE_REASONS.noPr || reason === MERGE_REASONS.settingOff) {
-    return `a retry stops again at once: check whether the change reached main another way or the lane had nothing to merge, then clear it with dismiss_attention target ${target} and a one-line reason (the same write as «Leave the PR open»)`;
-  }
-  if (reason === MERGE_REASONS.conflict || reason === MERGE_REASONS.mainMoving || reason === MERGE_REASONS.headChanged) {
-    return "refresh it first: a lane that merges current main into this branch, resolves the conflict and has one review of the resolution, then pipeline_action retry-merge";
-  }
-  if (reason === MERGE_REASONS.checksTimeout || reason === MERGE_REASONS.noChecks || (reason && MERGE_REASON_PATTERNS.check.test(reason))) {
-    return "pipeline_action retry-merge once the PR's checks are green; re-run or fix a red check first";
-  }
+function mergeStep(_pipeline: Pipeline): string {
+  // Lite has no merge runner, so no stored reason names a narrower step.
   return "repair it and pipeline_action retry-merge";
 }
 
@@ -125,20 +112,8 @@ export function seatAgendaAsks(body: { files: readonly FileEntry[]; pipelines: r
     if (!reason || reason.dismissal || reason.route?.owner !== "seat") continue;
     asks.push({ key: agendaKey(reason.route), id: file.conversationId ?? file.path, label: clip(returnedNote(reason.route) + conversationLine(file, reason), LABEL_MAX), since: reason.since });
   }
-  const successorOwners = indexMergeSuccessors(body.pipelines);
-  const lanes = body.pipelines
-    .filter((pipeline) => canonicalOrchestratorProject(pipeline.project) === canonical)
-    .flatMap((pipeline) => {
-      if (laneWaitCleared(pipeline) || mergeSuccessor(pipeline, successorOwners)) return [];
-      const state = laneState(pipeline);
-      const route = state.route;
-      if (state.owner !== "seat" || !route) return [];
-      const kind = laneNeedKind(pipeline)?.replace("lane-", "") ?? pipeline.state;
-      return [{ key: agendaKey(route), id: pipeline.id, label: clip(returnedNote(route) + laneLine(pipeline), LABEL_MAX),
-        sinceMs: state.sinceMs,
-        seatOwnedLane: { id: pipeline.id, title: pipeline.task || pipeline.id, sinceMs: state.sinceMs,
-          reason: `${kind}: ${pipeline.merge?.state === "blocked" ? pipeline.merge.reason ?? "merge stopped" : pipeline.stateDetail ?? state.stop?.kind ?? pipeline.state}` } }];
-    });
+  // delegatus-lite: no pipelines, so no seat-owned lanes.
+  const lanes: SeatTickWorkerAskInput[] = [];
   const ordered: SeatTickWorkerAskInput[] = [...asks.map((ask) => ({ key: ask.key, id: ask.id, label: ask.label, sinceMs: ask.since * 1000 })), ...lanes];
   return ordered.sort((a, b) => {
     const age = (a.sinceMs ?? Number.POSITIVE_INFINITY) - (b.sinceMs ?? Number.POSITIVE_INFINITY);

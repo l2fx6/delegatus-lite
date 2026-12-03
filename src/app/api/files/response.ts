@@ -42,14 +42,9 @@ import { presentationName, projectPresentationSnapshot } from "@/lib/projects/pr
 import { projectAliasSnapshot } from "@/lib/projects/aliases";
 import { projectCurationSnapshot } from "@/lib/projects/curation";
 import { isCanonicalProjectId, isRepositoryProjectId, projectIdentityFromRepositoryRoot, UNRESOLVED_PROJECT, UNRESOLVED_PROJECT_NAME } from "@/lib/projects/identity";
-import { projectRestoredFlows } from "@/lib/reviewHistory/visibility";
-import { reconcileEmbeddedReviewFlows } from "@/lib/pipelines/engine";
 import type { Pipeline } from "@/lib/pipelines/types";
-import { workLinksForBoard } from "@/lib/forge/resolve";
-import { finishedWorkForgePorts, withDerivedDoneAt } from "@/fork/board/forgePorts";
 import { pathForPanePid, reconcileTasks } from "@/lib/tasks/reconcile";
 import { projectSupersededTaskHandoffs } from "@/lib/tasks/supersedence";
-import { reportRunIdFromAttemptId, TELEGRAM_REPORT_PROJECT } from "@/lib/telegram/reportLineage";
 import { projectRateLimitReadModel } from "@/lib/rateLimit";
 import { readAuthorshipEvidence } from "@/lib/reaperAuthorship";
 import { projectStructuredFileLiveness } from "@/lib/runtime/livenessProjection";
@@ -61,9 +56,18 @@ import { claudeProjectRootFor, codexSessionRootFor } from "@/lib/scanner/roots";
 import { projectInfoFromCwd, projectRootForCwd } from "@/lib/scanner/describe";
 import { projectDirectoryFallbacks } from "@/lib/scanner/projectDirectories";
 import type { FilesResponse, ProjectCatalogEntry, StuckDelivery } from "@/lib/types";
+import type { BoardTask, TaskStatus } from "@/lib/tasks/types";
 import { stateDir } from "@/lib/configDir";
 import { readStorageIncidents } from "@/lib/state/durability";
 import { filesResponseDependencies } from "./dependencies";
+
+/** A task the read derives Done keeps the derivation time as its `doneAt`, so the
+ * board's Done retention counts from it and not from every poll. */
+function withDerivedDoneAt(task: BoardTask, status: TaskStatus, mergedAt: (task: BoardTask) => string | null): BoardTask {
+  if (status !== "done" || task.status === "done" || task.doneAt) return { ...task, status };
+  const at = mergedAt(task);
+  return at ? { ...task, status, doneAt: at } : { ...task, status };
+}
 
 interface FilesRouteDependencies {
   /** Transport encoding runs on the owned projected values, before JSON. */
@@ -438,15 +442,9 @@ export async function buildFilesResponse(request: Request, dependencies: FilesRo
      provenance even when the root has no parent edge. Computed once per
      response so the per-file projection stays O(1). */
   const receiptOwnedConversationIds = new Set<string>();
-  /* The durable Telegram report-run marker (issue #1091) rides on the same
-     receipts: the attempt id spells the run id, so a report run is recognisable
-     from registry storage alone — no Daily Reports history file involved. */
-  const telegramReportRuns = new Map<string, string>();
   for (const [, receipt] of registryRowProjection(registrySnapshot, RECEIPT_OWNERSHIP)) {
     const conversationId = conversationLookup.canonicalConversationId(receipt.conversationId);
     receiptOwnedConversationIds.add(conversationId);
-    const reportRunId = reportRunIdFromAttemptId(receipt.clientAttemptId);
-    if (reportRunId) telegramReportRuns.set(conversationId, reportRunId);
   }
   traceStep("receipt-owners");
   /* Supersedence lineage (issue #383): the reverse edge map gives each chain
@@ -567,23 +565,13 @@ export async function buildFilesResponse(request: Request, dependencies: FilesRo
       }
       const profile = latest.launchProfile;
       file.title = profile.title ?? file.title;
-      const telegramReportRunId = telegramReportRuns.get(conversation.id);
       const attributed = resolveProjectAttribution({
         projectOwnership: conversation.projectOwnership,
         cwd: profile.cwd,
         launchProfileProject: profile.project,
         fallbackProject: file.project,
       });
-      /* The durable report-run marker groups the run (#1091). A report run has
-         no repository: it works in a neutral scratch directory, which every
-         path below ownership would read as a project of its own, so the marker
-         is what keeps the runs collected under the Telegram project — from
-         registry evidence alone, with no Daily Reports history file involved.
-         An explicit ownership record still outranks it: an operator who moved
-         the card moved it. */
-      file.project = attributed.source === "ownership" || !telegramReportRunId
-        ? attributed.project ?? file.project
-        : TELEGRAM_REPORT_PROJECT;
+      file.project = attributed.project ?? file.project;
       if (conversation.projectOwnership) file.projectOwnership = { ...conversation.projectOwnership };
       const launchModel = profile.model ?? file.launchModel;
       if (launchModel !== file.launchModel) {
@@ -604,7 +592,6 @@ export async function buildFilesResponse(request: Request, dependencies: FilesRo
       } else if (durableEdge?.source === "viewer-spawn" || receiptOwnedConversationIds.has(conversation.id)) {
         file.spawnOrigin = "viewer";
       }
-      if (telegramReportRunId) file.telegramReport = { runId: telegramReportRunId };
       const memberships = registrySnapshot.memberships[conversation.id] ?? [];
       if (durableEdge || memberships.length) {
         file.durableLineage = {
@@ -709,13 +696,6 @@ export async function buildFilesResponse(request: Request, dependencies: FilesRo
      with no such lineage are untouched. */
   overlayLineageProjectAffinity(files);
   markTiming("files-project-affinity");
-  const storedFlows = routeDependencies.loadFlows();
-  markTiming("files-flow-store");
-  const flows = projectRestoredFlows(storedFlows, files, {
-    pinnedPaths: visibilityPinnedPaths,
-    memberships: registrySnapshot.memberships,
-  });
-  markTiming("files-flow-restore");
   const storedTasks = routeDependencies.loadTasks();
   markTiming("files-task-store");
   /* Human-authorship pin for the board's worker-class auto-collapse (issue
@@ -813,7 +793,6 @@ export async function buildFilesResponse(request: Request, dependencies: FilesRo
       ? conversationLookup.canonicalConversationId(conversationId as `conversation_${string}`)
       : conversationId,
   );
-  let workflows = routeDependencies.filterWorkflowsForFileScan(routeDependencies.loadWorkflows(), files);
   /* The pipelines store fails closed on malformed or future-schema state
      (both viewer instances share one config dir, so skew is a normal
      condition) — that must degrade to "pipelines unavailable", never take
@@ -823,13 +802,8 @@ export async function buildFilesResponse(request: Request, dependencies: FilesRo
   let terminalOwnershipComplete = true;
   let pipelinesError: string | undefined;
   try {
-    /* A GET never takes the pipeline lock and never persists (issue #798).
-       The embedded review flow sync is applied to this request's read copy as
-       an overlay against the same flow read above, so the deck and its parent
-       share one request-level generation; the durable claim/sync persists on
-       the controller reconcile pass instead of the request path. */
+    /* A GET never takes the pipeline lock and never persists (issue #798). */
     const loaded = routeDependencies.loadPipelinesForProjection();
-    reconcileEmbeddedReviewFlows(loaded, storedFlows);
     pipelines = routeDependencies.filterPipelinesForFileScan(loaded, files, {
       pinnedPaths: visibilityPinnedPaths,
       memberships: registrySnapshot.memberships,
@@ -860,12 +834,8 @@ export async function buildFilesResponse(request: Request, dependencies: FilesRo
     pipelinesError = error instanceof Error ? error.message : "pipeline registry unreadable";
     console.error("[files] pipelines store unreadable; serving without pipelines", error);
   }
-  /* Role titles (issue #325) and the returned flow read model consume the same
-     request-level flow read as the pipeline sync overlay above. A controller
-     advance during the earlier scan can therefore never mix deck/annotation
-     generation N with parent generation N+1. Explicit user titles keep final
-     precedence. */
-  overlayRoleSessionTitles({ files, flows, tasks: storedTasks, conversationAliases: registrySnapshot.conversationAliases });
+  /* Role titles (issue #325). Explicit user titles keep final precedence. */
+  overlayRoleSessionTitles({ files, flows: [], tasks: storedTasks, conversationAliases: registrySnapshot.conversationAliases });
   overlayPromptDisplayTitles(files);
   markTiming("files-role-titles");
   timings.push(`files-flows;dur=${(performance.now() - flowsStartedAt).toFixed(1)}`);
@@ -883,7 +853,6 @@ export async function buildFilesResponse(request: Request, dependencies: FilesRo
   };
   const projected = projectRateLimitReadModel(
     files,
-    flows,
     rateLimitSnapshot,
     Date.now(),
     (entry) => {
@@ -928,9 +897,7 @@ export async function buildFilesResponse(request: Request, dependencies: FilesRo
   effectiveProjectCatalog = consolidated.projectCatalog;
   const remapProject = (project: string): string => consolidated.projectRemap.get(project) ?? project;
   projected.files = projected.files.map((file) => ({ ...file, project: remapProject(file.project) }));
-  projected.flows = projected.flows.map((flow) => ({ ...flow, project: remapProject(flow.project) }));
   pipelines = pipelines.map((pipeline) => ({ ...pipeline, project: remapProject(pipeline.project) }));
-  workflows = workflows.map((workflow) => ({ ...workflow, project: remapProject(workflow.project) }));
   let boardTasks = tasks.tasks.map((task) => ({ ...task, project: remapProject(task.project) }));
   const projectNames = new Map(effectiveProjectCatalog.map((entry) => [entry.project, entry.displayName] as const));
   for (const file of projected.files) {
@@ -963,7 +930,7 @@ export async function buildFilesResponse(request: Request, dependencies: FilesRo
   // Resolve answers and local dismissals before deriving completion: a merge
   // must not retire an outstanding form by assigning it a synthetic doneAt.
   boardTasks = withPrototypeReviewSummaries(boardTasks);
-  const finished = finishedWorkIndex(boardTasks, terminalPipelines, seatIdentityResolver(conversationLookup.canonicalConversationId), [], terminalOwnershipComplete, finishedWorkForgePorts());
+  const finished = finishedWorkIndex(boardTasks, terminalPipelines, seatIdentityResolver(conversationLookup.canonicalConversationId), [], terminalOwnershipComplete);
   /* The task column receives the same terminal ownership projection as the
      conversation card. Visible pipelines may omit a closed or archived owner,
      so leaving this derivation to the client would keep the task assigned. */
@@ -984,9 +951,7 @@ export async function buildFilesResponse(request: Request, dependencies: FilesRo
   const visibleProjects = [
     ...projected.files.map((file) => file.project),
     ...effectiveProjectCatalog.map((entry) => entry.project),
-    ...projected.flows.map((flow) => flow.project),
     ...pipelines.map((pipeline) => pipeline.project),
-    ...workflows.map((workflow) => workflow.project),
     ...boardTasks.map((task) => task.project),
   ];
   /* Explicit project attribution can leave a foreign repository root on a
@@ -1061,7 +1026,7 @@ export async function buildFilesResponse(request: Request, dependencies: FilesRo
     curation.crowned.map((project) => remapProject(resolveCatalogAlias(project, projectAliases.aliases))),
   )];
   const summary = new URL(request.url).searchParams.get("view") === "summary"
-    ? filesReadSummary(projected.flows, pipelines) : null;
+    ? filesReadSummary(pipelines) : null;
   const agentRead = request.headers.has(VIEWER_SPAWN_CAPABILITY_HEADER);
   const data = {
     files: projected.files,
@@ -1072,19 +1037,14 @@ export async function buildFilesResponse(request: Request, dependencies: FilesRo
     archivedProjects,
     ...(crownedProjects.length ? { crownedProjects } : {}),
     ...(Object.keys(projectCwds).length ? { projectCwds } : {}),
-    flows: summary?.flows ?? projected.flows,
     pipelines: summary?.pipelines ?? pipelines,
     ...(summary ? { readProjection: "board-summary" as const } : {}),
-    workflows,
     /* A review's choice and comment belong to its project. This read has no
        project fence, so a caller that presents a capability gets the tasks
        without them; the route keeps that answer in a scope of its own. */
     ...(agentRead
       ? { tasks: withoutPrototypeReviews(boardTasks) }
       : { tasks: summarizedTasks, prototypeReviewNotices: prototypeReviewNotices(boardTasks, seatDecisions), ...(seatDecisions.length ? { seatDecisions } : {}) }),
-    /* #2059: map lookups against the forge cache only; the sweep, not this
-       request, talks to GitHub. */
-    workLinks: workLinksForBoard(pipelines, boardTasks),
     systemHealth: {
       tmux: routeDependencies.tmuxEndpointHealth(),
       registry: registryHealth,

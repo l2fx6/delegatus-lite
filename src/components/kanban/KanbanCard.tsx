@@ -1,29 +1,19 @@
 "use client";
 
 import { CardStatusBadge } from "@/components/CardStatusBadge";
-import { rowStateWord } from "@/components/mobile/mobileBoardModel";
 import { isSettledLaunchPlaceholder } from "@/components/launchHistoryModel";
 
-import { Bot, Flag } from "lucide-react";
+import { Bot } from "lucide-react";
 import { memo, useRef, useState } from "react";
 
 import { conversationIdentity } from "@/lib/accounts/identity";
 import { useLocale, type TFunction } from "@/lib/i18n";
-import { taskFinishWaitCount } from "@/lib/pipelines/taskFinish";
-import type { Pipeline, PipelineStage } from "@/lib/pipelines/types";
 import type { GroupResurfaceReason } from "@/lib/tasks/groupHide";
 import type { TaskStatus, TaskHold } from "@/lib/tasks/types";
 import type { FileEntry } from "@/lib/types";
-import { workLinkUrl, type ResolvedWorkLinks } from "@/lib/forge/workLinks";
 import { EngineMark } from "@/components/EngineMark";
 import { cleanTitle, fmtAge } from "@/components/utils";
 import { taskChipTitle } from "@/lib/selection/selectedContext";
-import { latestAttempt, stageAttemptPlace, stageCardLabel, stageCardLabelParts, stageLabelTitle } from "@/components/pipelines/pipelineModel";
-import { PipelineBlock } from "@/components/pipelines/PipelineBlock";
-import type { ConversationDrafts } from "@/components/pipelines/conversationDraftClient";
-import { DraftStartButton, DraftStartNote } from "@/components/pipelines/DraftStageControls";
-import { conversationRefusalText, useConversationDraftAttempt, useDroppedFocus } from "@/components/pipelines/useConversationDraft";
-import { laneMergeUnsettled } from "@/components/pipelines/pipelineBlockModel";
 import { needLabel } from "@/components/attention/decision";
 import type { NeedReason } from "@/components/attention/needReason";
 
@@ -31,8 +21,6 @@ import { CardAlbumButton } from "@/components/taskAlbum/AlbumButton";
 import { CardPrototypeButton } from "@/components/prototypeReview/PrototypeReviewButton";
 import { TaskIcon } from "@/components/tasks/TaskIcon";
 import { TASK_COLOR_HEX } from "@/components/tasks/taskColorHex";
-import { WorkLinkRow } from "@/components/workLinks/WorkLinkChips";
-import { useWorkLinks, type WorkLinkTarget } from "@/components/workLinks/workLinksContext";
 
 import { TaskHoldEditor } from "./TaskHoldEditor";
 import { TaskMotionLine } from "./TaskMotionLine";
@@ -45,64 +33,36 @@ import { TaskStatusNote } from "@/components/tasks/TaskStatusNote";
 import { noteShownBesideSummary, TaskSummaryPanel } from "@/components/tasks/TaskSummaryPanel";
 import { CardInlineText, withinEdit, type CardEditField } from "./CardInlineText";
 import { CardDrafts } from "./KanbanDrafts";
-import { engineWord } from "./identityMarks";
 import { ChevronDown, ChevronRight, CloseGlyph, MoreGlyph, svgProps } from "./kanbanGlyphs";
-import { cardAnswers, cardState, laneState, type CardState } from "./cardState";
-import { laneAnswerItems, stopLinkAnswers, type LaneAnswerItem } from "./laneAnswerMenu";
+import { cardAnswers, cardState, type CardState } from "./cardState";
 import { CardStateLine, PriorityMark } from "./CardStateLine";
-import { TaskSpendMarks } from "./TaskSpend";
-import { TaskChronology } from "./TaskChronology";
 import { hasTaskMeta, TaskMeta } from "./TaskMeta";
-import { taskChronology } from "./taskChronologyModel";
-import type { KanbanCard as KanbanCardModel, KanbanMember, KanbanPipeline, KanbanUnstartedLaunch } from "./kanbanModel";
-import { cardWaitsForCpu, PastAttempts, stageNames } from "./PipelineSection";
-import type { PastAttempt } from "./pipelineGraph";
-import type { PipelinePorts } from "./pipelinePorts";
+import type { KanbanCard as KanbanCardModel, KanbanMember, KanbanRecordedConversation, KanbanUnstartedLaunch } from "./kanbanModel";
+import { memberStateWord } from "./memberState";
 import { RemoteAgents, type RemoteAgentView } from "./RemoteAgents";
-import { HostChip, RemoteLanes } from "./RemoteLanes";
 import type { RemoteCard } from "./remoteFeed";
-import type { StageDrafts } from "./stageDrafts";
-import { browserZone, clockText } from "@/components/activity/format";
 import { columnLabel, type BoardColumnKey } from "@/fork/board/boardColumns";
 import { waitHint } from "@/fork/board/waitHint";
 import { useWaitHint } from "@/fork/board/CardWaitHint";
-import type { PipelineActionKind } from "./stagesModel";
 
 /* One card of the kanban board, in the approved prototype's anatomy
    (`renderCard`) made flat (#2072, docs/design/desktop-flat-cards.md §4,
    variant B): colour label, saving bar, the task's icon (#2102), title and
-   tools, the links no lane row draws, description, the collapsed Details row
-   carrying the agent's context (#1834), one lane row per pipeline
-   (`PipelineBlock` at task density), the conversations as rows, and the
-   footer: the age, who is working and how many conversations the card holds.
+   tools, description, the collapsed Details row carrying the agent's context
+   (#1834), the conversations as rows, and the footer: the age, who is
+   working and how many conversations the card holds.
 
    The column the card stands in names its status, so the card does not
    repeat it (#2148): status changes from the card's ⋯ ("Move to"), the S key
-   or a drag. That ⋯ is the card's one menu: each lane's actions are a group
-   in it, and a lane's stage chain is its head row.
+   or a drag. That ⋯ is the card's one menu.
 
-   The card is the only frame. A lane is set apart by space, a stage pill
-   is an outline with no fill, and a conversation is a row. What the old
-   activity line said moved to where it belongs: "needs you" to the amber edge
-   and the lane's own state word, the working and conversation counts to the
-   footer, and the stages still waiting to their dashed pills.
+   The card is the only frame, and a conversation is a row. "Needs you" is
+   the amber edge; the working and conversation counts are the footer.
 
    A card is closed by default (docs/design/calm-task-cards-build.md §6.1):
-   its head, one state line saying who has it and what stopped, «Answer» only
-   where the operator owes one, and its top lane's chain with the PR. Opened,
-   it keeps everything it shows today without a single answer button, plus
-   the task's timeline. The answers, Dismiss and its Undo are the card's ⋯. */
-
-/** Pipelines that have ended: the rows a card folds away once it holds many. */
-const ENDED_PIPELINE_STATES: ReadonlySet<string> = new Set(["completed", "closed"]);
-/** Rows a card draws in full before the finished ones fold behind their count. */
-const PIPELINE_ROWS_BEFORE_FOLD = 3;
-
-/** When a pipeline ended, for the newest-first order of the folded rows. */
-function pipelineEndedAtMs(pipeline: Pipeline): number {
-  const ended = Date.parse(pipeline.closedAt ?? pipeline.createdAt ?? "");
-  return Number.isFinite(ended) ? ended : 0;
-}
+   its head, one state line saying who has it and what stopped, and «Answer»
+   only where the operator owes one. Opened, it keeps everything it shows
+   today without a single answer button. Dismiss and its Undo are the card's ⋯. */
 
 const LockGlyph = () => <svg {...svgProps}><rect x="5" y="11" width="14" height="10" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg>;
 
@@ -116,39 +76,7 @@ export function statusLabel(t: TFunction, status: TaskStatus): string {
   return t(`kanban.status.${status}`);
 }
 
-/** The stages whose latest own attempt's conversation is open in the agent
-    window's list (the attempt a node opens, never a lineage-adopted helper),
-    or whose first message is. */
-function selectedStages(pipeline: Pipeline, readerKeys: readonly string[], drafts: readonly OpenDraftLine[]): Set<string> {
-  const open = new Set(readerKeys);
-  const selected = new Set<string>(drafts.filter((draft) => draft.pipelineId === pipeline.id).map((draft) => draft.stageId));
-  for (const run of pipeline.runs) {
-    const attempt = latestAttempt(pipeline, run.stageId);
-    const identity = attempt?.conversationId ?? attempt?.agentPath;
-    if (identity && open.has(identity)) selected.add(run.stageId);
-  }
-  return selected;
-}
-
-/** A waiting stage of this card whose first message is open in the agent window, as the board encodes it: `pipelineId\tstageId`. */
-interface OpenDraftLine {
-  pipelineId: string;
-  stageId: string;
-}
-
-function parseOpenDrafts(encoded: string): OpenDraftLine[] {
-  return encoded ? encoded.split("\n").map((line) => {
-    const [pipelineId = "", stageId = ""] = line.split("\t");
-    return { pipelineId, stageId };
-  }) : [];
-}
-
-function parseActing(encoded: string): Map<string, PipelineActionKind> {
-  return new Map(encoded ? encoded.split("\n").map((line) => line.split("\t") as [string, PipelineActionKind]) : []);
-}
-
 function memberRole(t: TFunction, member: KanbanMember): string {
-  if (member.stage) return stageCardLabel(t, member.stage.stage, stageAttemptPlace(member.stage.pipeline, member.stage.stage.id, member.file));
   return cleanTitle(member.file.title ?? "", 80) || t("kanban.untitledConversation");
 }
 
@@ -157,13 +85,7 @@ const MemberTile = memo(function MemberTile({ member, workspace, open, onOpen }:
   const role = memberRole(t, member);
   /* A tile that needs the operator names why in its title. */
   const reason = member.needsYou && member.need ? needLabel(t, member.need) : undefined;
-  /* A stage's tile sets its attempt apart as a muted suffix that survives the
-     name's truncation, and names the role preset only in its tooltip (#1865). */
-  const place = member.stage ? stageAttemptPlace(member.stage.pipeline, member.stage.stage.id, member.file) : null;
-  const parts = member.stage && place ? stageCardLabelParts(t, member.stage.stage, place) : null;
-  const engine = member.file.engine === "claude" || member.file.engine === "codex" ? engineWord(member.file.engine) : null;
-  const hint = member.stage && place ? stageLabelTitle(t, member.stage.stage, place, engine) : undefined;
-  const state = rowStateWord(t, { key: member.state, activity: member.activity, settledLaunch: isSettledLaunchPlaceholder(member.file) });
+  const state = memberStateWord(t, { key: member.state, activity: member.activity, settledLaunch: isSettledLaunchPlaceholder(member.file) });
   const stateClass = member.needsYou ? "needs" : member.working ? "working" : member.state;
   return (
     <button
@@ -178,8 +100,7 @@ const MemberTile = memo(function MemberTile({ member, workspace, open, onOpen }:
     >
       <span className="row">
         <EngineMark engine={member.file.engine} size={12} className="engine" label={member.file.engine} />
-        <span className="role" title={hint}>{parts ? parts.name : role}</span>
-        {parts && parts.attempt !== null ? <span className="attempt"> · {parts.attempt}</span> : null}
+        <span className="role">{role}</span>
         {member.file.agentActivity && member.file.proc === "running" ? <CardStatusBadge file={member.file} /> : <span className={`state ${stateClass}`}>{state}</span>}
       </span>
       {member.latest ? <span className="latest">{member.latest}</span> : null}
@@ -200,8 +121,6 @@ export interface KanbanCardProps {
   /** The desktop column it stands in (docs/design/board-columns.md §3.1). */
   status: BoardColumnKey;
   pending: boolean;
-  /** A Ready To Merge card opens its review screen on a click (§3.4). */
-  onOpenReview?: (card: KanbanCardModel) => void;
   collapsed: boolean;
   nowMs: number;
   onToggleCollapsed: (id: string) => void;
@@ -209,7 +128,6 @@ export interface KanbanCardProps {
   onKey: (card: KanbanCardModel, event: React.KeyboardEvent<HTMLElement>) => void;
   onPointerDown: (card: KanbanCardModel, event: React.PointerEvent<HTMLElement>) => void;
   onOpenMember: (file: FileEntry) => void;
-  onOpenStage: (pipeline: Pipeline, stage: PipelineStage, cardId: string) => void;
   onFocusCard: (cardId: string) => void;
   onOpenConversations: () => void;
   /** The title, description or details being edited on this card, with its draft. */
@@ -230,8 +148,8 @@ export interface KanbanCardProps {
   /** The icon before the title opens the task icon picker (#2102). Absent,
       the icon is drawn and changes nothing. */
   onIconMenu?: (card: KanbanCardModel, anchor: HTMLElement) => void;
-  /** Open the conversation an earlier attempt or review round kept. */
-  onOpenAttempt: (conversation: PastAttempt["conversation"]) => void;
+  /** Open a conversation the card holds that this board did not load. */
+  onOpenAttempt: (conversation: { path: string | null; conversationId: string | null }) => void;
   /** Dismiss launches of this task that did not start: one row's, or all of
       them. Absent, the rows still say so and offer nothing. */
   onDismissLaunch?: (card: KanbanCardModel, launches: readonly KanbanUnstartedLaunch[]) => void;
@@ -239,17 +157,6 @@ export interface KanbanCardProps {
       conversation identity, one per line — a string so an unchanged set never
       re-renders the card. The card only marks them; it never hosts one. */
   readerKeys: string;
-  /** This card's waiting stages whose first message is open in the agent
-      window, one per line (see `OpenDraftLine`). The card only marks them. */
-  openDrafts: string;
-  /** Pipeline actions this page sent and the server has not answered: `pipelineId\taction` per line. */
-  acting: string;
-  drafts: StageDrafts;
-  pipelinePorts: PipelinePorts;
-  onOpenSheet: (cardId: string, pipeline: Pipeline, stageId?: string, options?: { graph?: boolean }) => void;
-  onPipelineMenu: (cardId: string, pipeline: Pipeline, anchor: HTMLElement) => void;
-  /** A manual answer pressed as a link on a lane's stop entry. */
-  onLaneAnswer: (cardId: string, pipeline: Pipeline, answer: LaneAnswerItem) => void;
   /** «+ Agent» in the footer: a draft on this card, seeded with the task's text (K9a). */
   onAddAgent?: (card: KanbanCardModel) => void;
   /** «Ask» attached this task's chip: the board confirms it where the press was. */
@@ -261,71 +168,9 @@ export interface KanbanCardProps {
   projectNames?: Readonly<Record<string, string>> | null;
   /** The card's project label opens that project's own board. */
   onOpenProject?: (project: string) => void;
-  /** Every PR and issue link of the task or one of its pipelines, with the
-      attach form (#2059). */
-  onWorkLinks?: (target: WorkLinkTarget, anchor: HTMLElement) => void;
-  /** «Answer» on a closed card the operator owes an answer: the form, the
-      conversation or the lane's menu, by what the state line names. */
+  /** «Answer» on a closed card the operator owes an answer: the form or the
+      conversation, by what the state line names. */
   onAnswerCard?: (card: KanbanCardModel, state: CardState, anchor: HTMLElement) => void;
-  /** The project's seat conversations: the timeline names their answers the orchestrator's. */
-  seatConversationIds?: readonly string[];
-  /** Drafts made from a conversation the card holds: the one being made, and Start on a draft lane. */
-  conversationDrafts?: ConversationDrafts;
-}
-
-/** A draft being made from the card's conversation, or the answer that it was not (variant 3). */
-function ConversationDraftNotice({ store, taskId }: { store: ConversationDrafts; taskId: string }) {
-  const { t } = useLocale();
-  const attempt = useConversationDraftAttempt(store, taskId);
-  const ref = useRef<HTMLDivElement>(null);
-  useDroppedFocus(ref, attempt?.phase ?? null);
-  if (!attempt) return null;
-  const title = cleanTitle(attempt.source.title, 90);
-  if (attempt.phase === "creating") {
-    return (
-      <div ref={ref} className="draft-notice info" role="status" data-conversation-draft="creating">
-        <span className="msg-text">{t("kanban.fromConversation.preparing", { title, branch: attempt.source.branch })}</span>
-      </div>
-    );
-  }
-  if (attempt.phase === "checking") {
-    return (
-      <div ref={ref} className="draft-notice info" role="status" data-conversation-draft="checking">
-        <span className="msg-text">{t("kanban.fromConversation.checking", { title })}</span>
-      </div>
-    );
-  }
-  if (attempt.phase === "checked" && attempt.checked) {
-    /* What the conversation reads now, before anything is posted for it. */
-    const checked = attempt.checked;
-    return (
-      <div ref={ref} className="draft-notice info" role="status" data-conversation-draft="checked">
-        <span className="msg-text">{t("kanban.fromConversation.checked", { title, branch: attempt.source.branch })}</span>
-        <span className="acts">
-          <button type="button" data-conversation-draft-create="" onClick={() => void store.create(taskId, checked)}>{t("kanban.fromConversation.create")}</button>
-          <button type="button" data-conversation-draft-dismiss="" onClick={() => store.dismiss(taskId)}>{t("common.close")}</button>
-        </span>
-      </div>
-    );
-  }
-  if (attempt.phase === "unknown") {
-    return (
-      <div ref={ref} className="draft-notice warn" role="status" data-conversation-draft="unknown">
-        <span className="msg-text">{t("kanban.fromConversation.unknown")}</span>
-        <button type="button" data-conversation-draft-check="" onClick={() => void store.retry(taskId)}>{t("kanban.pipelineAct.checkAgain")}</button>
-      </div>
-    );
-  }
-  const changed = !attempt.refusal?.retryable;
-  return (
-    <div ref={ref} className="draft-notice error" role="alert" data-conversation-draft="refused" data-conversation-draft-code={attempt.refusal?.code ?? ""}>
-      <span className="msg-text">{t("kanban.fromConversation.notCreated", { reason: conversationRefusalText(t, attempt.refusal) })}</span>
-      <span className="acts">
-        <button type="button" data-conversation-draft-retry="" onClick={() => void store.retry(taskId)}>{changed ? t("kanban.fromConversation.refresh") : t("kanban.retry")}</button>
-        <button type="button" data-conversation-draft-dismiss="" onClick={() => store.dismiss(taskId)}>{t("common.close")}</button>
-      </span>
-    </div>
-  );
 }
 
 /** The card's reason, for its label: the oldest one's, and how many more there are. */
@@ -335,15 +180,6 @@ function reasonsText(t: TFunction, reasons: readonly NeedReason[]): string {
 }
 
 
-
-/** Links a lane row on the card already draws, taken off the task's own row,
-    so every link appears once on screen (variant B). What stays is what no
-    lane row on screen draws: a folded lane's links and the ones attached to
-    the task by hand. */
-function withoutShown(resolved: ResolvedWorkLinks | null, shown: ReadonlySet<string>): ResolvedWorkLinks | null {
-  if (!resolved || !shown.size) return resolved;
-  return { ...resolved, links: resolved.links.filter((link) => !shown.has(link.key)) };
-}
 
 function ageLabel(t: TFunction, updatedAtMs: number, nowMs: number): string {
   if (!updatedAtMs) return "";
@@ -460,24 +296,18 @@ export const KanbanCard = memo(function KanbanCard(props: KanbanCardProps) {
   /* The card holding the orchestrator's conversation stays on the board. */
   const protectedSeat = card.holdsSeat;
   const resurfaced = card.task && !card.hide.hidden ? card.hide.resurfaced : null;
-  const { t, locale } = useLocale();
-  const linkIndex = useWorkLinks();
-  const onWorkLinks = props.onWorkLinks;
+  const { t } = useLocale();
   const workspace = status === "assigned";
   const footWorked = card.lastAgentWorkAtMs > 0;
   const title = card.titlePending ? t("kanban.untitled") : card.title;
   /* A placeholder's text is no title to guess an icon from: it gets the quiet default. */
   const iconTitle = card.titlePending ? "" : card.title;
   const statusText = columnLabel(t, status);
-  /* A pipeline stage's conversation is reached through its stage chip, as in
-     the prototype; tiles are the conversations that run outside a pipeline. */
-  const tiles = card.members.filter((member) => member.stage === null);
+  const tiles = card.members;
   const readerKeys = props.readerKeys ? props.readerKeys.split("\n") : [];
-  const openDrafts = parseOpenDrafts(props.openDrafts);
-  const acting = parseActing(props.acting);
-  /* An agent or a waiting stage's first message opened from the card opens in
-     the agent window and leaves the card as it was: only an agent draft, a
-     launch form with no agent yet, stands in the card. */
+  /* An agent opened from the card opens in the agent window and leaves the
+     card as it was: only an agent draft, a launch form with no agent yet,
+     stands in the card. */
   const reading = !collapsed && card.drafts.length > 0;
   const openKeys = new Set(readerKeys);
   /* A card that waits with no reason of its own waits on its prototype
@@ -500,10 +330,9 @@ export const KanbanCard = memo(function KanbanCard(props: KanbanCardProps) {
   const state = cardState(card, nowMs / 1000);
   const answers = collapsed && cardAnswers(state) && props.onAnswerCard ? props.onAnswerCard : null;
   /* The waiting signal (board-columns.md §4): yellow exactly when the hint has words. */
-  const hintText = card.task ? waitHint(t, card, { column: status, ready: card.ready, nowMs, clock: (ms) => clockText(ms, locale, browserZone()), locale }) : null;
+  const hintText = card.task ? waitHint(t, card, { column: status, nowMs }) : null;
   const waitAnchor = useRef<HTMLElement | null>(null);
   const hint = useWaitHint(hintText, `wait-hint-${card.id}`, waitAnchor);
-  const opensReview = status === "ready" && card.ready && props.onOpenReview ? props.onOpenReview : null;
   /* What is happening now, never a status, at the foot of the open card: who
      is working, and how many conversations it holds or that nothing is on it.
      Why it needs the operator, and who cleared it, the state line and the
@@ -513,87 +342,33 @@ export const KanbanCard = memo(function KanbanCard(props: KanbanCardProps) {
       {card.working && !(card.motion.key === "working" && card.working > 0) ? <span className="foot-meta working num" data-foot-working={card.working}>{t("kanban.activityWorking", { count: card.working })}</span> : null}
       {card.conversations
         ? <span className="foot-meta num" data-foot-conversations={card.conversations}>{t("kanban.activityConversations", { count: card.conversations })}</span>
-        : card.pipelines.length === 0 && !remote ? <span className="foot-meta" data-foot-none="">{t("kanban.activityNoAgent")}</span> : null}
+        : !remote ? <span className="foot-meta" data-foot-none="">{t("kanban.activityNoAgent")}</span> : null}
     </>
   );
-  /* Several pipelines on one card: the running ones stay on top, and once the
-     card holds more than three rows the finished ones fold behind one count,
-     newest first (#1765). */
-  const [completedOpen, setCompletedOpen] = useState(false);
   /* Agent-facing details (#1834): one row, closed on every fresh render of the
      board, which is what makes a reload show it closed again. Editing it opens
      the row, so a save that leaves the field still shows the text. */
   const [detailsOpen, setDetailsOpen] = useState(false);
   const editingDetails = editing?.field === "details";
   const detailsShown = detailsOpen || editingDetails;
-  /* A completed lane whose merge still moves or stopped on the operator is
-     not folded with the finished ones (#2187 §6). */
-  const folds = (summary: KanbanPipeline) => ENDED_PIPELINE_STATES.has(summary.pipeline.state) && !laneMergeUnsettled(summary.pipeline);
-  const livePipelines = card.pipelines.filter((summary) => !folds(summary));
-  const endedPipelines = card.pipelines
-    .filter(folds)
-    .sort((a, b) => pipelineEndedAtMs(b.pipeline) - pipelineEndedAtMs(a.pipeline));
-  const foldCompleted = card.pipelines.length > PIPELINE_ROWS_BEFORE_FOLD && endedPipelines.length > 0;
-  const shownPipelines = foldCompleted ? livePipelines : [...livePipelines, ...endedPipelines];
-  const foldedPipelines = foldCompleted ? endedPipelines : [];
-  /* The task's own row keeps only the links no lane row on screen draws. */
-  const drawnLanes = collapsed ? [] : completedOpen ? card.pipelines : shownPipelines;
-  const drawnLinks = new Set(drawnLanes.flatMap((summary) => linkIndex.of({ kind: "pipeline", id: summary.pipeline.id })?.links.map((link) => link.key) ?? []));
-  const taskLinks = withoutShown(linkIndex.of({ kind: "task", id: card.task?.id ?? "" }), drawnLinks);
   /* The foot dates the last agent work as a bare age, and a card nobody worked
-     on as its last edit, worded as one so the two never read alike. A lane row
-     or an agent row on screen already states when its work moved, so the foot
-     says it only where no row does. */
-  const rowDatesWork = drawnLanes.length > 0 || (!collapsed && tiles.length > 0);
+     on as its last edit, worded as one so the two never read alike. An agent
+     row on screen already states when its work moved, so the foot says it
+     only where no row does. */
+  const rowDatesWork = !collapsed && tiles.length > 0;
   const footAge = footWorked
     ? rowDatesWork ? "" : ageLabel(t, card.lastAgentWorkAtMs, nowMs)
     : card.updatedAtMs ? t("kanban.editedAge", { age: ageLabel(t, card.updatedAtMs, nowMs) }) : "";
-  const pipelineRow = (summary: KanbanPipeline) => (
-    <PipelineBlock
-      key={summary.pipeline.id}
-      summary={summary}
-      density="task"
-      nowMs={nowMs}
-      taskTitle={card.titlePending ? null : card.title}
-      taskId={card.task?.id ?? null}
-      selected={selectedStages(summary.pipeline, readerKeys, openDrafts)}
-      acting={acting.get(summary.pipeline.id) ?? null}
-      onOpenGraph={(pipeline) => props.onOpenSheet(card.id, pipeline, undefined, { graph: true })}
-      onOpenStage={(pipeline, stage) => props.onOpenStage(pipeline, stage, card.id)}
-      onOpenStages={(pipeline) => props.onOpenSheet(card.id, pipeline)}
-      /* A task's card has one ⋯, and the lane's actions are a group in it. A
-         pipeline on no task has no card menu, so its lane keeps its own. */
-      onMenu={card.task ? undefined : (pipeline, anchor) => props.onPipelineMenu(card.id, pipeline, anchor)}
-      onWorkLinks={onWorkLinks}
-      start={props.conversationDrafts && summary.pipeline.state === "draft"
-        ? <DraftStartButton pipeline={summary.pipeline} title={title} store={props.conversationDrafts} drafts={props.drafts} ports={props.pipelinePorts} variant="board" />
-        : undefined}
-      startNote={props.conversationDrafts && summary.pipeline.state === "draft"
-        ? <DraftStartNote pipeline={summary.pipeline} store={props.conversationDrafts} drafts={props.drafts} ports={props.pipelinePorts} variant="board" />
-        : undefined}
-    />
-  );
-  /* The closed card's one chain row (§6.1): the lane on top, the PR at its
-     end, and how many other lanes are still open. */
-  const topLane = livePipelines[0] ?? endedPipelines[0] ?? null;
-  const otherOpen = Math.max(0, livePipelines.length - (topLane && livePipelines[0] === topLane ? 1 : 0));
   /* A summary written after the agent's note says more: the note shows only when newer. */
   const shownNote = noteShownBesideSummary(card.task?.note, card.task?.summary);
-  const chronology = collapsed ? [] : taskChronology({
-    taskCreatedAt: card.task?.createdAt ?? null,
-    pipelines: card.pipelines.map((summary) => summary.pipeline),
-    past: card.past,
-    cleared: card.cleared,
-    seatConversationIds: props.seatConversationIds ?? [],
-  });
-  const motionReference = card.task?.hold && ["pr", "issue"].includes(card.task.hold.kind)
-    ? taskLinks?.links.find(link => String(link.number) === card.task!.hold!.ref && link.kind === card.task!.hold!.kind)?.url
-      ?? (taskLinks?.repository && /^\d+$/.test(card.task.hold.ref ?? "") ? workLinkUrl(taskLinks.repository, Number(card.task.hold.ref), card.task.hold.kind as "pr" | "issue") : null)
+  /* A hold on a pull request or an issue links there when its ref is a URL. */
+  const motionReference = card.task?.hold && ["pr", "issue"].includes(card.task.hold.kind) && /^https?:\/\//.test(card.task.hold.ref ?? "")
+    ? card.task.hold.ref ?? null
     : null;
   const openHoldTask = card.holdTarget && card.task?.hold?.ref ? () => props.onFocusCard(`task:${card.task!.hold!.ref}`) : undefined;
-  /* Under a state line the motion line is its sentence, so a lane row never quiets it. */
+  /* Under a state line the motion line is its sentence. */
   const motionLine = (plain: boolean) => (
-    <TaskMotionLine finding={card.task?.finding} motion={card.motion} working={card.working} nowMs={nowMs} plain={plain} laneShown={!state && !collapsed && card.pipelines.length > 0} cpuWaiting={cardWaitsForCpu(card.pipelines, card.working)}
+    <TaskMotionLine finding={card.task?.finding} motion={card.motion} working={card.working} nowMs={nowMs} plain={plain}
       taskTitle={card.holdTarget ? `${card.holdTarget.title}${card.holdTarget.done ? ` (${statusLabel(t, "done")})` : ""}` : undefined}
       onOpenTask={openHoldTask}
       referenceUrl={motionReference}
@@ -616,7 +391,6 @@ export const KanbanCard = memo(function KanbanCard(props: KanbanCardProps) {
       data-color={card.color ?? "none"}
       data-attention={attention}
       data-waiting={hintText ? "1" : undefined}
-      data-ready={opensReview ? "1" : undefined}
       data-protected={protectedSeat ? "1" : undefined}
       style={style}
       tabIndex={0}
@@ -624,12 +398,6 @@ export const KanbanCard = memo(function KanbanCard(props: KanbanCardProps) {
       aria-describedby={hint.describedBy}
       onKeyDown={(event) => props.onKey(card, event)}
       onPointerDown={(event) => props.onPointerDown(card, event)}
-      onClick={opensReview ? (event) => {
-        /* A click on the card's own controls keeps their action; a drag's release click is swallowed by the drag. */
-        const target = event.target as HTMLElement;
-        if (target.closest("button, a, input, textarea, select, summary, video, [contenteditable], [role='button'], .reader-slot, [data-no-drag]")) return;
-        opensReview(card);
-      } : undefined}
       {...hint.handlers}
     >
       {hint.description}
@@ -689,9 +457,9 @@ export const KanbanCard = memo(function KanbanCard(props: KanbanCardProps) {
                 type="button"
                 className="title-trigger"
                 data-rename={card.id}
-                aria-label={opensReview ? t("fork.board.openReview") : card.titlePending ? t("kanban.renamePending") : t("kanban.renameAria", { title })}
-                title={opensReview ? t("fork.board.openReview") : card.title.length > 80 ? card.title : t("kanban.renameHint")}
-                onClick={() => opensReview ? opensReview(card) : props.onStartEdit(card, "title")}
+                aria-label={card.titlePending ? t("kanban.renamePending") : t("kanban.renameAria", { title })}
+                title={card.title.length > 80 ? card.title : t("kanban.renameHint")}
+                onClick={() => props.onStartEdit(card, "title")}
               >
                 <span className="clamp">{title}</span>
               </button>
@@ -749,11 +517,9 @@ export const KanbanCard = memo(function KanbanCard(props: KanbanCardProps) {
           title={title}
           motion={motionLine(!motionLinks)}
           priority={card.task ? card.priority : undefined}
-          spend={card.task && !remote ? <TaskSpendMarks taskId={card.task.id} interactive /> : undefined}
           onToggle={motionLinks ? undefined : () => props.onToggleCollapsed(card.id)}
           expanded={!collapsed}
           progress={card.task?.progress ? { progress: card.task.progress, running: card.workingSinceMs !== null, color: hex } : undefined}
-          ready={status === "ready" ? { draft: card.ready?.pr?.state === "draft" } : undefined}
         />
       ) : collapsed && card.task && card.priority !== "normal" ? (
         /* A closed card that has not started keeps its priority mark, which is how the Inbox reads at a glance. */
@@ -767,7 +533,6 @@ export const KanbanCard = memo(function KanbanCard(props: KanbanCardProps) {
             type="button"
             className="btn card-answer"
             data-card-answer={state.subject.kind}
-            aria-haspopup={state.subject.kind === "lane" ? "menu" : undefined}
             aria-label={t("cardState.answerAria", { title })}
             onClick={(event) => answers(card, state, event.currentTarget)}
           >
@@ -776,37 +541,12 @@ export const KanbanCard = memo(function KanbanCard(props: KanbanCardProps) {
         </div>
       ) : null}
       {/* The task's summary, under its state: what a returning person reads first. */}
-      {!collapsed && card.task?.summary ? <TaskSummaryPanel summary={card.task.summary} pipelines={card.pipelines.map((summary) => summary.pipeline)} nowMs={nowMs} /> : null}
-      {collapsed && topLane ? (
-        <div className="card-chain" data-card-chain={topLane.pipeline.id}>
-          <PipelineBlock
-            summary={topLane}
-            density="card"
-            nowMs={nowMs}
-            taskTitle={card.titlePending ? null : card.title}
-            reasonLine={false}
-            mergeInLine={status === "ready" || status === "done"}
-            aside={otherOpen ? t("cardState.moreLanes", { count: otherOpen }) : undefined}
-            onOpenStage={(pipeline, stage) => props.onOpenStage(pipeline, stage, card.id)}
-          />
-        </div>
-      ) : null}
+      {!collapsed && card.task?.summary ? <TaskSummaryPanel summary={card.task.summary} pipelines={[]} nowMs={nowMs} /> : null}
       {collapsed ? null : <TaskStepsLine summary={card.stepSummary} />}
       {props.holdEditing && props.onSaveHold && props.onCancelHold ? <TaskHoldEditor hold={card.task?.hold} onSave={hold => props.onSaveHold?.(card, hold)} onCancel={props.onCancelHold} /> : null}
       {/* Slot reserved for the needs-you question from the sibling card lane. */}
       {card.titlePending && editing?.field !== "title" ? <p className="pending-line">{t("kanban.namePending")}</p> : null}
       {collapsed ? null : <TaskStatusNote note={shownNote} nowMs={nowMs} />}
-      {/* #2059: the task's own links and every pipeline's, deduplicated. The
-          closed card draws only its top lane's PR, on its chain row. */}
-      {card.task && !collapsed ? (
-        <WorkLinkRow
-          resolved={taskLinks}
-          showNoPr={false}
-          className="links"
-          testId={card.task.id}
-          onMore={onWorkLinks ? (anchor) => onWorkLinks({ kind: "task", id: card.task!.id }, anchor) : undefined}
-        />
-      ) : null}
       {collapsed ? null : editing?.field === "description" ? (
         <CardInlineText
           field="description"
@@ -836,7 +576,6 @@ export const KanbanCard = memo(function KanbanCard(props: KanbanCardProps) {
       {/* The standing tick notice opens the panel that holds the setting it
           describes. */}
       {!collapsed && card.task && isSeatTickNotice(card.task.text) ? <SeatTickNoticeButton project={card.project} /> : null}
-      {collapsed ? null : <FinishWaitLine taskId={card.task?.id ?? null} pipelines={card.pipelines} />}
 
       {/* The agent's context, folded away: one row while closed, the whole text
           scrolling inside itself while open, and nothing at all when the task
@@ -911,54 +650,6 @@ export const KanbanCard = memo(function KanbanCard(props: KanbanCardProps) {
         </div>
       ) : null}
 
-      {chronology.length ? (
-        <TaskChronology
-          entries={chronology}
-          pipelines={card.pipelines.map((summary) => summary.pipeline)}
-          nowMs={nowMs}
-          onOpen={props.onOpenAttempt}
-          stopLinks={(pipelineId) => {
-            const summary = card.pipelines.find((entry) => entry.pipeline.id === pipelineId);
-            if (!summary) return [];
-            const names = stageNames(t, summary.pipeline);
-            return stopLinkAnswers(laneAnswerItems(t, summary.pipeline, laneState(summary.pipeline).owner, (stage) => names.get(stage.id) ?? stage.id), laneState(summary.pipeline).owner);
-          }}
-          onStopLink={(pipelineId, answer) => {
-            const summary = card.pipelines.find((entry) => entry.pipeline.id === pipelineId);
-            if (summary) props.onLaneAnswer(card.id, summary.pipeline, answer);
-          }}
-          linksBusy={(pipelineId) => acting.has(pipelineId)}
-          onStopMenu={(pipelineId, anchor) => {
-            const summary = card.pipelines.find((entry) => entry.pipeline.id === pipelineId);
-            if (summary) props.onPipelineMenu(card.id, summary.pipeline, anchor);
-          }}
-        />
-      ) : null}
-
-      {!collapsed ? (
-        <>
-          {shownPipelines.map(pipelineRow)}
-          {foldedPipelines.length ? (
-            <div className="done-pipelines" data-completed-pipelines={foldedPipelines.length}>
-              <button
-                type="button"
-                className="btn quiet completed-toggle"
-                aria-expanded={completedOpen}
-                aria-label={t(completedOpen ? "kanban.pipelines.completedHide" : "kanban.pipelines.completedShow", { count: foldedPipelines.length })}
-                data-completed-toggle={card.id}
-                onClick={() => setCompletedOpen((open) => !open)}
-              >
-                {completedOpen ? <ChevronDown /> : <ChevronRight />}
-                <span>{t("kanban.pipelines.completed", { count: foldedPipelines.length })}</span>
-              </button>
-              {completedOpen ? foldedPipelines.map(pipelineRow) : null}
-            </div>
-          ) : null}
-          {remote ? <RemoteLanes remote={remote} title={title} nowMs={nowMs} /> : null}
-          {card.task && props.conversationDrafts ? <ConversationDraftNotice store={props.conversationDrafts} taskId={card.task.id} /> : null}
-        </>
-      ) : null}
-
       {!collapsed && tiles.length ? (
         <div className="members" role="list" aria-label={t("kanban.conversations")}>
           {tiles.map((member) => (
@@ -970,34 +661,22 @@ export const KanbanCard = memo(function KanbanCard(props: KanbanCardProps) {
 
       {!collapsed ? <CardDrafts ids={card.drafts} /> : null}
 
-      {/* Attempts and review rounds are the timeline's; the section keeps the
-          helper conversations and those this board did not load (§2.3). */}
-      {!collapsed && (card.past.some((row) => row.kind === "helper") || card.notLoadedRefs.length) ? (
-        <PastAttempts
-          rows={card.past.filter((row) => row.kind === "helper")}
-          elsewhere={card.notLoadedRefs}
-          names={new Map(card.pipelines.map((summary) => [summary.pipeline.id, stageNames(t, summary.pipeline)] as const))}
-          nowMs={nowMs}
-          onOpen={props.onOpenAttempt}
-        />
+      {/* Conversations the card holds that this board did not load (§2.3). */}
+      {!collapsed && card.notLoadedRefs.length ? (
+        <ElsewhereConversations refs={card.notLoadedRefs} onOpen={props.onOpenAttempt} />
       ) : null}
 
       {!collapsed && card.unstarted.length ? (
         <UnstartedLaunches card={card} title={title} nowMs={nowMs} onOpen={props.onOpenMember} onDismiss={props.onDismissLaunch} />
       ) : null}
 
-      {!collapsed && (card.mirrors.length || card.otherSurfaces) ? (
+      {!collapsed && card.mirrors.length ? (
         <div className="refs">
           {card.mirrors.map((mirror) => (
             <button key={mirror.key} type="button" className="ref" onClick={() => props.onFocusCard(mirror.primaryCardId)}>
               {t("kanban.alsoOn", { title: cleanTitle(mirror.file.title ?? "", 48) || t("kanban.untitledConversation"), card: mirror.primaryTitle })}
             </button>
           ))}
-          {card.otherSurfaces ? (
-            <button type="button" className="ref quiet" onClick={props.onOpenConversations}>
-              {t("kanban.otherSurfaces", { count: card.otherSurfaces })}
-            </button>
-          ) : null}
         </div>
       ) : null}
 
@@ -1017,7 +696,7 @@ export const KanbanCard = memo(function KanbanCard(props: KanbanCardProps) {
           <CardAlbumButton
             taskId={card.task.id}
             title={title}
-            pipelines={card.pipelines.map((summary) => summary.pipeline)}
+            pipelines={[]}
             files={card.members.map((member) => member.file)}
           />
           {/* The orchestrator's composer takes a reference to this task as a chip
@@ -1034,7 +713,11 @@ export const KanbanCard = memo(function KanbanCard(props: KanbanCardProps) {
               ) : null}
             </span>
           ) : null}
-          {remote ? <HostChip remote={remote} /> : null}
+          {remote ? (
+            <span className="host-chip" data-remote-host={remote.install} title={t("kanban.remote.hint", { host: remote.host })}>
+              <span className="host-chip-label">{t(remote.linked ? "kanban.remote.managedOn" : "kanban.remote.notLinked", { host: remote.host })}</span>
+            </span>
+          ) : null}
         </div>
       ) : (
         <div className="foot">
@@ -1079,16 +762,33 @@ function AskOrchestratorButton({ onAsked, cardId, project, taskId, title, color,
   );
 }
 
-/** #2187 §5.3: the task's move to Done waits on other open pipelines, said
-    once, muted, under the description. */
-function FinishWaitLine({ taskId, pipelines }: { taskId: string | null; pipelines: readonly KanbanPipeline[] }) {
+/** Conversations the card holds that this board did not load: each opens by
+    its conversation id, or by its transcript path when it has none. */
+function ElsewhereConversations({ refs, onOpen }: { refs: readonly KanbanRecordedConversation[]; onOpen: (conversation: { path: string | null; conversationId: string | null }) => void }) {
   const { t } = useLocale();
-  const open = taskId ? taskFinishWaitCount(pipelines.map((summary) => summary.pipeline), taskId) : 0;
-  if (!open) return null;
+  const [listed, setListed] = useState(false);
+  const head = t("kanban.past.elsewhereHead", { count: refs.length });
   return (
-    <p className="finish-wait" data-task-finish-wait={open}>
-      <Flag className="finish-wait-icon" aria-hidden />
-      {t("pipelineBlock.finish.cardWaits", { count: open })}
-    </p>
+    <details className="history" data-elsewhere-conversations={refs.length}>
+      <summary aria-label={head}>
+        <ChevronRight />
+        <span className="hl">{head}</span>
+      </summary>
+      <button type="button" className="helsewhere" data-elsewhere-toggle="" aria-expanded={listed} onClick={() => setListed((value) => !value)}>
+        {t("kanban.past.elsewhere", { count: refs.length })} · {t(listed ? "kanban.past.elsewhereHide" : "kanban.past.elsewhereShow")}
+      </button>
+      {listed ? (
+        <ul data-elsewhere="">
+          {refs.map((ref, index) => (
+            <li key={ref.key} data-elsewhere-row={ref.key}>
+              <span className="lbl">{t("kanban.past.elsewhereRow", { n: index + 1 })}</span>
+              <button type="button" className="hopen" aria-label={t("kanban.past.elsewhereOpenAria", { n: index + 1 })} onClick={() => onOpen({ path: ref.path, conversationId: ref.conversationId })}>
+                {t("kanban.past.open")}
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </details>
   );
 }

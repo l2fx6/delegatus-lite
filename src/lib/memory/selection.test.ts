@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { requestBody } from "../../../scripts/memory-selection";
 import { groundedRequest, selectOffers, memoryGate, nativeMatch } from "./selection";
 import { en } from "@/lib/i18n/en";
 import { uk } from "@/lib/i18n/uk";
@@ -17,17 +16,6 @@ test("short exact bodies deduplicate across names while distinct short rules rem
   expect(nativeMatch({ ...note, summary: "Pinned interpreter.", body: "Widget uses Bun." }, { ...note, summary: "Widget uses Bun.", body: "Widget uses Bun." })).toBe(true);
 });
 
-test("the live request is exactly the research grounded request, including body evidence and examples", () => {
-  expect(JSON.stringify(groundedRequest(input))).toBe(JSON.stringify(requestBody(input, "grounded")));
-});
-for (const [locale, dictionary] of [["en", en], ["uk", uk]] as const) for (const key of ["draft.readPrompt", "link.handoffContext"] as const) test(`${locale} ${key} context matches main's grounded request`, () => {
-  const template = dictionary[key];
-  if (typeof template !== "string") throw Error("Expected a string UI template");
-  const text = template.replaceAll("{src}", "fixture").replaceAll("{title}", "Widget parser")
-    .replaceAll("{path}", "workspace/widget.jsonl").replaceAll("{ask}", "Update widget parser") + (key === "draft.readPrompt" ? "Update widget parser" : "");
-  const wrapped = { ...input, context: [{ role: "user", text }, { role: "assistant", text: "Ready" }] };
-  expect(JSON.stringify(groundedRequest(wrapped))).toBe(JSON.stringify(requestBody(wrapped, "grounded")));
-});
 test("every operator message, including short followups, is eligible; machine and unknown origins abstain", () => {
   expect(memoryGate({ enabled: true, origin: "operator", prompt: "Proceed" })).toBe(true);
   for (const origin of ["agent", "unknown"]) expect(memoryGate({ enabled: true, origin, prompt: input.prompt })).toBe(false);

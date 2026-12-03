@@ -126,7 +126,6 @@ function renderRail(
         files={files}
         projectCatalog={[]}
         pipelines={[]}
-        workflows={[]}
         archivedProjects={new Set()}
         selected="-agents-tools-live-log-viewer-next"
         loaded

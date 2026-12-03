@@ -4,18 +4,13 @@ import { randomUUID } from "node:crypto";
 
 import { configFilePath } from "@/lib/configDir";
 import { readApiKey as readKey, type ApiKeyId } from "@/lib/keys/reading";
-import { withFileTransactionAsync, withFileTransactionSync } from "@/lib/state/fileTransaction";
-import { transcribeBackendInfo, nativeTranscribeBackend, isTranscribeBackend, writeTranscribeBackendAsync, type TranscribeBackend } from "@/lib/transcribeBackend";
-import { ttsBackendInfo, nativeTtsBackend, isTtsBackend, writeTtsBackendAsync, type TtsBackend } from "@/lib/ttsBackend";
-import { CompanionStorage, type CompanionBackend } from "@/lib/voiceCompanion/storage";
-import { localWhisperReady } from "@/lib/transcribe/local";
-import { readCodexAuth } from "@/lib/codexAuth";
-import { listCodexAccounts } from "@/lib/accounts/codex";
+import { withFileTransactionAsync } from "@/lib/state/fileTransaction";
 
-export const SERVICE_FEATURES = ["asks", "memory", "rules", "dictation", "read", "voice"] as const;
+/* Lite keeps the classifier features; dictation, read aloud and voice are removed. */
+export const SERVICE_FEATURES = ["asks", "memory", "rules"] as const;
 export type ServiceFeature = typeof SERVICE_FEATURES[number];
 export type ClassifierProvider = "openrouter" | "openai";
-type Providers = { asks: ClassifierProvider; memory: ClassifierProvider; rules: ClassifierProvider; dictation: TranscribeBackend; read: TtsBackend; voice: CompanionBackend };
+type Providers = { asks: ClassifierProvider; memory: ClassifierProvider; rules: ClassifierProvider };
 export interface ServiceResolution<P extends string = string> {
   feature: ServiceFeature;
   requested: P;
@@ -35,8 +30,10 @@ function readChoices(): Choices {
     const body = JSON.parse(fs.readFileSync(file, "utf8"));
     if (body?.version !== 1 || !body.openai || typeof body.openai !== "object" || Array.isArray(body.openai)
       || (body.rulesProvider !== undefined && !["openai", "openrouter"].includes(body.rulesProvider))
-      || Object.entries(body.openai).some(([feature, row]) => !isServiceFeature(feature) || !row || typeof row !== "object"
-        || typeof (row as { since?: unknown }).since !== "string" || !Number.isFinite(Date.parse((row as { since: string }).since)))) throw Error("invalid");
+      || Object.entries(body.openai).some(([feature, row]) => isServiceFeature(feature) && (!row || typeof row !== "object"
+        || typeof (row as { since?: unknown }).since !== "string" || !Number.isFinite(Date.parse((row as { since: string }).since))))) throw Error("invalid");
+    // Opt-ins of features lite removed (dictation, read aloud, voice) are dropped on read.
+    body.openai = Object.fromEntries(Object.entries(body.openai).filter(([feature]) => isServiceFeature(feature)));
     return body;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT" && !warned) { warned = true; console.warn("[openai-services] unreadable"); }
@@ -46,23 +43,16 @@ function readChoices(): Choices {
 export function isServiceFeature(value: unknown): value is ServiceFeature {
   return typeof value === "string" && (SERVICE_FEATURES as readonly string[]).includes(value);
 }
-const openaiProvider = (feature: ServiceFeature) => feature === "voice" ? "api" : "openai";
+const openaiProvider = (_feature: ServiceFeature) => "openai";
 
-function baseline(feature: ServiceFeature, voiceBaseline?: CompanionBackend): { provider: string; lockedBy: string | null } {
-  if (feature === "read") return { provider: nativeTtsBackend(), lockedBy: isTtsBackend(process.env.LLV_TTS_BACKEND?.trim().toLowerCase()) ? "LLV_TTS_BACKEND" : null };
-  if (feature === "dictation") return { provider: nativeTranscribeBackend(), lockedBy: isTranscribeBackend(process.env.LLV_TRANSCRIBE_BACKEND?.trim().toLowerCase()) ? "LLV_TRANSCRIBE_BACKEND" : null };
-  if (feature === "voice") return { provider: voiceBaseline ?? new CompanionStorage().nativeBackend(), lockedBy: null };
+function baseline(_feature: ServiceFeature): { provider: string; lockedBy: string | null } {
   return { provider: "openrouter", lockedBy: null };
 }
-function serviceOptions(feature: ServiceFeature): { id: string; available: boolean }[] {
-  if (feature === "read") return ttsBackendInfo(Date.now(), true).options;
-  if (feature === "dictation") return transcribeBackendInfo(true).options;
-  if (feature === "voice") return [{ id: "codex", available: codexVoiceAvailable() }, { id: "api", available: !!readKey("openai").value }];
+function serviceOptions(_feature: ServiceFeature): { id: string; available: boolean }[] {
   return ["openrouter", "openai"].map(id => ({ id, available: !!readKey(id as ApiKeyId).value }));
 }
-function codexVoiceAvailable(): boolean { return listCodexAccounts().some(account => account.kind === "managed" && account.authPresent); }
-export function resolveService<F extends ServiceFeature>(feature: F, options: { voiceBaseline?: CompanionBackend } = {}): ServiceResolution<Providers[F]> {
-  const native = baseline(feature, options.voiceBaseline);
+export function resolveService<F extends ServiceFeature>(feature: F): ServiceResolution<Providers[F]> {
+  const native = baseline(feature);
   const openai = readKey("openai");
   const choices = readChoices();
   if (feature === "rules") {
@@ -78,10 +68,8 @@ export function resolveService<F extends ServiceFeature>(feature: F, options: { 
   const requested = opted ? openaiProvider(feature) : native.provider;
   const held = opted && !openai.value;
   const effective = opted && openai.value ? openaiProvider(feature) : native.provider;
-  const keyId = effective === "api" ? "openai" : effective;
-  const apiKey = keyId === "openai" ? openai.value : ["openrouter", "elevenlabs", "soniox", "fishaudio"].includes(keyId) ? readKey(keyId as ApiKeyId).value : null;
-  return { feature, requested, effective, held, lockedBy: native.lockedBy,
-    available: effective === "local" ? localWhisperReady() : effective === "chatgpt" ? readCodexAuth() !== null : effective === "codex" ? codexVoiceAvailable() : !!apiKey,
+  const apiKey = effective === "openai" ? openai.value : readKey("openrouter").value;
+  return { feature, requested, effective, held, lockedBy: native.lockedBy, available: !!apiKey,
     apiKey } as ServiceResolution<Providers[F]>;
 }
 
@@ -127,22 +115,6 @@ export async function chooseService(feature: ServiceFeature, provider: string, o
   await withFileTransactionAsync(file, "the provider settings are busy", async () => {
     const opted = choice(feature, provider, options.legacy === true);
     if (opted === null) return;
-    if (!opted) {
-      if (feature === "read") await writeTtsBackendAsync(provider as TtsBackend);
-      if (feature === "dictation") await writeTranscribeBackendAsync(provider as TranscribeBackend);
-      if (feature === "voice") await new CompanionStorage().writeNativeBackendAsync(provider as CompanionBackend);
-    }
     saveChoice(file, feature, opted, provider);
-  });
-}
-/** The existing synchronous storage/CLI API uses the same policy and lock. */
-export function chooseVoiceService(provider: CompanionBackend, writeNative: () => void): void {
-  const file = configFilePath("openai-services.json");
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  withFileTransactionSync(file, "the provider settings are busy", () => {
-    const opted = choice("voice", provider, true);
-    if (opted === null) return;
-    if (!opted) writeNative();
-    saveChoice(file, "voice", opted);
   });
 }

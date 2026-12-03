@@ -20,7 +20,6 @@ import { readTaskProgress } from "./progress";
 import { assignmentAdmissionOrigin, assignmentIdentity, ensureTaskMembership, identityHeldBy, type MembershipIdentity } from "./membership";
 import { applyLineEdits, LINE_EDIT_KEYS, type LineEdits } from "@/lib/lineEdits";
 import type { PauseResumeActor } from "@/lib/pauseResumeActor";
-import { editStoredWorkLinks, normalizeWorkLinkInput, workLinkInputs, type NormalizedWorkLink, type StoredWorkLink, type WorkLinkKind, type WorkLinkVia } from "@/lib/forge/workLinks";
 import { TASK_NOTE_LIMIT, type TaskNoteAuthor, LAUNCH_NOT_STARTED_ERROR, TASK_COLORS, TASK_DETAILS_LIMIT, TASK_PRIORITIES, TASK_TEXT_LIMIT, type AssignmentRef, type BoardTask, type TaskAttachment, type TaskAssignment, type TaskBoardVisibility, type TaskColor, type TaskGroupHidden, type TaskSource, type TaskStatus } from "./types";
 
 /* The caps live beside the type, which a client component can import without
@@ -156,17 +155,6 @@ export interface PatchTaskInput {
   linkKind?: unknown;
 }
 
-/** What `attachLinks`/`detachLinks` need to know about the task's repository
-    and the forge cache; the command itself stays pure. */
-export interface TaskWorkLinkContext {
-  repository: string | null;
-  kindOf?: (repository: string, number: number) => WorkLinkKind | null;
-  canonical?: (repository: string) => string;
-  /** The evidence a link the task's pipelines discovered carries, so detaching
-      it answers why nothing changed. */
-  autoVia?: (link: NormalizedWorkLink) => WorkLinkVia[] | null;
-}
-
 /** What a hide asks of the caller that can see the orchestrator seats: whether
     this task holds the project's seat conversation. `unknown` when the seat
     record cannot be read, which refuses the hide rather than guessing. */
@@ -182,8 +170,6 @@ export interface PatchTaskOptions {
   conversationId?: string;
   /** Required for `hide: true`; without it the hide is refused. */
   seatHolding?: (task: BoardTask) => SeatHolding;
-  /** For attachLinks/detachLinks; without it a bare number cannot be resolved. */
-  workLinks?: (task: BoardTask) => TaskWorkLinkContext;
   /** See {@link TaskCommandDeps.explicit}: a text written without it is private. */
   explicit?: boolean;
   /** Internal system cards that must remain visible may occupy an overflow band. */
@@ -548,38 +534,6 @@ export function createTask(
     progress estimate carries its own `setAt`, so reporting one moves no age either. */
 const PRESENTATION_KEYS: ReadonlySet<string> = new Set(["color", "icon", "priority", "hide", "attachLinks", "detachLinks", "linkKind", "progress"]);
 
-function editTaskWorkLinks(
-  task: BoardTask,
-  input: PatchTaskInput,
-  now: string,
-  options: PatchTaskOptions,
-): { ok: true; links: StoredWorkLink[]; changed: boolean } | TaskRefusal {
-  const refusal = (error: string, field: string, status = 400, code = "TASK_INVALID_FIELD"): TaskRefusal => ({ ok: false, error, status, code, field });
-  if (input.linkKind !== undefined && input.linkKind !== "pr" && input.linkKind !== "issue") return refusal("linkKind must be pr or issue", "linkKind");
-  const context = options.workLinks?.(task) ?? { repository: null };
-  const normalize = (field: "attachLinks" | "detachLinks") => {
-    const links: NormalizedWorkLink[] = [];
-    for (const raw of workLinkInputs(input[field])) {
-      const normalized = normalizeWorkLinkInput(raw, {
-        repository: context.repository,
-        kind: field === "attachLinks" ? input.linkKind as WorkLinkKind | undefined : undefined,
-        kindOf: context.kindOf,
-      });
-      if (!normalized.ok) return refusal(normalized.error, field);
-      links.push(normalized.link);
-    }
-    return links;
-  };
-  const attach = normalize("attachLinks");
-  if (!Array.isArray(attach)) return attach;
-  const detach = normalize("detachLinks");
-  if (!Array.isArray(detach)) return detach;
-  if (!attach.length && !detach.length) return { ok: true, links: task.workLinks ?? [], changed: false };
-  const edit = editStoredWorkLinks(task.workLinks, attach, detach, { now, addedBy: options.actor ?? "operator", canonical: context.canonical }, context.autoVia);
-  if (!edit.ok) return refusal(edit.error, edit.code === "WORK_LINK_AUTO" ? "detachLinks" : "attachLinks", edit.status, edit.code);
-  return { ok: true, links: edit.links, changed: edit.changed };
-}
-
 function taskProgressActor(options: Pick<PatchTaskOptions, "actor" | "conversationId">): PauseResumeActor {
   return options.actor === "agent"
     ? { kind: "agent", role: null, conversationId: options.conversationId ?? null }
@@ -776,9 +730,8 @@ export function patchTask(existing: BoardTask[], id: string, input: PatchTaskInp
     patch.placement = placement;
   }
   if (Object.hasOwn(input, "attachLinks") || Object.hasOwn(input, "detachLinks")) {
-    const edited = editTaskWorkLinks(task, input, now, options);
-    if (!edited.ok) return edited;
-    if (edited.changed) patch.workLinks = edited.links.length ? edited.links : undefined;
+    // PR and issue links (the forge) are removed in lite.
+    return { ok: false, error: "work links are not available", status: 400, code: "TASK_INVALID_FIELD", field: Object.hasOwn(input, "attachLinks") ? "attachLinks" : "detachLinks" };
   }
   const due = taskDuePatch(task, input, now, options);
   if (!due.ok) return due;

@@ -1,4 +1,3 @@
-import { isRelayConversationDir } from "@/lib/externalRelay/conversationPrivacy";
 import fs from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import path from "node:path";
@@ -6,7 +5,6 @@ import path from "node:path";
 import type { FileEntry, ProjectCatalogEntry, RootKey } from "../types";
 import { forEachCooperatively, mapCooperatively } from "../cooperative";
 import { sessionProjectProjection } from "../session/titleProjection";
-import { scheduleTranscriptIndex, type TranscriptIndexFeed } from "../search/transcriptFeed";
 import { conversationSearchProjection } from "./conversationSearchProjection";
 import { isClaudeWorkflowBookkeeping } from "./claudeNative";
 import { codexThreadIdFromPath, nativeCodexParentThreadId } from "./codexNative";
@@ -58,6 +56,13 @@ type ResourceScopeSnapshot = {
   projectCatalog: ProjectCatalogEntry[];
   complete: boolean;
 };
+/** A complete or partial listing of the transcripts a scan saw. */
+export interface TranscriptIndexFeed {
+  sources: readonly { path: string; project: string; engine: "claude" | "codex" | "copilot"; size: number; mtimeMs: number }[];
+  complete: boolean;
+  /** When the scan that listed `sources` began. */
+  listedAt?: number;
+}
 type TranscriptIndexScheduler = (feed: TranscriptIndexFeed) => void;
 const DISCOVERY_DIAGNOSTIC_MS = 60_000;
 let lastDiscoveryDiagnosticAt = Number.NEGATIVE_INFINITY;
@@ -102,7 +107,7 @@ async function walkPaths(rootName: RootKey, root: string, dir: string, limit: Li
   const chunks = await Promise.all(entries.map(async (entry): Promise<PathDiscovery> => {
     if (entry.isDirectory()) {
       if (entry.name.startsWith(".git")) return { paths: [], complete: true };
-      if (rootName === "claude-projects" && (entry.name === "tool-results" || isRelayConversationDir(entry.name))) return { paths: [], complete: true };
+      if (rootName === "claude-projects" && entry.name === "tool-results") return { paths: [], complete: true };
       return walkPaths(rootName, root, path.join(dir, entry.name), limit);
     }
     if (!entry.isFile() || !EXTS.some((ext) => entry.name.endsWith(ext))) return { paths: [], complete: true };
@@ -226,9 +231,8 @@ export function publishTranscriptIndexFeed(
     });
     void conversationSearchProjection().prepare(projected).catch(() => undefined);
   }
-  const publish = scheduler
-    ?? (process.env.LLV_FILE_SCANNER_WORKER === "1" ? undefined : scheduleTranscriptIndex);
-  publish?.(transcriptIndexFeed(catalog, complete, projectByPath));
+  // The full-text transcript index is removed in lite; only an injected scheduler hears the feed.
+  scheduler?.(transcriptIndexFeed(catalog, complete, projectByPath));
 }
 
 async function discoverRaw(

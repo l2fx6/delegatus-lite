@@ -15,15 +15,14 @@
      probe's own rules. The same ports give the event loop back between the
      probe's steps, so a reading that takes seconds never holds up another
      caller's answer.
-   - The probe's three synchronous reads (the registry health, the pipelines,
-     the flows) cannot be split on one thread, so an observation takes them
+   - The probe's synchronous reads (the registry health and the pipelines)
+     cannot be split on one thread, so an observation takes them
      from a worker process (`workReads.ts`) and replays them to the probe.
 
    What this module holds is for display only. A mutation (update admission,
    generation fencing, active-turn protection, the drain) calls `probeQuiet`
    on the service's own ports for fresh evidence, never this cache. */
 import { pipelineRegistryHealth } from "@/lib/pipelines/store";
-import type { Flow } from "@/lib/flows/types";
 import type { Pipeline } from "@/lib/pipelines/types";
 
 import { probeQuiet, type OwnerRead, type QuietBlockers, type QuietPorts } from "./quiet";
@@ -43,41 +42,23 @@ type Held<T> = { value: T } | { error: unknown };
 
 interface Recorder {
   pipelines: readonly Pipeline[];
-  flows: readonly Flow[];
-  held: Partial<Record<"registryHealth" | "pipelines" | "flows", Held<unknown>>>;
+  held: Partial<Record<"registryHealth" | "pipelines", Held<unknown>>>;
   index: Map<string, Phase> | null;
   ms: Record<keyof Omit<WorkPhases, "totalMs" | "judgingMs" | "readings">, number>;
   readings: Record<Phase, number>;
 }
 
 function newRecorder(): Recorder {
-  return { pipelines: [], flows: [], held: {}, index: null,
+  return { pipelines: [], held: {}, index: null,
     ms: { journalMs: 0, pipelinesMs: 0, flowsMs: 0, historicalReviewersMs: 0, turnsMs: 0, otherMs: 0, yieldedMs: 0 },
     readings: { pipelines: 0, flows: 0, historicalReviewers: 0, turns: 0 } };
 }
 
 /* Which phase reads an owner or a custody reference, by the identities the
-   census and `probeQuiet` give them: a historical reviewer round, else a
-   current flow owner, else a pipeline attempt, else a standalone turn. */
+   census and `probeQuiet` give them: a pipeline attempt, else a standalone turn. */
 function ownerIndex(recorder: Recorder): Map<string, Phase> {
   const index = new Map<string, Phase>();
   const claim = (id: string | null | undefined, phase: Phase) => { if (id && !index.has(id)) index.set(id, phase); };
-  for (const flow of recorder.flows) {
-    const last = flow.rounds?.at(-1);
-    for (const round of flow.rounds ?? []) if (round !== last) {
-      claim(round.reviewerConversationId, "historicalReviewers");
-      claim(`flow:${flow.id}:round:${round.n}:reviewer`, "historicalReviewers");
-      claim(round.reviewerPath, "historicalReviewers");
-    }
-  }
-  for (const flow of recorder.flows) {
-    const last = flow.rounds?.at(-1);
-    claim(last?.reviewerConversationId, "flows");
-    if (last) claim(`flow:${flow.id}:round:${last.n}:reviewer`, "flows");
-    claim(last?.reviewerPath, "flows");
-    claim(flow.implementerConversationId ?? `flow:${flow.id}:implementer`, "flows");
-    claim(flow.implementerPath, "flows");
-  }
   for (const pipeline of recorder.pipelines) {
     for (const run of pipeline.runs ?? []) for (const attempt of run.attempts) {
       claim(attempt.conversationId, "pipelines");
@@ -106,7 +87,7 @@ const nextTurn = () => new Promise<void>((resolve) => { setImmediate(resolve); }
  * reading has run `sliceMs` since it last did.
  *
  * The synchronous ports the probe calls back to back (the registry health, the
- * pipelines, the flows) are read ahead of it by `begin`. A single synchronous
+ * pipelines) are read ahead of it by `begin`. A single synchronous
  * port holds the loop for as long as it takes and nothing on one thread can
  * split it, so with `reads` they are not called here at all: the three answers
  * come from a worker process and the loop stays free while it reads. Without
@@ -146,7 +127,6 @@ export function instrumentQuietPorts(ports: QuietPorts, clock: () => number = ()
     try { return await read(); } finally { recorder.ms[bucket] += clock() - started; }
   };
   const readPipelines = () => timed("pipelinesMs", () => (recorder.pipelines = ports.pipelines()));
-  const readFlows = () => timed("flowsMs", () => (recorder.flows = ports.flows?.() ?? []));
   const readRegistryHealth = () => timed("pipelinesMs", () => (ports.registryHealth ?? pipelineRegistryHealth)());
   const readOwner: OwnerRead = async (reference, read) => {
     await pace();
@@ -163,10 +143,8 @@ export function instrumentQuietPorts(ports: QuietPorts, clock: () => number = ()
       return timedAsync("journalMs", () => ports.runtimeSnapshot());
     },
     pipelines: () => replay("pipelines", readPipelines),
-    flows: () => replay("flows", readFlows),
     registryHealth: () => replay("registryHealth", readRegistryHealth),
     presence: (now) => timed("otherMs", () => ports.presence(now)),
-    ...(ports.reviewerProcess ? { reviewerProcess: (round) => timed("flowsMs", () => ports.reviewerProcess!(round)) } : {}),
     ...(ports.controllerBusyReason ? { controllerBusyReason: async () => { await pace(); return timedAsync("otherMs", () => ports.controllerBusyReason!()); } } : {}),
     ...(ports.controllerIdle ? { controllerIdle: async () => { await pace(); return timedAsync("otherMs", () => ports.controllerIdle!()); } } : {}),
     ...(ports.seats ? { seats: () => timed("otherMs", () => ports.seats!()) } : {}),
@@ -191,13 +169,10 @@ export function instrumentQuietPorts(ports: QuietPorts, clock: () => number = ()
     const started = clock();
     const answer = await read();
     const waited = clock() - started;
-    if (holdRead("registryHealth", "pipelinesMs", answer.registryHealth) && holdRead("pipelines", "pipelinesMs", answer.pipelines)) {
-      holdRead("flows", "flowsMs", answer.flows);
-    }
+    if (holdRead("registryHealth", "pipelinesMs", answer.registryHealth)) holdRead("pipelines", "pipelinesMs", answer.pipelines);
     if (answer.pipelines && "value" in answer.pipelines) recorder.pipelines = answer.pipelines.value;
-    if (answer.flows && "value" in answer.flows) recorder.flows = answer.flows.value;
     // The rest of the wait (the worker starting, its answer crossing) left the loop free.
-    const reading = answer.registryHealth.ms + (answer.pipelines?.ms ?? 0) + (answer.flows?.ms ?? 0);
+    const reading = answer.registryHealth.ms + (answer.pipelines?.ms ?? 0);
     recorder.ms.yieldedMs += Math.max(0, waited - reading);
   };
   return {
@@ -209,7 +184,7 @@ export function instrumentQuietPorts(ports: QuietPorts, clock: () => number = ()
         sliceFrom = clock();
         return;
       }
-      for (const [key, read] of [["registryHealth", readRegistryHealth], ["pipelines", readPipelines], ["flows", readFlows]] as const) {
+      for (const [key, read] of [["registryHealth", readRegistryHealth], ["pipelines", readPipelines]] as const) {
         const started = clock();
         await nextTurn();
         recorder.ms.yieldedMs += clock() - started;
@@ -300,7 +275,7 @@ export class ObservedWork {
 
   /* The reading is reserved here, so every reader that arrives meanwhile
      shares it, and begins on a later turn of the event loop: `probeQuiet`
-     runs synchronous phases (the registry, the pipelines, the flows) before
+     runs synchronous phases (the registry and the pipelines) before
      its first await, and inside this call they would run before the caller
      could answer with the installation. */
   private start(snapshot: Snapshot, now: number): void {

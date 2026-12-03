@@ -785,9 +785,7 @@ test("everything above the input shares ONE region; the input and Send never yie
   expect(region.className).toContain("[&>*]:min-h-0");
   expect(region.className).toContain("grid");
   expect(region.className).toContain("auto-rows-[minmax(0,max-content)]");
-  const dock = region.querySelector('[data-testid="voice-dock-slot"]');
   const panel = region.querySelector('[data-testid="native-queue-panel"]') as HTMLElement;
-  expect(dock).not.toBeNull();
   expect(panel).not.toBeNull();
   expect(panel.className).toContain("overflow-y-auto");
 

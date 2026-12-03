@@ -270,7 +270,7 @@ export function candidatePerformanceBreaches(
   if (measured.hostLoop.malformed) breaches.push("runtime-host loop records were malformed");
   fewer("curator reads during serving", measured.servingHistory.curatorReads, 1);
   fewer("rules-window views during serving", measured.servingHistory.rulesViews, 1);
-  for (const [key, wanted] of Object.entries({ hotPipelines: 270, hotBytes: 33_999_000, hotMaxBytes: 515_000, archivedPipelines: 950, archiveBytes: 110_999_000, archiveMaxBytes: 1_100_000, tasks: 2450, taskBytes: 9_800_000, memoryRows: 3900, memoryBytes: 15_900_000, scopes: 100, historyBytes: 12_600_000, memoryMaxBytes: 2_900_000, curatorPasses: 50 })) {
+  for (const [key, wanted] of Object.entries({ tasks: 2450, taskBytes: 9_800_000, memoryRows: 3900, memoryBytes: 15_900_000, scopes: 100, historyBytes: 12_600_000, memoryMaxBytes: 2_900_000, curatorPasses: 50 })) {
     fewer(`generated state history ${key}`, measured.stateHistory[key as keyof typeof measured.stateHistory], wanted);
   }
   over("runtime-host event-loop gap outside boot", measured.hostLoop.maxMs, bounds.hostLoop.maxMs);
@@ -421,7 +421,7 @@ export function parseCandidatePerformanceReport(output: string): CandidatePerfor
 type Shape = "n" | "b" | "b?" | "n?" | "s?" | readonly string[] | { readonly [key: string]: Shape };
 const LATENCY = { count: "n", p50Ms: "n", p95Ms: "n", maxMs: "n" } as const;
 const MEASUREMENT_SHAPE: Shape = {
-  stateHistory: { hotPipelines: "n", hotBytes: "n", hotMaxBytes: "n", archivedPipelines: "n", archiveBytes: "n", archiveMaxBytes: "n", tasks: "n", taskBytes: "n", memoryRows: "n", memoryBytes: "n", scopes: "n", historyBytes: "n", memoryMaxBytes: "n", curatorPasses: "n" },
+  stateHistory: { tasks: "n", taskBytes: "n", memoryRows: "n", memoryBytes: "n", scopes: "n", historyBytes: "n", memoryMaxBytes: "n", curatorPasses: "n" },
   servingHistory: { windowMs: "n", curatorReads: "n", curatorMs: "n", curatorLoopMaxMs: "n", rulesViews: "n", rulesMs: "n", rulesLoopMaxMs: "n" },
   hostLoop: { records: "n", malformed: "n", maxMs: "n" },
   dataset: { scale: "n", rows: "n", coldRows: "n", payloadBytes: "n", transcripts: "n", seedMs: "n",

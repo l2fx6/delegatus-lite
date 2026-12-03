@@ -2,7 +2,6 @@ import { assertProactiveTaskExecution, proactiveConversationTaskIds, proactiveCo
 import { seatRecipientVerdict, seatRecipientVerdictAsync, SEND_SEAT_REVOKED_REASON } from "@/lib/orchestrator/seatChannel";
 import { spawnDiagnosticError, spawnDiagnosticErrorFor } from "@/lib/agent/spawnDiagnostics";
 import { DeliveryAdmissionRefusedError, type DeliveryAdmissionGuard } from "@/lib/deliveryAdmission";
-import { ownerRelayOperationAuthorized, ownerRelaySpawnAuthorized } from "@/lib/externalRelay/ownerAuthority";
 import crypto from "node:crypto";
 import path from "node:path";
 
@@ -1105,16 +1104,13 @@ function heldDrainProgress(
   };
 }
 
+/** The external owner relay is gone: its continuations and first prompts
+    are never authorized again. */
 function ownerFirstPromptAllowed(registry: AgentRegistry, operationId: string): boolean {
-  if (operationId.startsWith("relay-owner-")) {
-    const snapshot = registry.deliverySnapshotForOperation(operationId);
-    const owner = snapshot.deliveryOperationOwners[operationId];
-    const conversationId = owner ? snapshot.heldDeliveries[owner.deliveryId]?.conversationId : undefined;
-    return !!conversationId && ownerRelayOperationAuthorized(operationId, conversationId);
-  }
+  if (operationId.startsWith("relay-owner-")) return false;
   if (!operationId.startsWith("spawn_message_")) return true;
   const receipt = registry.readOnlySnapshot().receipts[operationId.slice("spawn_message_".length)];
-  return ownerRelaySpawnAuthorized(receipt?.clientAttemptId);
+  return !receipt?.clientAttemptId?.startsWith("relay-owner-");
 }
 
 export async function deliverHeldStructuredMessage(

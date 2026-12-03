@@ -8,7 +8,7 @@ export function passingCandidatePerformanceMeasurements(): CandidatePerformanceM
 }
 
 export const PASSING_RG2 = {
-  stateHistory: { hotPipelines: 270, hotBytes: 34_000_000, hotMaxBytes: 515_000, archivedPipelines: 950, archiveBytes: 111_000_000, archiveMaxBytes: 1_100_000, tasks: 2450, taskBytes: 9_800_000, memoryRows: 3900, memoryBytes: 16_000_000, scopes: 100, historyBytes: 12_600_000, memoryMaxBytes: 2_901_000, curatorPasses: 50 },
+  stateHistory: { tasks: 2450, taskBytes: 9_800_000, memoryRows: 3900, memoryBytes: 16_000_000, scopes: 100, historyBytes: 12_600_000, memoryMaxBytes: 2_901_000, curatorPasses: 50 },
   servingHistory: { windowMs: 75_000, curatorReads: 1, curatorMs: 80, curatorLoopMaxMs: 20, rulesViews: 1, rulesMs: 90, rulesLoopMaxMs: 30 },
   hostLoop: { records: 2, malformed: 0, maxMs: 200 },
 };

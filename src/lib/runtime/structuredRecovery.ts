@@ -32,7 +32,6 @@ import {
   structuredHostCell,
 } from "./structuredSpawn";
 import { spawnTransport } from "./spawnTransport";
-import { runtimeSwitchRetirementReason } from "@/lib/pipelines/runtimeSwitchFence";
 import { findPipelineRecord, withPipelineStartupAdmission } from "@/lib/pipelines/store";
 import { instanceCpuPrioritySource } from "./cpuAdmissionScope";
 import { cpuPriorityEnv } from "./cpuPriority";
@@ -402,8 +401,6 @@ async function recoverCandidate(
 ): Promise<StructuredRecoveryResult | null> {
   const ownership = dependencies.ownership;
   const assertOwnership = async (): Promise<void> => {
-    const retired = runtimeSwitchRetirementReason(candidate.conversationId, registry);
-    if (retired) throw new Error(retired);
     if (ownership && !await ownership.owns()) throw new StructuredRecoverySupersededError();
     assertPipelineTurnAllowed(candidate.conversationId, registry);
   };
@@ -545,8 +542,6 @@ async function recoverCandidate(
     let admissionGuard = request.admissionGuard;
     const assertAuthority = () => {
       assertRecoveryAdmission(request, registry);
-      const retired = runtimeSwitchRetirementReason(current.conversationId, registry);
-      if (retired) throw new Error(retired);
       request.authorityGuard?.();
     };
     const assertAccountAuthorized = async (): Promise<void> => {
@@ -741,8 +736,6 @@ export async function recoverDeadStructuredConversation(
     dependencies.park ?? defaultParkResolver,
   );
   if (!candidate) return null;
-  const retired = runtimeSwitchRetirementReason(candidate.conversationId, registry);
-  if (retired) throw new Error(retired);
   let admittedRequest = request;
   if (!dependencies.ownership && request.reconnectLiveHost === undefined
     && candidate.engine === "codex" && candidate.hostProcessLive) {

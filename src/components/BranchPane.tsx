@@ -28,8 +28,6 @@ import { SupersededBanner } from "./runtime/SupersededBanner";
 import { RetiredOrchestratorBanner, useRetiredOrchestrator } from "./orchestrator/RetiredOrchestratorBanner";
 import { FlipRow } from "./FlipRow";
 import { HintScope } from "./Hint";
-import { conversationSpeech } from "./feed/conversationSpeech";
-import { SpeakButton } from "./feed/SpeakButton";
 import { LogFeed } from "./LogFeed";
 import { paneState, type PaneState } from "./paneState";
 import { CtxChip, GoalChip, PlanChip } from "./PlanChip";
@@ -370,13 +368,12 @@ function BranchPaneBody({ file, tasks, isRoot, onClose, dragHandle, noComposer: 
               )}
               {neverStarted || readOnly ? null : <ProcessStatusControls file={file} compact />}
               {showFavorite && !readOnly ? <FavoriteCrown id={cardId} cardRef={paneRef} /> : null}
-              <SpeakButton scope={file.path} header />
               {onToggleExpand ? (
                 <button
                   className={"inline-flex shrink-0 items-center justify-center rounded-[8px] border border-border bg-canvas px-1.5 py-0.5 text-muted hover:border-accent/45 hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40"}
                   aria-label={expanded ? t("branch.collapseFull") : t("branch.expandFull", { title: cleanTitle(file.title, 60) })}
                   title={expanded ? t("branch.collapseFull") : t("branch.expandFull", { title: cleanTitle(file.title, 60) })}
-                  onClick={() => { conversationSpeech(file.path).beginTransfer(); onToggleExpand(); }}
+                  onClick={onToggleExpand}
                 >
                   {expanded ? <Minimize2 className="h-3 w-3" aria-hidden /> : <Maximize2 className="h-3 w-3" aria-hidden />}
                 </button>

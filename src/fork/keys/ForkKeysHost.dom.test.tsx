@@ -157,14 +157,6 @@ test("P and A are silent in a field, with Alt held, on a held key and while a di
   expect(seen).toEqual([]);
 });
 
-test("G then A goes to Activity, not to the oldest decision", async () => {
-  const { seen, stop } = listen();
-  await press(body() as unknown as EventTarget, { key: "g" });
-  await press(body() as unknown as EventTarget, { key: "a" });
-  stop();
-  expect(seen).toEqual([{ action: "go", to: { kind: "activity" } }]);
-});
-
 test("\\ asks the palette for focus mode on the US, Ukrainian and German layout, from the page and from a button", async () => {
   const { seen, stop } = listen();
   await press(body() as unknown as EventTarget, { key: "\\", code: "Backslash" });

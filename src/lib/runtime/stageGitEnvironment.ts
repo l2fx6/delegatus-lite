@@ -4,7 +4,7 @@ import type { AgentRegistry } from "@/lib/agent/registry";
 import type { ViewerConversationId } from "@/lib/accounts/migration/contracts";
 import { restoreStageGitGuard } from "@/lib/git/stageAttemptGuard";
 import { findPipelineRecord } from "@/lib/pipelines/store";
-import { realExec } from "@/lib/workflows/provision";
+import { realExec } from "@/lib/proc/exec";
 
 /** A resume or account migration has a new host operation id. Its durable
  * conversation membership still names the original stage attempt. Resolve

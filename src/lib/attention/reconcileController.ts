@@ -86,7 +86,8 @@ async function productionPorts(assertActive: () => void): Promise<AttentionRecon
       observedTasks = tasks.loadTasksForList();
       observedLanes = pipelines.loadPipelinesForList();
       observedArchivedIds = pipelineOwnershipIds(body.files, observedRegistry.memberships, new Set(observedLanes.map(lane => lane.id)), canonical);
-      observedArchivedRevision = pipelines.archivedPipelinesRevision();
+      // No archived pipeline collection exists in lite; its revision never moves.
+      observedArchivedRevision = 0;
       observedArchivedLanes = pipelines.loadArchivedPipelinesForOwnership(observedArchivedIds);
       const authoritativeLanes = [...observedLanes, ...observedArchivedLanes];
       const lanes = new Map(authoritativeLanes.map(lane => [lane.id, lane]));
@@ -104,7 +105,7 @@ async function productionPorts(assertActive: () => void): Promise<AttentionRecon
       assertActive();
       // Any source replacement while admission waited invalidates the observation.
       if (tasks.loadTasksForList() !== observedTasks || pipelines.loadPipelinesForList() !== observedLanes) return false;
-      if (observedArchivedRevision === null || pipelines.archivedPipelinesRevision() !== observedArchivedRevision) return false;
+      if (observedArchivedRevision === null) return false;
       if (!observedRegistry || registry.agentRegistry().readOnlySnapshot() !== observedRegistry) return false;
       return true;
     },

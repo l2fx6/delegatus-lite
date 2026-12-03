@@ -1,4 +1,3 @@
-import { MeasuredCache } from "@/lib/cacheTelemetry";
 import { readHostExit, type HostExitRecord } from "@/lib/runtime/hostExit";
 import { performanceSpans } from "@/lib/performanceSpans";
 import { hostTurnRecordIdentity, readHostTurnRecord } from "@/lib/runtime/eventStore";
@@ -12,11 +11,9 @@ import { agentRegistry, conversationIdsResolvingTo, resolveConversationAlias, st
 import { registryConversationsForPath, registryHasPathIndex, registryLivenessRows, registryRowsMatching } from "@/lib/agent/sqliteRegistryStore";
 import { deadlineSignal, isAbortError } from "@/lib/deadline";
 import { hostProviderRetryAt } from "@/lib/limitsThrottle";
-import { pipelineSelectionSource, loadPipelines } from "@/lib/pipelines/store";
-import { flowSelectionSource, loadFlows } from "@/lib/flows/store";
-import { readHistoryProjection, readHistoryPipelineRefs, historyHeadlessFlows, historyHeadlessFlowsForTarget, pruneHistoryHeadlessRounds, canPruneHistoryHeadlessRounds, historyHeadlessDeadRounds } from "@/lib/state/historyProjection";
+import { loadPipelines } from "@/lib/pipelines/store";
+import { readHistoryPipelineRefs } from "@/lib/state/historyProjection";
 import type { Pipeline, PipelineStageAttempt } from "@/lib/pipelines/types";
-import type { Flow } from "@/lib/flows/types";
 import { completedFileScan } from "@/lib/scanner/scanCache";
 import type { PendingPermissionRequest, PendingQuestionRequest } from "@/lib/runtime/permissionRequests";
 import type { Engine, FileEntry } from "@/lib/types";
@@ -40,7 +37,7 @@ import {
   type LivenessTranscript,
   type LivenessTranscriptEvidence,
 } from "./transcript";
-import { entryOwners, headlessRoundVerdict, ownerProcessAlive, registryHostEvidence as hostEvidence, STARTING_GRACE_MS } from "./owners";
+import { entryOwners, ownerProcessAlive, registryHostEvidence as hostEvidence, STARTING_GRACE_MS } from "./owners";
 export { STARTING_GRACE_MS } from "./owners";
 import { classifyAgentActivity, type AgentActivity, type AgentActivityFacts } from "./agentActivity";
 import { activityProcessReader } from "./agentActivityProcesses";
@@ -302,11 +299,6 @@ export function defaultEvidenceByteBudget(limit: number): number {
 export type LivenessRegistrySnapshot = Pick<RegistryFile, "entries" | "conversations">
   & Partial<Pick<RegistryFile, "conversationAliases" | "receipts" | "heldDeliveries">>;
 
-/** Only recorded headless ownership is read by the liveness projection. */
-export type LivenessFlow = Pick<Flow, "reviewerMode"> & {
-  rounds: Pick<Flow["rounds"][number], "reviewerPid" | "reviewerIdentity" | "reviewerPath" | "reviewerConversationId">[];
-};
-
 export interface LivenessProjectionOptions { signal?: AbortSignal; deadlineMs?: number }
 
 export interface AgentLivenessSources {
@@ -343,10 +335,6 @@ export interface AgentLivenessSources {
     (): Pipeline[];
     forLiveness?: (targets: { conversationId: string | null; path: string }[], options?: LivenessProjectionOptions) => Promise<(AgentLivenessPipelineRef | null | undefined)[]>;
   };
-  /** Active review-loop ownership, read only to resolve detached reviewers that
-      intentionally have no structured-host registry entry. */
-  flows?: { (): Flow[]; forLiveness?: (options?: LivenessProjectionOptions) => Promise<LivenessFlow[]>;
-    forTarget?: (conversationIds: readonly string[], paths: readonly string[], options?: LivenessProjectionOptions) => Promise<LivenessFlow[]> };
   /** Turn state and newest-record freshness from ONE tail read. `strict`
       throws an I/O failure other than a missing file, which otherwise reads
       as null like a torn tail. */
@@ -383,16 +371,6 @@ export function productionLivenessSources(
     registrySnapshotForConversation: conversationId => agentRegistry().livenessConversationSnapshot(conversationId),
     pipelines: Object.assign(() => loadPipelines(), { forLiveness: (targets: { conversationId: string | null; path: string }[], options: LivenessProjectionOptions = {}) =>
       readHistoryPipelineRefs(targets, options) }),
-    flows: Object.assign(() => loadFlows(), {
-      forLiveness: (options: LivenessProjectionOptions = {}) => {
-        pipelineSelectionSource(); flowSelectionSource();
-        return readHistoryProjection(historyHeadlessFlows, { ...options, collections: ["flows"] });
-      },
-      forTarget: (conversationIds: readonly string[], paths: readonly string[], options: LivenessProjectionOptions = {}) => {
-        pipelineSelectionSource(); flowSelectionSource();
-        return readHistoryProjection(db => historyHeadlessFlowsForTarget(db, conversationIds, paths), { ...options, collections: ["flows"] });
-      },
-    }),
     transcriptEvidence: readLivenessTranscriptEvidence,
     probe: livenessProbe(),
   };
@@ -517,70 +495,6 @@ function entryForPath(
     first ??= entry;
   }
   return first;
-}
-
-/** Process ownership survives control phases and later review rounds. */
-function headlessHostEvidence(
-  flows: readonly LivenessFlow[],
-  transcriptPath: string | null,
-  conversationId: string | null,
-  probe: LivenessProbe,
-  registry: LivenessRegistrySnapshot,
-): { state: AgentHostState; kind: "headless"; pid: number } | null {
-  const canonicalId = conversationId ? canonicalConversationId(registry, conversationId) : null;
-  let fallback: { state: AgentHostState; kind: "headless"; pid: number } | null = null;
-  const deadConversationIds=conversationId&&canonicalId
-    ? conversationIdsResolvingTo(registry as RegistryFile,canonicalId as `conversation_${string}`)
-    : [conversationId,canonicalId].filter((value):value is string=>value!==null);
-  const deadRounds=historyHeadlessDeadRounds(flows,transcriptPath,deadConversationIds);
-  const candidates=[...flows.flatMap(flow=>flow.reviewerMode==="headless"?flow.rounds:[]),...deadRounds];
-  candidates.sort((left,right)=>{
-    const a=left as typeof left & {row_order?:number;row_key?:string;round?:number};
-    const b=right as typeof right & {row_order?:number;row_key?:string;round?:number};
-    if(a.row_order===undefined||b.row_order===undefined||a.row_key===undefined||b.row_key===undefined)return 0;
-    return a.row_order-b.row_order||a.row_key.localeCompare(b.row_key)||(a.round??0)-(b.round??0);
-  });
-  for (const round of candidates) {
-      if (!Number.isInteger(round.reviewerPid) || (round.reviewerPid ?? 0) <= 0
-        || (!transcriptPath || round.reviewerPath !== transcriptPath)
-        && (!canonicalId || !round.reviewerConversationId || canonicalConversationId(registry, round.reviewerConversationId) !== canonicalId)) continue;
-      const verdict = headlessRoundProcess(round, probe);
-      const host = { state: verdict === "unproven" ? "unknown" as const : verdict, kind: "headless" as const, pid: round.reviewerPid! };
-      if (verdict === "alive") return host;
-      if (!fallback || verdict === "unproven") fallback = host;
-  }
-  return fallback;
-}
-
-/**
- * What the process a headless round records says about itself (#2515), for a
- * bound or unbound round.
- *
- * `alive` is the recorded pid answering under its exact start identity. `gone`
- * is a pid that no longer answers, or one that answers under another start
- * identity. Anything short of either is `unproven`: no pid recorded, or an
- * identity that was not saved or cannot be read now.
- */
-export function headlessRoundProcess(
-  round: { reviewerPid?: number | null; reviewerIdentity?: string | null },
-  probe: LivenessProbe,
-): "alive" | "gone" | "unproven" {
-  const pid=round.reviewerPid;
-  if (!Number.isInteger(pid) || (pid ?? 0)<=0) return "unproven";
-  const key=`${pid}:${round.reviewerIdentity ?? "?"}`;
-  const shared=globalThis as typeof globalThis & {__delegatusHeadlessVerdictsV1?:WeakMap<object,Map<string,{verdict:"alive"|"gone"|"unproven";until:number}>>};
-  const caches=shared.__delegatusHeadlessVerdictsV1 ??= new WeakMap();
-  const cacheKey=probe.cacheKey ?? probe;
-  let cache=caches.get(cacheKey);
-  if(!cache){cache=new MeasuredCache("headless-verdicts", "lifecycle/liveness");caches.set(cacheKey,cache);}
-  const now=probe.now();
-  const prior=cache.get(key);
-  if (prior && ((prior.verdict==="gone" && round.reviewerIdentity) || now<prior.until)) { cache.delete(key);cache.set(key,prior);return prior.verdict; }
-  const verdict=headlessRoundVerdict(round,probe);
-  const until=verdict==="gone" && round.reviewerIdentity ? Infinity : now+1000;
-  cache.delete(key);cache.set(key,{verdict,until});
-  while(cache.size>8192)cache.delete(cache.keys().next().value!);
-  return verdict;
 }
 
 function turnStateFromEvidence(evidence: LivenessTranscriptEvidence | null, entry: LivenessTranscript): LifecycleTurnState {
@@ -880,35 +794,6 @@ function hostedTranscriptPaths(snapshot: LivenessRegistrySnapshot, probe: Livene
     if (path) hosted.add(path);
   }
   return hosted;
-}
-
-export function activeHeadlessTranscriptPaths(
-  flows: LivenessFlow[],
-  registry: LivenessRegistrySnapshot,
-  probe: LivenessProbe,
-  pruneConfirmedGone = false,
-): Set<string> {
-  const paths = new Set<string>();
-  const prunedRounds:object[]=[];
-  for (let flowIndex=0;flowIndex<flows.length;flowIndex++) {
-    const flow=flows[flowIndex]!;
-    if (flow.reviewerMode !== "headless") continue;
-    for (let roundIndex=0;roundIndex<flow.rounds.length;) {
-      const round=flow.rounds[roundIndex]!;
-      if (!Number.isInteger(round.reviewerPid) || (round.reviewerPid ?? 0) <= 0) { roundIndex++; continue; }
-      const verdict=headlessRoundProcess(round,probe);
-      if (pruneConfirmedGone && verdict==="gone" && round.reviewerIdentity) { prunedRounds.push(round); flow.rounds.splice(roundIndex,1); continue; }
-      const path = round.reviewerPath
-        ?? (round.reviewerConversationId ? canonicalConversation(registry, round.reviewerConversationId)?.generations.at(-1)?.path : null);
-      // Selection must retain every owner the final liveOnly predicate protects.
-      // An unreadable identity cannot drop a recorded PID before it is judged.
-      if (path && verdict !== "gone") paths.add(path);
-      roundIndex++;
-    }
-    if(pruneConfirmedGone&&flow.rounds.length===0)flows.splice(flowIndex--,1);
-  }
-  if(prunedRounds.length)pruneHistoryHeadlessRounds(flows,prunedRounds);
-  return paths;
 }
 
 /** Ceiling on identity recovery. Bounded by the registry's active hosts in
@@ -1227,17 +1112,8 @@ async function livenessSnapshotWithin(
   };
   const pipelines = performanceSpans.sync("liveness.snapshot", () => pipelineIndex(targeted ? [] : sources.pipelines.forLiveness ? [] : sources.pipelines()));
   const projectionOptions = { ...(request.signal ? { signal: request.signal } : {}), deadlineMs: answer.deadlineMs };
-  const flows = targeted
-    ? request.conversationId && sources.flows?.forTarget
-      ? await sources.flows.forTarget(conversationIdsResolvingTo(registry as RegistryFile,
-        canonicalConversationId(registry, request.conversationId) as `conversation_${string}`),
-      [...(canonicalConversation(registry, request.conversationId)?.generations.map(g => g.path) ?? []), ...(canonicalConversation(registry, request.conversationId)?.continuityPaths ?? [])], projectionOptions)
-      : sources.flows?.() ?? []
-    : await (sources.flows?.forLiveness ? sources.flows.forLiveness(projectionOptions) : sources.flows?.() ?? []);
-  const hostedPaths = performanceSpans.sync("liveness.snapshot", () => targeted ? new Set<string>() : new Set([
-    ...hostedTranscriptPaths(registry, sources.probe, ownerRows()),
-    ...activeHeadlessTranscriptPaths(flows, registry, sources.probe, Boolean(sources.flows?.forLiveness && canPruneHistoryHeadlessRounds(flows))),
-  ]));
+  const hostedPaths = performanceSpans.sync("liveness.snapshot", () => targeted ? new Set<string>()
+    : hostedTranscriptPaths(registry, sources.probe, ownerRows()));
   const indexProjectionMs = phaseClock() - projectionStartedAt;
 
   const identityOf = sources.transcriptIdentity ?? transcriptFileIdentity;
@@ -1557,12 +1433,9 @@ async function livenessSnapshotWithin(
     const conversationId = conversationForPath(entry.path) ?? entry.conversationId;
     const registryEntry = entryAtPath(entry.path)
       ?? (conversationId ? ownerRows().entries.find(candidate => candidate.artifactPath && conversationForPath(candidate.artifactPath) === conversationId && hostEvidence(candidate, sources.probe).state === "alive") ?? null : null);
-    const reviewerHost = headlessHostEvidence(flows, entry.path, conversationId, sources.probe, registry);
     const registeredHost = hostEvidence(registryEntry, sources.probe);
     const receiptHost = receiptHostEvidence(registry, conversationId, sources.probe, entry.path);
-    // A current replacement host wins over the previous reviewer's death.
-    const host = registeredHost.state === "alive" ? registeredHost : receiptHost?.state === "alive" ? receiptHost
-      : reviewerHost ?? receiptHost ?? registeredHost;
+    const host = registeredHost.state === "alive" ? registeredHost : receiptHost ?? registeredHost;
     const providerThrottle = turnState === "busy" && host.state === "alive"
       ? hostProviderRetry(registryEntry, now)
       : { retryAt: null, throttledAt: null };
@@ -1598,7 +1471,6 @@ async function livenessSnapshotWithin(
       launchAgeMs: now - entry.mtimeMs,
       // A recorded PID with an unreadable identity is held until proof of
       // death or replacement; it is not an unbound launch aging through grace.
-      startingGraceMs: reviewerHost?.state === "unknown" ? Infinity : undefined,
       providerRetryAt: providerThrottle.retryAt,
       providerThrottleAt: providerThrottle.throttledAt,
       providerProgressAt: evidence?.providerProgressAt ?? null,

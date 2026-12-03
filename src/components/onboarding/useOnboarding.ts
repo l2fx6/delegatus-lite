@@ -12,8 +12,8 @@ import type { OnboardingMarker, OnboardingPatch, OnboardingStepId } from "@/lib/
  * window event; the dialog is mounted once, in the Viewer.
  */
 
-/** `mapping` and `voice` open the Agents table or the Voice step alone, for the menu rows. */
-export type OnboardingMode = "guide" | "mapping" | "voice";
+/** `mapping` opens the Agents table alone, for the menu row. */
+export type OnboardingMode = "guide" | "mapping";
 
 type OpenRequest = { mode: OnboardingMode; step: OnboardingStepId | null };
 
@@ -123,7 +123,7 @@ export function useOnboarding(): {
       setOpening((value) => value + 1);
     };
     window.addEventListener(OPEN_EVENT, onOpen);
-    /* The voice step's «Open Keys» hands the screen to the menu's «Keys» page.
+    /* «Open Keys» from a step hands the screen to the menu's «Keys» page.
        The dialog steps aside without a verdict: an unfinished guide is still
        unfinished, and opens again as one. */
     const stopKeys = onOpenKeys(() => setMode(null));

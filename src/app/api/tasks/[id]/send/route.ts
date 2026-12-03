@@ -1,10 +1,8 @@
 import { workspaceRoute } from "@/lib/team/workspaceRoute";
 import { NextRequest, NextResponse } from "next/server";
 
-import { recordOperatorRequest } from "@/lib/activity/requestLedger";
 import { agentRegistry } from "@/lib/agent/registry";
 import { deliverConversationMessage, type DeliveryOutcome } from "@/lib/delivery";
-import { directOperatorActivityAuthority } from "@/lib/agent/operatorAuthority";
 import { agentMessageOrigin, delegatusMessageOrigin } from "@/lib/runtime/agentMessageAuthor";
 import type { MessageOrigin } from "@/lib/runtime/messageOrigin";
 import { recordTeamEvent, refuseAnonymous, teamActor } from "@/lib/team";
@@ -49,9 +47,6 @@ interface TaskSendDependencies {
   listFiles: typeof listFiles;
   deliverConversationMessage: typeof deliverConversationMessage;
   mutateTasks: typeof mutateTasks;
-
-  /** The activity dashboard's request ledger; never throws. */
-  recordOperatorRequest?: typeof recordOperatorRequest;
 }
 
 const productionDependencies: TaskSendDependencies = {
@@ -59,8 +54,6 @@ const productionDependencies: TaskSendDependencies = {
   listFiles,
   deliverConversationMessage,
   mutateTasks,
-
-  recordOperatorRequest,
 };
 
 async function postTaskSend(
@@ -111,14 +104,6 @@ async function postTaskSend(
     for (const targetPath of paths) admitConversationMember(actor, null, targetPath);
   } catch {
     return NextResponse.json({ error: "conversation authority is unavailable", code: "team_store_unavailable" }, { status: 503 });
-  }
-  if (targetEntries[0] && directOperatorActivityAuthority(req).ok) {
-    /* One request, however many agents it fans out to. */
-    dependencies.recordOperatorRequest?.(req, {
-      kind: "message",
-      idempotencyKey: clientRequestId ? `task-send:${clientRequestId}` : null,
-      project: task.project,
-    });
   }
   if (targetEntries.length) {
     recordTeamEvent({

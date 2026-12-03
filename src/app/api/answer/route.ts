@@ -4,9 +4,7 @@ import fs from "node:fs";
 import { NextRequest, NextResponse } from "next/server";
 import { admitConversationMember } from "@/lib/team/authorship";
 
-import { recordOperatorRequest } from "@/lib/activity/requestLedger";
 import { deliverAnswer, DeliveryError, type AnswerInput, type PaneIo } from "@/lib/answer/driver";
-import { directOperatorActivityAuthority } from "@/lib/agent/operatorAuthority";
 import { recordConversationEvent, refuseAnonymous, teamActor } from "@/lib/team";
 import { rejectCrossOrigin } from "@/lib/sameOrigin";
 import { listFiles } from "@/lib/scanner";
@@ -28,8 +26,6 @@ interface AnswerRouteDependencies {
   knownState: typeof knownState;
   resolveTarget: typeof resolveTarget;
 
-  /** The activity dashboard's request ledger; never throws. */
-  recordOperatorRequest?: typeof recordOperatorRequest;
   deliverAnswer: typeof deliverAnswer;
   confirmAnswered: typeof confirmAnswered;
   paneScreen: typeof paneScreen;
@@ -134,14 +130,6 @@ async function deliver(
   const actor = teamActor(req);
   const anonymous = refuseAnonymous(actor);
   if (anonymous) return anonymous as NextResponse<RouteResponse>;
-  if (directOperatorActivityAuthority(req).ok) {
-    dependencies.recordOperatorRequest?.(req, {
-      kind: "answer",
-      idempotencyKey: `question:${toolUseId}`,
-      path: transcriptPath,
-      fallbackEntry: state.entry,
-    });
-  }
 
   try { admitConversationMember(actor, state.entry.conversationId ?? null, transcriptPath); }
   catch { return NextResponse.json({ error: "conversation authority could not be recorded" }, { status: 503 }); }
@@ -164,7 +152,6 @@ const productionDependencies: AnswerRouteDependencies = {
   knownState,
   resolveTarget,
 
-  recordOperatorRequest,
   deliverAnswer,
   confirmAnswered,
   paneScreen,

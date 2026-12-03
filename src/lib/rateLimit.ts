@@ -1,7 +1,6 @@
 import { claudeTierDisplayName } from "@/lib/agent/models";
 import type { DurableQuotaObservation } from "@/lib/accounts/migration/contracts";
 import { effectiveRemaining, gatingWindows } from "@/lib/accounts/migration/quotaPolicy";
-import type { Flow, FlowBlock } from "@/lib/flows/types";
 import { SESSION_WINDOW_MINUTES, WEEKLY_WINDOW_MINUTES, windowKeyForMinutes } from "@/lib/limitWindows";
 import { hostProviderRetryAt, type ProviderThrottleState } from "@/lib/limitsThrottle";
 import { modelTierWindows, tierWindowKey, type Engine, type EngineLimits, type FileEntry, type LimitsProvenance, type LimitWindow, type LimitWindowSource, type QuotaWindowKey, type RateLimitState, type TierLimitWindow } from "@/lib/types";
@@ -282,15 +281,13 @@ function mergeRateLimits(
   };
 }
 
-/** Pure projection over the scanner and registry snapshots. The returned
-    flow block carries the stable conversation seam for successor reseating. */
+/** Pure projection over the scanner and registry snapshots. */
 export function projectRateLimitReadModel(
   files: FileEntry[],
-  flows: Flow[],
   snapshot: RateLimitProjectionSnapshot,
   now = Date.now(),
   hostIsLive: (entry: NonNullable<RateLimitProjectionSnapshot["entries"]>[string]) => boolean = () => false,
-): { files: ProviderThrottleFileEntry[]; flows: Flow[] } {
+): { files: ProviderThrottleFileEntry[] } {
   const hosts = new Map<string, { conversationId: string; engine: HostedEngine; accountId: string | null }>();
   for (const conversation of Object.values(snapshot.conversations)) {
     /* Copilot reports no quota observation (design 3.11). */
@@ -354,50 +351,5 @@ export function projectRateLimitReadModel(
       ...(providerThrottle ? { providerThrottle } : {}),
     };
   });
-  const filesByPath = new Map(projectedFiles.map((file) => [file.path, file]));
-  const implementerStates = new Set<Flow["state"]>(["waiting_ready", "relaying", "fixing"]);
-  const projectedFlows = flows.map((flow) => {
-    const implementer = filesByPath.get(flow.implementerPath);
-    const conversationId = implementer?.conversationId ?? flow.implementerConversationId ?? null;
-    /* A relay the engine withheld because the provider parked the implementer's
-       account (#611). It is projected FIRST and from the flow's own durable
-       hold: the wait is a fact about the account, not about whether this
-       scanner pass happened to attribute a quota reading to the implementer's
-       transcript, and a held relay that showed nothing is what let three of
-       these pass unnoticed. */
-    const held = flow.state === "relaying" ? flow.rounds.at(-1)?.relayHold : null;
-    if (held) {
-      const until = Date.parse(held.until);
-      const seconds = Number.isFinite(until) ? Math.floor(until / 1_000) : null;
-      /* A hold the provider gave no reset for carries a recheck rather than a
-         reset, and is projected as one: the strip then says the reset is
-         unknown instead of showing the recheck as the time the account comes
-         back. */
-      const resetKnown = held.resetKnown !== false;
-      return {
-        ...flow,
-        block: {
-          reason: "rate_limited" as const,
-          conversationId,
-          accountId: held.accountId,
-          resetAt: resetKnown ? seconds : null,
-          ...(resetKnown ? {} : { recheckAt: seconds }),
-        } satisfies FlowBlock,
-      };
-    }
-    const rateLimit = implementer?.rateLimit;
-    if (!rateLimit || !implementerStates.has(flow.state)) {
-      return flow.block ? { ...flow, block: null } : flow;
-    }
-    return {
-      ...flow,
-      block: {
-        reason: "rate_limited" as const,
-        conversationId,
-        accountId: rateLimit.accountId,
-        resetAt: rateLimit.resetAt,
-      },
-    };
-  });
-  return { files: projectedFiles, flows: projectedFlows };
+  return { files: projectedFiles };
 }

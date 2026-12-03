@@ -4,8 +4,6 @@ import fs from "node:fs";
 
 import { NextRequest, NextResponse } from "next/server";
 
-import { recordOperatorRequest } from "@/lib/activity/requestLedger";
-import { directOperatorActivityAuthority } from "@/lib/agent/operatorAuthority";
 import { recordTeamEvent, refuseAnonymous, teamActor } from "@/lib/team";
 import { attachmentPath, sweepAttachments } from "@/lib/tasks/attachments";
 import { loadPipelinesForList } from "@/lib/pipelines/store";
@@ -108,10 +106,6 @@ async function workspacePOST(req: NextRequest): Promise<NextResponse<{ ok: true;
      reads the freshest task list (not this request's snapshot), so it never
      evaluates references against stale state. */
   sweepAttachments(loadTasksForList(), Date.now());
-  /* A replayed create answers the same task, so its id is the key. */
-  if (directOperatorActivityAuthority(req).ok) {
-    recordOperatorRequest(req, { kind: "task", idempotencyKey: `task-create:${result.task.id}`, project: result.task.project });
-  }
   if (!result.replay) {
     recordTeamEvent({
       actor,

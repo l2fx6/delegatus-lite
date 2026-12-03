@@ -105,7 +105,6 @@ function Harness({ initial, selected, crowned = [], archived = [] }: { initial: 
       files={files}
       projectCatalog={[]}
       pipelines={[]}
-      workflows={[]}
       archivedProjects={new Set(archived)}
       crownedProjects={new Set(crowned)}
       selected={selected}
@@ -138,7 +137,7 @@ const t = (key: string) => translate("en", key as never);
 
 test("without workspaces the header is today's and no request is made", async () => {
   const host = await render(
-    <ProjectRail files={files} projectCatalog={[]} pipelines={[]} workflows={[]} archivedProjects={new Set()} selected="voice-lab" loaded now={2_000} onHide={() => {}} onSelect={() => {}} />,
+    <ProjectRail files={files} projectCatalog={[]} pipelines={[]} archivedProjects={new Set()} selected="voice-lab" loaded now={2_000} onHide={() => {}} onSelect={() => {}} />,
   );
   expect(host.querySelector("header")?.textContent).toBe(PRODUCT_NAME);
   expect(host.querySelector("[data-workspace-chip]")).toBeNull();

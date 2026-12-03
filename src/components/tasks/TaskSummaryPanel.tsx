@@ -1,8 +1,6 @@
 "use client";
 
-import { browserZone, clockText, dateTimeText } from "@/components/activity/format";
-import { stageNames } from "@/components/pipelines/pipelineModel";
-import { useLocale, type TFunction } from "@/lib/i18n";
+import { useLocale, type Locale, type TFunction } from "@/lib/i18n";
 import type { Pipeline } from "@/lib/pipelines/types";
 import type { TaskNote, TaskSummary } from "@/lib/tasks/types";
 
@@ -14,11 +12,21 @@ import type { TaskNote, TaskSummary } from "@/lib/tasks/types";
  * update_task; nothing shows while nobody has written one.
  */
 
+/** `14:05` today, `24 Sept, 14:05` on another day, in the browser's zone. */
+function writtenAt(at: number, nowMs: number, locale: Locale): string {
+  const sameDay = new Date(at).toDateString() === new Date(nowMs).toDateString();
+  const options: Intl.DateTimeFormatOptions = sameDay
+    ? { hour: "2-digit", minute: "2-digit", hourCycle: "h23" }
+    : { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+  return new Intl.DateTimeFormat(locale === "uk" ? "uk-UA" : "en-GB", options).format(new Date(at));
+}
+
 function writer(t: TFunction, summary: TaskSummary, pipelines: readonly Pipeline[]): string {
   const author = summary.author;
   if (author.kind === "stage") {
     const pipeline = pipelines.find((entry) => entry.id === author.pipelineId);
-    return pipeline ? stageNames(t, pipeline).get(author.stageId) ?? author.stageId : t("taskSummary.who.agent");
+    /* The lite build has no stage names to draw on: the stage reads as its id. */
+    return pipeline ? author.stageId : t("taskSummary.who.agent");
   }
   if (author.kind === "orchestrator") return t("taskSummary.who.seat");
   if (author.kind === "operator") return t("taskSummary.who.operator");
@@ -40,8 +48,7 @@ export function TaskSummaryPanel({ summary, pipelines, nowMs, phone = false }: {
   const { t, locale } = useLocale();
   if (!summary) return null;
   const at = Date.parse(summary.updatedAt);
-  const zone = browserZone();
-  const time = new Date(at).toDateString() === new Date(nowMs).toDateString() ? clockText(at, locale, zone) : dateTimeText(at, locale, zone);
+  const time = writtenAt(at, nowMs, locale);
   const heading = t("taskSummary.heading");
   return (
     <section className={`task-summary${phone ? " phone" : ""}`} data-task-summary="" aria-label={heading}>

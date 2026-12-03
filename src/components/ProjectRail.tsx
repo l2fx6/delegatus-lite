@@ -12,7 +12,6 @@ import { PRODUCT_NAME } from "@/lib/brand";
 import { useLocale } from "@/lib/i18n";
 import type { FileEntry, ProjectCatalogEntry } from "@/lib/types";
 import type { Pipeline } from "@/lib/pipelines/types";
-import type { Workflow } from "@/lib/workflows/types";
 
 import { AccessQrButton } from "./AccessQrButton";
 export { createErrorText } from "./createProjectParts";
@@ -52,9 +51,6 @@ export interface ProjectRailProps {
   projectCatalog: ProjectCatalogEntry[];
   projectDisplayNames?: Readonly<Record<string, string>>;
   pipelines: Pipeline[];
-  /** Active workflows: their stamped projects stay listed even while no
-      transcript of theirs exists yet. */
-  workflows: Workflow[];
   /** Shelved projects: pulled out of the main list into the archive section. */
   archivedProjects: ReadonlySet<string>;
   /** Crowned projects (server-durable): pinned in their own top section. */
@@ -161,14 +157,14 @@ function SectionLabel({ children, count, icon, lead }: { children: ReactNode; co
   );
 }
 
-export function ProjectRail({ files, projectCatalog, projectDisplayNames = {}, pipelines, workflows, archivedProjects, crownedProjects = EMPTY_CROWNS, selected, loaded, catalogFailures = 0, now, needsYouCounts, onHide, onSelect, onToggleCrown, onCreateProject, workspace, actions, projectCwds }: ProjectRailProps) {
+export function ProjectRail({ files, projectCatalog, projectDisplayNames = {}, pipelines, archivedProjects, crownedProjects = EMPTY_CROWNS, selected, loaded, catalogFailures = 0, now, needsYouCounts, onHide, onSelect, onToggleCrown, onCreateProject, workspace, actions, projectCwds }: ProjectRailProps) {
   const { t } = useLocale();
   const isMobile = useIsMobile();
   const [query, setQuery] = useState("");
   const [archiveOpen, setArchiveOpen] = useState(false);
   const summaries = useMemo(
-    () => buildProjectSummaries(files, now, workflows, projectCatalog, pipelines, projectDisplayNames, needsYouCounts, workingAgentCounts(files, now)),
-    [files, now, workflows, projectCatalog, pipelines, projectDisplayNames, needsYouCounts],
+    () => buildProjectSummaries(files, now, projectCatalog, pipelines, projectDisplayNames, needsYouCounts, workingAgentCounts(files, now)),
+    [files, now, projectCatalog, pipelines, projectDisplayNames, needsYouCounts],
   );
   /* A chosen workspace narrows the list before the pinned, projects and
      archive split, so the crown and the archive keep working inside it. */

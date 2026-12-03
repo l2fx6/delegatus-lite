@@ -1,13 +1,9 @@
 import { FileTransactionBusyError } from "@/lib/state/fileTransaction";
 
 import type { RuntimeEvent, RuntimeEventInput } from "./contracts";
-import type { Flow } from "@/lib/flows/types";
 import type { BoardTask } from "@/lib/tasks/types";
-import type { Workflow } from "@/lib/workflows/types";
 
 export interface RuntimeConsumerPorts {
-  flowReady(flowId: string, note: string | null): Promise<Flow | void> | Flow | void;
-  workflowStageCompleted(workflowId: string, stage: number): Promise<Workflow | void> | Workflow | void;
   taskDeliveryAcknowledged(taskId: string, assignmentId: string): Promise<BoardTask | void> | BoardTask | void;
   /** A turn of a conversation outside any flow settled
       (docs/design/spawn-completion-notice.md §2). The port decides whether a

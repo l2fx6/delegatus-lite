@@ -1,12 +1,10 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
+import path from "node:path";
 
 import { writeOpenRouterApiKey } from "@/lib/asks/settings";
 import { withFileTransactionAsync } from "@/lib/state/fileTransaction";
 import { configFilePath } from "@/lib/configDir";
-import { telegramBotTokenPath, withStoredBotToken } from "@/lib/telegram/bot/transport";
-import { writeTranscribeKey } from "@/lib/transcribeBackend";
-import { writePrivate } from "@/lib/voiceCompanion/storage";
 
 import { readApiKey, type KeyReading } from "./reading";
 import {
@@ -25,23 +23,33 @@ import {
 
 type FileKey = Exclude<KeyId, "telegram">;
 
-/* The writer each key had: OpenRouter's atomic 0600 write, the dictation route's, the voice companion's. */
+/** Atomic 0600 write of one key file. */
+function writePrivate(file: string, body: string): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temporary = `${file}.${crypto.randomUUID()}.tmp`;
+  const fd = fs.openSync(temporary, "wx", 0o600);
+  try {
+    try { fs.writeFileSync(fd, body); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.renameSync(temporary, file);
+    const parent = fs.openSync(path.dirname(file), "r");
+    try { fs.fsyncSync(parent); } finally { fs.closeSync(parent); }
+  } finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary); }
+}
+
+/* The writer each key had: OpenRouter's atomic 0600 write, the others a private key file. */
 const KEY_WRITER: Record<FileKey, (value: string) => void> = {
   openrouter: (value) => { if (!writeOpenRouterApiKey(value)) throw new Error("write_failed"); },
   openai: (value) => writePrivate(configFilePath("openai-api-key"), `${value}\n`),
-  elevenlabs: (value) => writeTranscribeKey("elevenlabs", value),
-  soniox: (value) => writeTranscribeKey("soniox", value),
+  elevenlabs: (value) => writePrivate(configFilePath("elevenlabs-api-key"), `${value}\n`),
+  soniox: (value) => writePrivate(configFilePath("soniox-api-key"), `${value}\n`),
   fishaudio: (value) => writePrivate(configFilePath("fishaudio-api-key"), `${value}\n`),
 };
 
 export type { KeyReading } from "./reading";
 
-/** The bot token goes through the existing connect, which asks Telegram who the bot is and records its id. */
+/* Telegram is removed in lite: its bot token is never stored, and a write is refused. */
 type TelegramConnect = (token: string) => Promise<void>;
-const productionConnect: TelegramConnect = async (token) => {
-  const { telegramBotService } = await import("@/lib/telegram/bot/service");
-  await telegramBotService().connect(token);
-};
+const productionConnect: TelegramConnect = async () => { throw new Error("telegram_unavailable"); };
 let connectTelegram: TelegramConnect = productionConnect;
 
 /** Tests only; `null` restores the real connect. */
@@ -50,15 +58,7 @@ export function setTelegramConnectForTests(connect: TelegramConnect | null): voi
 }
 
 export function readKey(id: KeyId, env: Readonly<Record<string, string | undefined>> = process.env): KeyReading {
-  if (id === "telegram") {
-    try {
-      const token = withStoredBotToken((value) => value);
-      if (token) return { source: "file", value: token };
-      return fs.existsSync(telegramBotTokenPath()) ? { source: "failed", value: null } : { source: "missing", value: null };
-    } catch {
-      return { source: "failed", value: null };
-    }
-  }
+  if (id === "telegram") return { source: "missing", value: null };
   return readApiKey(id, env);
 }
 

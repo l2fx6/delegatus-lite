@@ -16,7 +16,7 @@ import type { FileEntry } from "@/lib/types";
 import { Hint } from "./Hint";
 import type { RuntimeSession } from "./runtime/runtimeModel";
 import { effectiveProfile, modelHoldMessage } from "./runtimeProfile";
-import { hueFromId } from "./scheme/agentLinks";
+import { hueFromId } from "./utils";
 import { pushTaskToast } from "./tasks/taskToast";
 
 /** Engine-agnostic account id → its transcript-derived id, exported for the

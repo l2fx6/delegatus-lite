@@ -1,32 +1,26 @@
 "use client";
 
-import { ChevronRight, Crown, Folders, X } from "lucide-react";
+import { ChevronRight, Crown, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore } from "react";
 
 import { formatConversationHash, isArchivedPredecessor, parseConversationHash, resolveConversationTarget, withoutArchivedPredecessors, type ConversationHash } from "@/lib/accounts/identity";
-import { navigateToFragment, NOTIFICATION_OPEN_MESSAGE, setFragmentNavigator } from "@/lib/navigation/fragmentNavigation";
-import { createTraversalFence, FOCUS_HISTORY_STATE_KEY, focusEntryFor, parseFocusHistoryState, recordFocusNavigation, recordProjectNavigation, retargetRecordedProject, setFocusHistoryOwner } from "@/lib/navigation/focusHistory";
-import { onAccountPanelRequest } from "@/lib/accounts/openPanel";
+import { navigateToFragment, NOTIFICATION_OPEN_MESSAGE } from "@/lib/navigation/fragmentNavigation";
+import { createTraversalFence, parseFocusHistoryState, recordFocusNavigation, recordProjectNavigation, retargetRecordedProject } from "@/lib/navigation/focusHistory";
 import { useFleetCues } from "@/hooks/useFleetCues";
 import { useWorkCues } from "@/hooks/useWorkCues";
 import { useArchivedProjects } from "@/hooks/useArchivedProjects";
 import { requestFilesRefresh } from "@/lib/filesEvents";
 import { useProjectCuration } from "@/hooks/useProjectCuration";
-import { ReviewHistoryHost } from "@/components/flows/ReviewHistory";
-import { useEffectiveFlows } from "@/components/flows/flowModel";
-import { WorkLinksProvider } from "@/components/workLinks/workLinksContext";
 import { useFiles } from "@/hooks/useFiles";
 import { ServerReachProvider, useDerivedServerReach } from "@/hooks/serverReach";
 import { publishConversationAvailability } from "@/lib/mcp/availability";
 import { useBoardState } from "@/hooks/useBoardState";
-import { useIsMobile } from "@/hooks/useIsMobile";
 import { useViewPresence } from "@/hooks/useViewPresence";
 import { OVERVIEW_CONTEXT, OVERVIEW_SLICE, viewBus } from "@/hooks/viewPresenceBus";
 import { projectDisplayName, projectTitle } from "@/lib/displayNames";
 import { cachedProjectName, rememberProjectNames } from "@/lib/client/projectNameCache";
 import { canonicalClientProject } from "@/lib/projects/clientAliases";
 import { syncOperatorLocale, useLocale } from "@/lib/i18n";
-import type { AttentionNotice } from "@/lib/attention/types";
 import type { FileEntry } from "@/lib/types";
 
 import { attentionExpiries, attentionId, type AttentionItem } from "./attention";
@@ -36,7 +30,6 @@ import { openPrototypeReview } from "@/hooks/usePrototypeReview";
 import type { PrototypeReviewNotice } from "@/lib/prototypeReview/types";
 import { useDismissalOverlay, usePrototypeDismissalOverlay } from "./attention/dismissalOverlay";
 import { useDoneItems, useDoneItemsLoaded } from "./attention/doneItems";
-import { clearNotice, markNoticesSeen, usePhoneNotices } from "./attention/phoneNotices";
 import { BootShell } from "./BootShell";
 import { AttentionIsland } from "./attention/AttentionIsland";
 import { AttentionPanel, type AttentionPanelPlacement } from "./attention/AttentionPanel";
@@ -45,8 +38,6 @@ import { AttentionToast } from "./attention/AttentionToast";
 import { SoundCaptions } from "./SoundCaptions";
 import type { CaptionTarget } from "@/lib/audio/captions";
 import { attentionEntryProject, buildNeedsYouQueue, laneFocusId, laneFocusPath, type MobileAttentionEntry } from "./attention/attentionQueue";
-import { MobileAttentionSheet, type MobileNoticeRow } from "./attention/MobileAttentionSheet";
-import { roleNameById } from "./builderCopy";
 import { purgeLegacyOperatorCredential } from "./operatorCredential";
 import { ArtifactPreviewHost } from "./preview/ArtifactPreviewHost";
 import { OnboardingHost } from "./onboarding/OnboardingDialog";
@@ -66,12 +57,6 @@ import { isKey } from "@/fork/keys/match";
 import { advanceWaiting } from "@/fork/keys/waiting";
 import { LearnedRulesWindowHost } from "./roleMemory/LearnedRules";
 import { LinkedSettingsHost } from "./links/LinkedSettingsDialog";
-import { ExternalRelaySettingsHost } from "./externalRelay/ExternalRelaySettingsDialog";
-import { VoiceBridgeRelayHost } from "./voice/VoiceBridgeRelayHost";
-import { VoiceComposerHost } from "./voice/VoiceComposerHost";
-import { VoicePipHost } from "./voice/VoicePipHost";
-import { VoiceCompanionHost } from "./voiceCompanion/VoiceCompanionHost";
-import { VoiceCompanionSettingsHost } from "./voiceCompanion/VoiceCompanionSetting";
 import { onOpenKeys } from "./keys/openKeys";
 import { focusHandoffBus } from "./attention/focusHandoffBus";
 import { expandKanbanSeat } from "./kanban/kanbanSeatStore";
@@ -79,17 +64,11 @@ import { textField } from "./kanban/taskText";
 import { ConnectionPill } from "./ConnectionPill";
 import { resolveFavoriteRows, type FavoriteRow } from "./favorites/favoriteRows";
 import { KeepAwakeProvider } from "./KeepAwakeControl";
-import { useClosingPipelines } from "./mobile/MobilePipelineScreen";
-import { getMobileNav, readMobileNavEntry, screenKey, standsOnOwnUrl, topScreen, useMobileNavStore, type MobileNavConfig, type MobileScreen } from "./mobile/mobileNav";
-import { MobileProjectSheet } from "./mobile/MobileProjectSheet";
-import { overviewLiftProject, overviewScreenProject, overviewStackKey, overviewStackScreens } from "./mobile/overviewPhone";
-import type { MobileShellHost } from "./mobile/MobileShell";
 import { dropPendingSeatConfirmOutside, onOrchestratorDraftRequest } from "./orchestrator/draftPrefill";
 import { onOrchestratorFocusRequest } from "./orchestrator/taskChips";
 import { OrchestratorDock, dockOpenFor, rememberDockOpen } from "./orchestrator/OrchestratorDock";
 import { OverviewBoard } from "./OverviewBoard";
 import { BarIslandProvider, BarNeedsFilterProvider, BoardPaneProvider, type BarNeedsFilter } from "./ProjectBar";
-import { GlobalSearch, transcriptFocusHash } from "./search/GlobalSearch";
 import { ProjectDashboard, queueColumnOpen } from "./ProjectDashboard";
 import { TaskToastHost } from "./tasks/taskToast";
 import { buildProjectSummaries, isChildConversation, OVERVIEW, projectKey, railProjectOrder } from "./projectModel";
@@ -98,18 +77,17 @@ import { ProjectRail, RAIL_HIDDEN_STORAGE_KEY } from "./ProjectRail";
 import { writeProjectPresentation } from "./projectActions/presentationClient";
 import type { ProjectRowActions } from "./projectActions/rights";
 import { useTeamView } from "./team/teamClient";
-import { WorkspaceDot, type WorkspaceRailState } from "./team/WorkspaceSwitch";
-import { ALL_WORKSPACES, effectiveWorkspace, followSelection, workspaceScope } from "./team/workspaceFilter";
+import type { WorkspaceRailState } from "./team/WorkspaceSwitch";
+import { effectiveWorkspace, followSelection, workspaceScope } from "./team/workspaceFilter";
 import { placeProject, useStoredWorkspace, useWorkspaces } from "./team/workspacesClient";
 import { StateWritesAlert } from "./StateWritesAlert";
 import { DeploymentStatusPill } from "./runtime/DeploymentStatusPill";
 import { StagingBadge } from "./StagingBadge";
 import { activityDot, cleanTitle } from "./utils";
-import { relayChatsCatalog, RelayChatsView, useRelayChats } from "./externalRelay/RelayChats";
-import { relayIdOfChatsProject } from "@/lib/externalRelay/relayChats";
 import { PRODUCT_NAME } from "@/lib/brand";
 
 const PROJECT_KEY = "llvProject";
+const NO_CLOSING: readonly string[] = [];
 
 /** Reads the location hash into its conversation/file/project intent. Recognises
     the canonical `#c=<conversationId>` deep link alongside the legacy `#f=` /
@@ -149,11 +127,10 @@ export function catalogHoldsWithoutPin(file: FileEntry, unpinnedPaths: ReadonlyS
     `#pipeline=`, `#pipelines`, `#accounts`, #2105), which only the phone
     opens. A pasted URL outside this set means nothing here; quietly landing
     on the default view read as a broken deployment, so the shell says so. */
-export function recognizedFragment(hash: string, { phone = false }: { phone?: boolean } = {}): boolean {
+export function recognizedFragment(hash: string): boolean {
   if (hash === "" || /^#(?:c|f|p|a)=./.test(hash)) return true;
-  /* A task's or a pipeline's address opens on the desktop too (src/fork/addresses). */
-  if (parseEntityFragment(hash)) return true;
-  return phone && /^#(?:(?:task|pipeline)=.|(?:pipelines|accounts)$)/.test(hash);
+  /* A task's or a pipeline's address (src/fork/addresses). */
+  return Boolean(parseEntityFragment(hash));
 }
 
 /** `requested`: the catalog request names this path. False while the plain
@@ -269,6 +246,9 @@ function ViewerApp() {
      shell), so the first frame already stands on the hash or the stored
      project: no Overview frame before the project, no restore effect. */
   const [project, setProject] = useState<string>(() => initialProjectFromState(location.hash, readStored(PROJECT_KEY)));
+  /* The project on screen, for callbacks that must not re-create per project. */
+  const projectRef = useRef(project);
+  useEffect(() => { projectRef.current = project; }, [project]);
   const [pendingHash, setPendingHash] = useState<ConversationHash | null>(() => {
     const initial = readHash();
     return initial.filePath || initial.conversationId ? initial : null;
@@ -279,7 +259,7 @@ function ViewerApp() {
      new object and starts without a pin. */
   const [hashPinFor, setHashPinFor] = useState<ConversationHash | null>(null);
   const wantsHashPin = pendingHash !== null && hashPinFor === pendingHash;
-  const { systemHealth, files: polledFiles, pinOverlayPaths, requestScope, projectCatalog: polledProjectCatalog, projectAliases, projectDisplayNames: polledProjectDisplayNames, crownedProjects: serverCrownedProjects, archivedProjects: serverArchivedProjects, projectCwds, flows: polledFlows, pipelines: polledPipelines, pipelinesError, workflows, tasks: polledTasks, seatDecisions, conversationAliases, launchRoutes, workLinks, loaded, cached = false, scopeCertified, catalogFailures, failingSince, lastSuccessAt } = useFiles(project, filesRequestPin(pendingHash, catalogPin?.requested ? catalogPin.path : null, wantsHashPin));
+  const { systemHealth, files: polledFiles, pinOverlayPaths, requestScope, projectCatalog: polledProjectCatalog, projectAliases, projectDisplayNames: polledProjectDisplayNames, crownedProjects: serverCrownedProjects, archivedProjects: serverArchivedProjects, projectCwds, pipelines: polledPipelines, tasks: polledTasks, seatDecisions, conversationAliases, launchRoutes, loaded, cached = false, scopeCertified, catalogFailures, failingSince, lastSuccessAt } = useFiles(project, filesRequestPin(pendingHash, catalogPin?.requested ? catalogPin.path : null, wantsHashPin));
   /* A dismissal is drawn the moment a card's Dismiss is clicked: layered over
      the polled rows here, the one place they are read, so the cards, the
      phone's ⚠ count and the queue stop flagging it in the same frame
@@ -296,14 +276,7 @@ function ViewerApp() {
     () => (createdCatalog.length ? [...polledProjectCatalog, ...createdCatalog] : polledProjectCatalog),
     [polledProjectCatalog, createdCatalog],
   );
-  /* The relay's chats (relay-slice3.md §4) are listed with the other
-     conversations: each paired service whose chats hold one is an entry of the
-     sidebar under its name, and its leaf lists them (RelayChats.tsx). */
-  const relayChats = useRelayChats();
-  const railCatalog = useMemo(() => {
-    const relays = relayChatsCatalog(relayChats);
-    return relays.length ? [...projectCatalog, ...relays] : projectCatalog;
-  }, [projectCatalog, relayChats]);
+  const railCatalog = projectCatalog;
   const projectDisplayNames = useMemo(() => {
     if (!createdCatalog.length) return polledProjectDisplayNames;
     const merged = { ...polledProjectDisplayNames };
@@ -354,97 +327,19 @@ function ViewerApp() {
     const pinOnly = new Set(pinOverlayPaths);
     return new Set(allFiles.filter((file) => !pinOnly.has(file.path)).map((file) => file.path));
   }, [allFiles, pinOverlayPaths]);
-  const isMobile = useIsMobile();
-  /* The phone's Overview is a board under a stack (#2098): a card opens its
-     task, its pipeline or its conversation as a screen over it, and that
-     screen is drawn by its own project's dashboard while the Overview stays
-     the Viewer's project, so ‹ lands back on the Overview's columns. The
-     screen on top names the project (or the one under it does, for a screen
-     that names none); a poll that briefly misses it keeps the project it
-     named last, for the same stack. */
-  const mobileNav = useMobileNavStore();
-  const stackedKey = useSyncExternalStore(mobileNav.subscribe, () => overviewStackKey(mobileNav.getState().stack), () => null);
-  const liftKey = isMobile && project === OVERVIEW ? stackedKey : null;
-  /* Each conversation opened over the Overview, with its project as the open
-     knew it, so its screen is drawn before the poll carries its file. */
-  const [openedOverOverview, setOpenedOverOverview] = useState<ReadonlyMap<string, string>>(() => new Map());
-  const liftFound = overviewLiftProject(overviewStackScreens(liftKey), { tasks, pipelines, files: allFiles, conversationProjects: openedOverOverview });
-  const liftFoundProject = liftFound ? canonicalClientProject(liftFound, projectAliases) : null;
-  const [liftMemo, setLiftMemo] = useState<{ key: string; project: string } | null>(null);
-  if (liftKey && liftFoundProject && (liftMemo?.key !== liftKey || liftMemo.project !== liftFoundProject)) {
-    setLiftMemo({ key: liftKey, project: liftFoundProject });
-  }
-  const liftedProject = liftFoundProject ?? (liftKey && liftMemo?.key === liftKey ? liftMemo.project : null);
-  /* The project the dashboard draws: the Viewer's own, or the one a screen
-     over the phone's Overview belongs to. */
-  const dashboardProject = liftedProject ?? project;
-  /* Whether the phone's Overview is up: a conversation that lands there opens
-     over it as a screen. Read from listeners, so it is kept in a ref. */
-  const overviewPhoneRef = useRef(false);
-  useEffect(() => {
-    overviewPhoneRef.current = isMobile && project === OVERVIEW;
-  }, [isMobile, project]);
-
-  /* On the phone its navigation store owns the history (#2105): every screen
-     and every sheet is one entry, standing on its own URL and naming the
-     project it was written on. The store asks here, at the moment it writes,
-     for the project, the board's URL and a conversation's link and typed
-     identity; the values are read through a ref kept current by every render,
-     because a screen is often pushed from an effect in the very commit that
-     changed the project. */
-  const phoneRef = useRef({ mobile: isMobile, project, files: allFiles });
-  phoneRef.current = { mobile: isMobile, project, files: allFiles };
-  const phoneConfig = useMemo<MobileNavConfig>(() => ({
-    project: () => phoneRef.current.project,
-    boardUrl: () => (phoneRef.current.project !== OVERVIEW ? "#p=" + encodeURIComponent(phoneRef.current.project) : location.pathname + location.search),
-    conversation: (id) => {
-      const file = phoneRef.current.files.find((entry) => entry.path === id);
-      if (!file) return null;
-      return { url: formatConversationHash(file), keys: { [FOCUS_HISTORY_STATE_KEY]: focusEntryFor(file, projectKey(file)) } };
-    },
-  }), []);
-  /* Configured during render, before any screen under this one mounts and
-     writes its first entry. */
-  mobileNav.configure(isMobile ? phoneConfig : null);
-  useEffect(() => {
-    if (!isMobile) return;
-    /* The Viewer's own records go through the store: a focus types the
-       conversation's entry, a project selection is one board entry. */
-    return setFocusHistoryOwner({
-      focus: (entry, state, url) => mobileNav.mark({ path: entry.path ?? "", keys: state, url }),
-      project: (url) => mobileNav.enterProject(parseConversationHash(url.includes("#") ? url.slice(url.indexOf("#")) : "").project ?? OVERVIEW, url),
-      retarget: (renamed, state, url) => mobileNav.retargetProject(renamed, state, url),
-    });
-  }, [isMobile, mobileNav]);
-  /* A phone screen's own link opened in a fresh tab (`#task=`, `#pipeline=`)
-     can name a task or a lane of another project than the one this browser
-     showed last: that project draws it, and its entry says so. A traversal
-     restores the project its entry names, so this only ever meets a link. */
-  const phoneTopKey = useSyncExternalStore(mobileNav.subscribe, () => screenKey(topScreen(mobileNav.getState())), () => "board");
-  useEffect(() => {
-    if (!isMobile || project === OVERVIEW) return;
-    const [top] = overviewStackScreens(phoneTopKey);
-    if (top?.kind !== "task" && top?.kind !== "pipeline") return;
-    const owner = overviewScreenProject(top, { tasks, pipelines, files: allFiles });
-    if (!owner || owner === project) return;
-    /* eslint-disable-next-line react-hooks/set-state-in-effect -- a link names the project, once */
-    setProject(owner);
-    localStorage.setItem(PROJECT_KEY, owner);
-    mobileNav.retargetProject(owner, null, location.href);
-  }, [isMobile, project, phoneTopKey, tasks, pipelines, allFiles, mobileNav]);
   const dashboardFilesRef = useRef<{ project: string; files: FileEntry[] } | null>(null);
   const dashboardFiles = useMemo(() => {
-    if (dashboardProject === OVERVIEW) return [];
-    const selected = files.filter((file) => projectKey(file) === dashboardProject);
+    if (project === OVERVIEW) return [];
+    const selected = files.filter((file) => projectKey(file) === project);
     const previous = dashboardFilesRef.current;
-    const stable = previous?.project === dashboardProject
+    const stable = previous?.project === project
       && previous.files.length === selected.length
       && selected.every((file, index) => file === previous.files[index])
       ? previous.files
       : selected;
-    dashboardFilesRef.current = { project: dashboardProject, files: stable };
+    dashboardFilesRef.current = { project: project, files: stable };
     return stable;
-  }, [files, dashboardProject]);
+  }, [files, project]);
   /* Every certified answer refreshes the names this browser remembers, so
      the next cold start names the project before its first answer (#2071). */
   useEffect(() => {
@@ -453,9 +348,6 @@ function ViewerApp() {
   useEffect(() => {
     publishConversationAvailability(new Set(allFiles.flatMap((file) => file.conversationId ? [file.conversationId] : [])));
   }, [allFiles]);
-  /* This tab's optimistic flow closes apply before anything renders: the X
-     on a flow strip clears the reviewer side of the scheme instantly. */
-  const flows = useEffectiveFlows(polledFlows);
   const { archivedProjects, archiveProject, unarchiveProject } = useArchivedProjects(files, projectAliases, serverArchivedProjects);
   const catalogProjects = useMemo(() => new Set(projectCatalog.map((entry) => entry.project)), [projectCatalog]);
   /* The setup guide's Project step offers the projects the rail lists, the
@@ -494,22 +386,6 @@ function ViewerApp() {
     setOrchestratorOpenProject(project);
     setOrchestratorOpen(dockOpenFor(project));
   }
-  /* The ONE global message search (issue #1054). It is shell state, not board
-     state: the same overlay answers from the overview, from any project and on
-     the phone, and it unmounts on close so every open starts on «my messages»
-     with an empty query. */
-  const [searchOpen, setSearchOpen] = useState(false);
-  /* On the phone the palette covers the screen like any sheet, so it is one
-     history entry and Back closes it (#2105). */
-  const phoneSheet = useSyncExternalStore(mobileNav.subscribe, () => mobileNav.getState().sheet, () => null);
-  const openSearch = useCallback(() => {
-    if (phoneRef.current.mobile) mobileNav.openSheet("search");
-    else setSearchOpen(true);
-  }, [mobileNav]);
-  const closeSearch = useCallback(() => {
-    if (phoneRef.current.mobile) mobileNav.closeSheet();
-    else setSearchOpen(false);
-  }, [mobileNav]);
   const [toastPath, setToastPath] = useState<string | null>(null);
   const seenQuestionsRef = useRef<Set<string> | null>(null);
   /* Reopening a file whose project is already selected does not change
@@ -534,7 +410,7 @@ function ViewerApp() {
   const [staleFocusNotice, setStaleFocusNotice] = useState(false);
   /* A pasted URL whose fragment the app cannot interpret (issue #884): name
      the failure instead of quietly showing the default view. */
-  const [unknownFragmentNotice, setUnknownFragmentNotice] = useState(() => !recognizedFragment(location.hash, { phone: isMobile }));
+  const [unknownFragmentNotice, setUnknownFragmentNotice] = useState(() => !recognizedFragment(location.hash));
   /* Mirrors for the popstate replay path, which must read the latest values
      from stable event listeners without re-registering them per poll. */
   const filesRef = useRef<FileEntry[]>([]);
@@ -575,22 +451,6 @@ function ViewerApp() {
          focus entry with its full stored identity; deriving a second, weaker
          intent from the bare hash would drop the project and path support. */
       if (traversalFenceRef.current.swallows(location.hash)) return;
-      /* A traversal onto an entry the phone wrote (#2105): its popstate half
-         already restored the place and the project the entry names, and a
-         screen's own URL never opens anything else. A conversation link on an
-         entry whose screen is not that conversation is not the operator's to
-         follow — it is how Back from a task's agent once reopened the
-         orchestrator. */
-      const phone = phoneRef.current.mobile && standsOnOwnUrl(window.history.state, location.href) ? readMobileNavEntry(window.history.state) : null;
-      if (phone) {
-        setStaleFocusNotice(false);
-        if (topScreen(phone).kind !== "chat") {
-          setPendingHash(null);
-          dispatchCatalogPin({ kind: "release" });
-          setFocusRequest(null);
-          return;
-        }
-      }
       /* Navigation is one of the two exits a durable not-found notice has
          (the other is its dismiss button): a new attempt starts clean. */
       setStaleFocusNotice(false);
@@ -610,7 +470,7 @@ function ViewerApp() {
         /* Back cleared the hash entirely: that entry was the overview. */
         else if (!location.hash) setProject(OVERVIEW);
       }
-      if (!recognizedFragment(location.hash, { phone: phoneRef.current.mobile })) setUnknownFragmentNotice(true);
+      if (!recognizedFragment(location.hash)) setUnknownFragmentNotice(true);
     };
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
@@ -625,42 +485,17 @@ function ViewerApp() {
      hashchange path already sets. Untyped entries fall through to it. */
   useEffect(() => {
     const onPop = (event: PopStateEvent) => {
-      /* On the phone the store reads the entry first (the same reading its
-         own listener gets): the place, and the project it was written on,
-         which comes back with it — the Overview included (#2098, #2105). */
-      const landing = phoneRef.current.mobile ? mobileNav.land(event.state, event) : null;
-      /* An entry a ‹ passes through on its way to the screen under the one
-         it left: nothing is drawn from it, so nothing of it replays, and its
-         own hashchange is skipped. */
-      if (landing?.kind === "passing") {
-        traversalFenceRef.current.arm(location.hash);
-        return;
-      }
-      const phone = landing?.kind === "phone" ? landing : null;
-      const phoneProject = phone?.entry.project ?? null;
-      const projectMoved = phoneProject !== null && phoneProject !== phoneRef.current.project;
-      if (projectMoved) {
-        setProject(phoneProject);
-        localStorage.setItem(PROJECT_KEY, phoneProject);
-      }
       const entry = parseFocusHistoryState(event.state);
       if (!entry) return;
       /* The browser has already applied this traversal's URL, so the fragment
          read here is exactly the hash whose follow-up hashchange must skip. */
       traversalFenceRef.current.arm(location.hash);
-      /* A phone entry replays its conversation only when that conversation is
-         what the traversal brought on screen: a sheet closed over it, or a
-         pop the store made itself, has nothing to resolve. */
-      if (phone && (topScreen(phone.entry).kind !== "chat" || (!phone.topChanged && !projectMoved))) return;
       setStaleFocusNotice(false);
       dispatchCatalogPin({ kind: "release" });
       setFocusRequest(null);
-      /* Cross-project entries select the stored project first, then resolve.
-         A phone entry already selected the one it was written on. */
-      if (!phone) {
-        setProject(entry.project);
-        localStorage.setItem(PROJECT_KEY, entry.project);
-      }
+      /* Cross-project entries select the stored project first, then resolve. */
+      setProject(entry.project);
+      localStorage.setItem(PROJECT_KEY, entry.project);
       const intent: ConversationHash = entry.conversationId
         ? { conversationId: entry.conversationId, filePath: null, project: entry.project }
         : { conversationId: null, filePath: entry.path, project: entry.project };
@@ -683,7 +518,7 @@ function ViewerApp() {
       window.removeEventListener("popstate", onPop);
       if (staleTimerRef.current !== null) window.clearTimeout(staleTimerRef.current);
     };
-  }, [mobileNav]);
+  }, []);
 
   useEffect(() => {
     if (!unknownFragmentNotice) return;
@@ -705,18 +540,13 @@ function ViewerApp() {
     dispatchCatalogPin({ kind: "release" });
     setFocusRequest(null);
     localStorage.setItem(PROJECT_KEY, nextProject);
-    /* The phone shell lands on the board with no sheet open (mobile v2 §3.3),
-       and an entry written in this same gesture names the project it is now
-       drawn in, before the render that takes the new project (#2105). */
-    phoneRef.current = { ...phoneRef.current, project: nextProject };
-    getMobileNav().home();
   }, []);
 
   const selectProject = useCallback((nextProject: string) => {
     applyProject(nextProject);
     recordProjectNavigation(projectUrl(nextProject));
   }, [applyProject]);
-  /* A project row's menu (the rail, the phone's project sheet): the board's own
+  /* A project row's menu (the rail): the board's own
      archive and restore, and the display name, through the project settings. */
   const projectRowActions = useMemo<ProjectRowActions>(() => ({
     rename: async (target, name) => {
@@ -727,7 +557,7 @@ function ViewerApp() {
     archive: async (target) => {
       const result = await archiveProject(target);
       /* As the board's ⋯ does: the project on screen leaves for the Overview. */
-      if (result.ok && target === phoneRef.current.project) selectProject(OVERVIEW);
+      if (result.ok && target === projectRef.current) selectProject(OVERVIEW);
       return result;
     },
     unarchive: unarchiveProject,
@@ -753,8 +583,8 @@ function ViewerApp() {
       if (scope && project !== OVERVIEW && !scope.has(project)) selectProject(OVERVIEW);
     },
     place: placeProject,
-    leave: (path) => (isMobile ? mobileNav.leave(path) : window.location.assign(path)),
-  } : undefined), [teamWorkspaces, currentWorkspace, setStoredWorkspace, project, selectProject, isMobile, mobileNav]);
+    leave: (path) => window.location.assign(path),
+  } : undefined), [teamWorkspaces, currentWorkspace, setStoredWorkspace, project, selectProject]);
   /* A link, a search result or a notification can select a project outside
      the chosen workspace: the choice follows it, so its row is in the rail. */
   useEffect(() => {
@@ -762,27 +592,6 @@ function ViewerApp() {
     const next = followSelection(teamWorkspaces, currentWorkspace, project);
     if (next !== currentWorkspace) setStoredWorkspace(next);
   }, [project, teamWorkspaces, currentWorkspace, setStoredWorkspace]);
-  const workspaceEyebrow = useMemo(() => {
-    if (!teamWorkspaces) return undefined;
-    const chosen = currentWorkspace === ALL_WORKSPACES ? null : teamWorkspaces.workspaces.find((workspace) => workspace.id === currentWorkspace);
-    return chosen ? (
-      <><WorkspaceDot color={chosen.color} size={7} /><span className="min-w-0 truncate">{chosen.name}</span></>
-    ) : (
-      <><Folders className="h-3 w-3 shrink-0" aria-hidden /><span className="min-w-0 truncate">{t("workspaces.all")}</span></>
-    );
-  }, [teamWorkspaces, currentWorkspace, t]);
-
-  /* A phone screen of another project, from a link (#2105): a task or a lane a
-     message names. Over the Overview it goes on the stack like any screen, and
-     its own project's dashboard draws it. On a project's board that project
-     becomes the one drawn, with no entry of its own, and the screen is the one
-     entry the link writes: Back returns to the place the operator left, in its
-     own project. */
-  const openPhoneScreenElsewhere = useCallback((screen: MobileScreen, target: string) => {
-    if (phoneRef.current.project !== OVERVIEW) applyProject(target);
-    mobileNav.push(screen);
-  }, [applyProject, mobileNav]);
-
   /* Opening or closing the dock is a statement about THIS project (#1149): it
      is remembered under the project's own key, so the projects the operator is
      not looking at keep the dock exactly as they had it. */
@@ -797,24 +606,23 @@ function ViewerApp() {
   /* The setup guide hands the operator to a project's orchestrator draft
      (#1876 slice 3, #2166 §3.3): open the project on its Board with its seat
      expanded. The draft itself takes the prefill and the pending confirm; the
-     dashboard takes the Board; the phone's seat card opens its own sheet. */
+     dashboard takes the Board. */
   useEffect(() => onOrchestratorDraftRequest((request) => {
     selectProject(request.project);
-    if (isMobile) return;
     expandKanbanSeat(request.project);
     rememberDockOpen(request.project, true);
     setOrchestratorOpenProject(request.project);
     setOrchestratorOpen(true);
-  }), [isMobile, selectProject]);
+  }), [selectProject]);
   /* A card's «Ask» button attached a task to this project's orchestrator
      composer: show that composer. The kanban seat expands itself; here the
      dock opens for a board that has no seat on it. The shell stays on the
      project it is on, so the board does not move away from the card. */
   useEffect(() => onOrchestratorFocusRequest((requested) => {
-    if (isMobile || requested !== project) return;
+    if (requested !== project) return;
     rememberDockOpen(project, true);
     setOrchestratorOpen(true);
-  }), [isMobile, project]);
+  }), [project]);
   /* A confirm the guide asked for belongs to the project it named: moving to
      another one drops it, so a later visit designates nothing by itself. */
   useEffect(() => dropPendingSeatConfirmOutside(project), [project]);
@@ -838,32 +646,17 @@ function ViewerApp() {
     });
   }, []);
   /* «Open Keys» from a place that asked for a key (docs/design/keys-settings.md
-     §4): the phone opens its menu sheet, and a desktop with the rail put away
-     brings the rail back, whose ⋯ menu then opens on «Keys». */
-  useEffect(() => onOpenKeys(() => {
-    if (isMobile) { if (mobileNav.getState().sheet !== "menu") mobileNav.openSheet("menu"); }
-    else setRailHidden(false);
-  }), [isMobile, mobileNav]);
+     §4): with the rail put away it comes back, whose ⋯ menu then opens on «Keys». */
+  useEffect(() => onOpenKeys(() => setRailHidden(false)), []);
 
   /* The overview board has no project view state to report: presence publishes
      the overview context/slice here, and ProjectDashboard takes over the moment
      a project opens. */
   useEffect(() => {
-    /* A screen over the phone's Overview is its project's dashboard, which
-       reports itself; the Overview reports again once ‹ brings it back. */
-    if (project !== OVERVIEW || liftedProject) return;
+    if (project !== OVERVIEW) return;
     viewBus.reportContext(OVERVIEW_CONTEXT);
     viewBus.reportSlice(OVERVIEW_SLICE);
-  }, [project, liftedProject]);
-
-  /* A tapped account badge (issue #229) opens the accounts surface. On the
-     phone the limits blocks live on the shell's Accounts & limits screen
-     (mobile v2 lane 1), so the request pushes that screen first; its
-     per-engine block then claims the retained request on mount. */
-  useEffect(() => {
-    if (!isMobile) return;
-    return onAccountPanelRequest(() => getMobileNav().push({ kind: "accounts" }));
-  }, [isMobile]);
+  }, [project]);
 
   /* A file open (overview card, deep link) becomes a column of its project.
      One deliberate gesture, one typed history entry: the card focus record
@@ -879,44 +672,12 @@ function ViewerApp() {
     [applyProject],
   );
 
-  /* A conversation opened over the phone's Overview (#2098): a card's row,
-     its sheet's «Open first agent», the ⚠ sheet, an arrival, an in-app link,
-     a search result, and a replay of any of those. It is a SCREEN pushed onto
-     the stack the operator is on,
-     full screen and never inside a card, and its own project's dashboard
-     draws it (see `liftedProject`), so ‹ lands on the screen under it and in
-     the end on the Overview. The screen's entry carries the conversation's
-     link and typed identity (the store writes both, #2105); the focus request
-     is what puts the conversation on its project's board for the screen to
-     show. */
-  const openOverOverview = useCallback((file: FileEntry, { catalog = false }: { catalog?: boolean } = {}) => {
-    const nav = mobileNav;
-    const onTop = topScreen(nav.getState());
-    const fileProject = projectKey(file);
-    setOpenedOverOverview((known) => (known.get(file.path) === fileProject ? known : new Map(known).set(file.path, fileProject)));
-    recordFocusNavigation(file, fileProject, { restore: true });
-    if (onTop.kind !== "chat" || onTop.id !== file.path) nav.push({ kind: "chat", id: file.path });
-    setPendingHash(null);
-    setStaleFocusNotice(false);
-    focusNonceRef.current += 1;
-    setFocusRequest({ path: file.path, nonce: focusNonceRef.current, catalog });
-  }, [mobileNav]);
-
   /* Full-catalog list/search rows can sit beyond the scheme window. Their path
      stays pinned for the displayed conversation so recurring polls preserve
      the node after the transient hash intent resolves. A conversation the
      plain catalog already carries is not pinned: the pin is a request scope of
      its own and brings the whole catalog down again. */
   const openPinnedFile = useCallback((file: FileEntry, hydrated = false) => {
-    /* On the phone's Overview every landing (a replay, a search result, a
-       pasted link, a catalog row) opens the conversation as a screen over it
-       and keeps the Overview, so ‹ comes back to it (#2098). */
-    if (overviewPhoneRef.current) {
-      setStaleFocusNotice(false);
-      dispatchCatalogPin({ kind: hydrated ? "resolve" : "open", path: file.path, conversationId: file.conversationId, unpinned: catalogHoldsWithoutPin(file, unpinnedPathsRef.current) });
-      openOverOverview(file, { catalog: true });
-      return;
-    }
     const key = projectKey(file);
     /* A resolution landing is the third exit for the not-found notice: the
        viewer is now showing a conversation, so the failure claim is over. */
@@ -931,44 +692,15 @@ function ViewerApp() {
     /* A hydrated open is the RESOLVER arriving (deep link, hashchange,
        popstate replay): it re-types the entry the tab is standing on and never
        pushes, so initial restoration adds no duplicate and a replay cannot
-       loop. A direct catalog click records the deliberate navigation. On the
-       phone the conversation's own screen is its entry, pushed over the place
-       the operator is (#2105); one in another project goes over that
-       project's board, and the entry the operator left stays under it. */
-    if (phoneRef.current.mobile && key !== phoneRef.current.project) getMobileNav().home();
+       loop. A direct catalog click records the deliberate navigation. */
     recordFocusNavigation(file, key, { restore: hydrated });
-  }, [openOverOverview]);
+  }, []);
 
   const openCatalogFile = useCallback((file: FileEntry) => {
     openPinnedFile(file);
     const hash = formatConversationHash(file);
     setPendingHash(parseConversationHash(hash));
   }, [openPinnedFile]);
-
-  /* Opening a global-search result (issue #1054). A selection carries only the
-     transcript path, so it enters the SAME resolver a deep link uses: the hash
-     assignment records the history entry and its hashchange drives resolution.
-     But the tab can already be standing on that exact `#f=` while the
-     conversation is NOT on screen, because plenty happens here without touching
-     the hash — the transcript ages out of the capped feed, the card is closed,
-     the board switches to List view. Assigning an unchanged hash fires no
-     hashchange, so in that case the intent is set directly; without it the
-     palette closed over a selection that never reopened, and "find, open,
-     continue" stopped at find. */
-  const openSearchResult = useCallback((transcriptPath: string) => {
-    const hash = transcriptFocusHash(transcriptPath);
-    /* On the phone the conversation's screen writes its own entry over the
-       place the palette was opened on (#2105); a hash of its own under that
-       screen would be a second entry for one open. */
-    if (location.hash !== hash && !phoneRef.current.mobile) {
-      location.hash = hash;
-      return;
-    }
-    setStaleFocusNotice(false);
-    dispatchCatalogPin({ kind: "release" });
-    setFocusRequest(null);
-    setPendingHash(parseConversationHash(hash));
-  }, []);
 
   /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
@@ -1055,10 +787,8 @@ function ViewerApp() {
      projection does not move when a report merely gets old, so without this
      tick an expired item would sit in the badge until an unrelated change. */
   const [clock, setClock] = useState(() => Date.now() / 1000);
-  /* A lane closed from the board is gone from its queue from the tap until its
-     close is answered (#1671), so the badge stops counting it on the same tap
-     that took the row away. */
-  const closingPipelines = useClosingPipelines();
+  /* No pipelines run in the lite build, so no lane is ever closing. */
+  const closingPipelines: readonly string[] = NO_CLOSING;
   /* The lanes parked on the operator ride in the same list as the
      conversations (#2129): the header's «Waiting N», the needs-you panel's
      rows and the phone's ⚠ badge all read `needsYou`, so the header counts the
@@ -1119,8 +849,8 @@ function ViewerApp() {
   /* The panel's and the sheet's sections follow the rail's project order, the
      rail's own summaries over the same inputs the rail is handed. */
   const railOrder = useMemo(
-    () => railProjectOrder(buildProjectSummaries(files, clock, workflows, projectCatalog, pipelines, projectDisplayNames, needsYouByProject, workingAgentCounts(files, clock)), crownedProjects, archivedProjects),
-    [files, clock, workflows, projectCatalog, pipelines, projectDisplayNames, needsYouByProject, crownedProjects, archivedProjects],
+    () => railProjectOrder(buildProjectSummaries(files, clock, projectCatalog, pipelines, projectDisplayNames, needsYouByProject, workingAgentCounts(files, clock)), crownedProjects, archivedProjects),
+    [files, clock, projectCatalog, pipelines, projectDisplayNames, needsYouByProject, crownedProjects, archivedProjects],
   );
   useEffect(() => {
     const expiries = attentionExpiries(files).filter((at) => at > clock);
@@ -1181,9 +911,9 @@ function ViewerApp() {
     const observer = new ResizeObserver(apply);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [isMobile, boardPane]);
-  const panelDocked = !isMobile && panelOpen && panelPlacement === "docked" && panelRoom(sharedWidth);
-  const panelFloating = !isMobile && panelOpen && !panelDocked;
+  }, [boardPane]);
+  const panelDocked = panelOpen && panelPlacement === "docked" && panelRoom(sharedWidth);
+  const panelFloating = panelOpen && !panelDocked;
   useLayoutEffect(() => {
     dockedRef.current = panelDocked;
   }, [panelDocked]);
@@ -1235,8 +965,8 @@ function ViewerApp() {
      mount over the Overview must not replay it. */
   useEffect(() => {
     /* eslint-disable-next-line react-hooks/set-state-in-effect -- the screen that asked is gone */
-    if (project === OVERVIEW && !liftedProject) setFocusRequest(null);
-  }, [project, liftedProject]);
+    if (project === OVERVIEW) setFocusRequest(null);
+  }, [project]);
 
   /* In-app conversation links (#1432 addendum): «Open conversation» chips on
      MCP call cards, «Open it on the board» in the orchestrator panel, the
@@ -1254,37 +984,14 @@ function ViewerApp() {
      cannot name — beyond the capped feed, or not scanned yet — falls through
      to the browser, and the cold resolver path handles it exactly as before. */
   const openLinkedFile = useCallback((file: FileEntry) => {
-    /* Over the phone's Overview a link opens its conversation over it (#2098). */
-    if (overviewPhoneRef.current) {
-      openOverOverview(file);
-      return;
-    }
     const key = projectKey(file);
     if (key !== project) applyProject(key);
     requestFocus(file.path);
-  }, [project, applyProject, requestFocus, openOverOverview]);
+  }, [project, applyProject, requestFocus]);
   const linkResolveRef = useRef({ allFiles, conversationAliases, launchRoutes });
   useEffect(() => {
     linkResolveRef.current = { allFiles, conversationAliases, launchRoutes };
   }, [allFiles, conversationAliases, launchRoutes]);
-  /* On the phone every in-app conversation link opens through the store
-     (#2105), whether or not the tab knows its target yet: a known one opens in
-     place, and one beyond the payload goes to the resolver as a pinned intent,
-     the way a search result does — never through a hash of its own, which
-     would be a history entry the store did not write (a sheet closed by the
-     same tap would stay under it). */
-  const openConversationIntent = useCallback((intent: ConversationHash) => {
-    const known = linkResolveRef.current;
-    const hit = resolveConversationTarget(known.allFiles, intent, known.conversationAliases, known.launchRoutes);
-    if (hit) {
-      openLinkedFile(hit);
-      return;
-    }
-    setStaleFocusNotice(false);
-    dispatchCatalogPin({ kind: "release" });
-    setFocusRequest(null);
-    setPendingHash(intent);
-  }, [openLinkedFile]);
   useEffect(() => {
     const onClick = (event: MouseEvent) => {
       if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -1296,11 +1003,6 @@ function ViewerApp() {
       const windowTarget = anchor.getAttribute("target");
       if (windowTarget && windowTarget !== "_self") return;
       const intent = parseConversationHash(href);
-      if (phoneRef.current.mobile && (intent.conversationId || intent.filePath)) {
-        event.preventDefault();
-        openConversationIntent(intent);
-        return;
-      }
       const known = linkResolveRef.current;
       const hit = resolveConversationTarget(known.allFiles, intent, known.conversationAliases, known.launchRoutes);
       if (!hit) return;
@@ -1309,25 +1011,7 @@ function ViewerApp() {
     };
     document.addEventListener("click", onClick, true);
     return () => document.removeEventListener("click", onClick, true);
-  }, [openLinkedFile, openConversationIntent]);
-  /* A component that navigates by the app's own fragment (a menu row, a
-     banner, a project's archive) asks through `navigateToFragment`; on the
-     phone that is served here, so the store writes the one entry (#2105). */
-  useEffect(() => {
-    if (!isMobile) return;
-    return setFragmentNavigator((hash) => {
-      const intent = parseConversationHash(hash);
-      if (intent.conversationId || intent.filePath) {
-        openConversationIntent(intent);
-        return true;
-      }
-      if (intent.project) {
-        selectProject(intent.project);
-        return true;
-      }
-      return false;
-    });
-  }, [isMobile, openConversationIntent, selectProject]);
+  }, [openLinkedFile]);
   /* A notification the operator tapped (#2105): the service worker hands its
      link to the tab (`public/question-push-sw.js`), which opens it as any
      in-app link — one entry over the place the operator was — and says so;
@@ -1414,32 +1098,12 @@ function ViewerApp() {
      out without moving the pointer's neighbors (D12). */
   const cycleRef = useRef<string | null>(null);
 
-  /* The phone's slice of the queue: the current project's items. N does not use it
-     (its order is src/fork/keys/waiting.ts). */
-  const projectEntries = useMemo(
-    () => (project === OVERVIEW ? [] : needsYou.filter((entry) => attentionEntryProject(entry) === project)),
+  /* The board's slice of the queue: on a project, its own items; on the
+     Overview, every project's. */
+  const shellQueueCount = useMemo(
+    () => (project === OVERVIEW ? needsYou.length : needsYou.filter((entry) => attentionEntryProject(entry) === project).length),
     [needsYou, project],
   );
-
-  /* The phone's ONE queue (mobile v2 §4.1, §4.6): the bar's badge counts it,
-     the sheet the badge opens lists it in rows, each opened by a tap and
-     cleared by its «Dismiss» or the header's «Dismiss all».
-     It is SCOPED to the project behind the badge — the board under the bar
-     shows one project, so counting every project's rows made the badge promise
-     items that screen could not reach. The all-projects screen has no project
-     behind the badge, so there the list stays the whole queue, and on the
-     phone's Overview the columns pin every project's parked lanes (#2098), so
-     the badge is the sum of the tabs' ⚠ marks.
-
-     Pipelines waiting on a decision are queue items like any other (§4.6), and
-     they come from the same pure answer the board's Needs-you section renders
-     (`needsDecisionPipelineRows`), so the count, the sheet and the rows under
-     it cannot disagree. It is a slice of the desktop island's list, so the
-     phone and the desktop cannot disagree either (#2129). */
-  const shellEntries = project === OVERVIEW ? needsYou : projectEntries;
-  const shellQueueCount = shellEntries.length;
-  /* The phone's «Готово» is the same slice, plus what belongs to no board. */
-  const shellDone = useMemo(() => (project === OVERVIEW ? doneItems : doneItems.filter((item) => item.project === null || item.project === project)), [doneItems, project]);
   /* The filter is offered while anything on the board on screen waits, a
      parked lane (#2129) included: that card is what stays lit. Scoped to the
      board, so it never offers to dim a board where nothing would stay lit.
@@ -1450,26 +1114,6 @@ function ViewerApp() {
   useEffect(() => {
     if (!needsOnlyAvailable) setNeedsOnly(false);
   }, [needsOnlyAvailable]);
-  /* An agent's request_attention on the phone (docs/design/needs-attention.md
-     §6): a dot on the ⚠ badge and a row in its sheet, never a move. Each row
-     names where it points, in the words the board uses for it. */
-  const phoneNotices = usePhoneNotices();
-  const noticeRows = useMemo<MobileNoticeRow[]>(() => phoneNotices.notices.map((notice) => {
-    const target = notice.target;
-    const firstLine = (text: string | undefined) => cleanTitle((text ?? "").split(/\r?\n/, 1)[0] ?? "", 90);
-    const title = target.kind === "conversation"
-      ? cleanTitle(allFiles.find((file) => file.path === target.path)?.title ?? "", 90) || t("notices.target.conversation")
-      : target.kind === "pipeline" || target.kind === "stage"
-        ? firstLine(pipelines.find((pipeline) => pipeline.id === target.pipelineId)?.task) || t("notices.target.pipeline")
-        : target.kind === "task"
-          ? firstLine(tasks.find((task) => task.id === target.taskId)?.text) || t("notices.target.task")
-          : t("notices.target.board");
-    const by = notice.raisedBy?.kind === "manager" ? t("notices.byOrchestrator")
-      : notice.raisedBy?.kind === "gateway" ? t("notices.byAssistant")
-        : notice.raisedBy?.role ? roleNameById(t, notice.raisedBy.role) : t("notices.byAgent");
-    return { notice, target: title, by };
-  }), [phoneNotices.notices, allFiles, pipelines, tasks, t]);
-
   /* Where a desktop queue entry opens, switching the project first when it
      lives in another one: a conversation in its reader, and a lane on the
      card that holds it (#2129), which the board finds by the lane's own key
@@ -1516,9 +1160,6 @@ function ViewerApp() {
   );
 
   useEffect(() => {
-    /* N and F are desktop keys (D4/D6): a phone has no hardware keys, and the
-       filter has its own funnel in the ⚠ sheet there. */
-    if (isMobile) return;
     /* One guard for the single keys, shared with the board: src/fork/keys/guard.ts.
        A focused button does not silence them; a field, a dialog or an open menu does. */
     const onDown = (event: KeyboardEvent) => {
@@ -1541,16 +1182,11 @@ function ViewerApp() {
            browser binds no bare letter. */
         event.preventDefault();
         toggleRail();
-      } else if (isKey(event, "/")) {
-        /* No Ctrl/Cmd chord: this app has none, and the shared guard already
-           keeps the key quiet inside the search field itself. */
-        event.preventDefault();
-        openSearch();
       }
     };
     window.addEventListener("keydown", onDown);
     return () => window.removeEventListener("keydown", onDown);
-  }, [isMobile, needsYou, project, railOrder, panelFloating, setPanelOpen, needsOnlyAvailable, openAttentionEntry, openSearch, toggleRail]);
+  }, [needsYou, project, railOrder, panelFloating, setPanelOpen, needsOnlyAvailable, openAttentionEntry, toggleRail]);
 
   /* A panel row's click is a deliberate act that may switch the project; the
      focus hand-off glides the board to the node. A
@@ -1735,142 +1371,21 @@ function ViewerApp() {
     [needsOnlyAvailable, needsOnlyActive],
   );
 
-  /* The phone shell's host (mobile v2 lane 1): the queue count for the bar's
-     badge, the arrival for the banner slot (below the runtime states, which
-     outrank it, and dropped on the board, where the queue is the first section
-     and the badge carries the count), the search palette, and the two sheets
-     the Viewer owns — the project switcher the title cell opens (it replaced
-     the drawer and the hamburger) and the Needs-you queue the badge opens over
-     whichever screen is showing. Memoized because ProjectDashboard is memo'd
-     and a fresh object per render would re-render it on every poll. */
-  const mobileShell = useMemo<MobileShellHost | null>(() => {
-    if (!isMobile) return null;
-    /* A notice goes where it points, on the stack the operator is on: nothing
-       moved them there, so ‹ comes straight back. */
-    const openNotice = (notice: AttentionNotice, close: () => void) => {
-      close();
-      const target = notice.target;
-      if (target.kind === "conversation") {
-        const file = allFiles.find((entry) => entry.path === target.path);
-        if (file) {
-          if (project === OVERVIEW) openOverOverview(file);
-          else openFile(file);
-        }
-      } else if (target.kind === "pipeline" || target.kind === "stage") {
-        mobileNav.push({ kind: "pipeline", id: target.pipelineId });
-      } else if (target.kind === "task") {
-        mobileNav.push({ kind: "task", id: target.taskId });
-      }
-    };
-    return {
-      attentionCount: shellQueueCount + shellDone.length,
-      noticeDot: phoneNotices.unseen,
-      filterActive: needsOnly && needsOnlyAvailable,
-      arrival: toastFile ? (
-        <AttentionToast
-          file={toastFile}
-          mobile
-          onOpen={() => {
-            if (project === OVERVIEW) openOverOverview(toastFile);
-            else openFile(toastFile);
-            setToastPath(null);
-          }}
-          onDismiss={() => setToastPath(null)}
-        />
-      ) : null,
-      workspaceEyebrow,
-      renderSheet: (name, close) => {
-        if (name === "projects") {
-          return (
-            <MobileProjectSheet
-              files={files}
-              projectCatalog={railCatalog}
-              projectDisplayNames={projectDisplayNames}
-              pipelines={pipelines}
-              workflows={workflows}
-              archivedProjects={archivedProjects}
-              crownedProjects={crownedProjects}
-              selected={project}
-              now={clock}
-              needsYouCounts={needsYouByProject}
-              loaded={loaded}
-              catalogFailures={catalogFailures}
-              onSelect={selectProject}
-              onCreateProject={createProject}
-              onClose={close}
-              workspace={workspaceState}
-              actions={projectRowActions}
-              onToggleCrown={toggleCrown}
-              projectCwds={projectCwds}
-            />
-          );
-        }
-        if (name === "attention") {
-          /* The Needs-you sheet (lane 8): the one list above, its rows opening
-             through the same hand-off a panel click performs. A pipeline row
-             opens the pipeline screen (lane 7) on the same stack the board is
-             on, so ‹ leaves the way the operator came in. */
-          return (
-            <MobileAttentionSheet
-              entries={shellEntries}
-              now={clock}
-              pipelines={pipelines}
-              projectNames={projectDisplayNames}
-              current={project === OVERVIEW ? null : project}
-              order={railOrder}
-              /* Over the Overview a row opens as a screen on its stack, as its
-                 cards do (#2098); a project's own board focuses in place. */
-              onOpenConversation={project === OVERVIEW ? (item) => {
-                close();
-                cycleRef.current = item.id;
-                openOverOverview(item.file);
-              } : (item) => {
-                /* The conversation's screen takes the sheet's entry. */
-                close();
-                jumpToItem(item);
-              }}
-              onOpenPipeline={(row) => {
-                close();
-                /* Over the Overview a lane of any project goes on top of the
-                   screen the operator is on and its own project's dashboard
-                   draws it; ‹ comes back to that screen. */
-                mobileNav.push({ kind: "pipeline", id: row.id });
-              }}
-              onOpenPrototype={(notice) => {
-                close();
-                openPrototypeEntry(notice);
-              }}
-              onClose={close}
-              notices={noticeRows}
-              onOpenNotice={(notice) => openNotice(notice, close)}
-              onClearNotice={clearNotice}
-              onNoticesSeen={markNoticesSeen}
-              filterActive={needsOnly}
-              onToggleFilter={needsOnlyAvailable ? () => setNeedsOnly((value) => !value) : undefined}
-              done={shellDone}
-            />
-          );
-        }
-        return null;
-      },
-    };
-  }, [isMobile, shellEntries, shellDone, toastFile, openFile, openOverOverview, mobileNav, files, allFiles, railCatalog, projectDisplayNames, pipelines, workflows, archivedProjects, crownedProjects, project, clock, needsYouByProject, loaded, catalogFailures, selectProject, createProject, projectRowActions, toggleCrown, projectCwds, jumpToItem, openPrototypeEntry, phoneNotices.unseen, noticeRows, railOrder, needsOnly, needsOnlyAvailable, workspaceState, workspaceEyebrow]);
-
   const shell = (
     <div className="flex h-full">
       {reloadTo ? <div data-release-reload="" role="status" className="fixed left-1/2 top-16 z-50 flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-wrap items-center gap-2 rounded-[8px] border border-accent bg-card px-3 py-2 text-ui text-primary shadow-2">
         <span>{t("selfUpdate.reconnect.newVersion", { sha: reloadTo })}</span>
         <button type="button" className="rounded-[8px] bg-brand px-3 py-1.5 font-semibold text-on-brand pointer-coarse:min-h-11" onClick={() => window.location.reload()}>{t("selfUpdate.reconnect.reload")}</button>
       </div> : null}
-      {isMobile || railHidden ? null : (
-        <ProjectRail onHide={toggleRail} files={files} projectCatalog={railCatalog} projectDisplayNames={projectDisplayNames} pipelines={pipelines} workflows={workflows} archivedProjects={archivedProjects} crownedProjects={crownedProjects} selected={project} now={clock} needsYouCounts={needsYouByProject} loaded={loaded} catalogFailures={catalogFailures} onSelect={selectProject} onToggleCrown={toggleCrown} onCreateProject={createProject} workspace={workspaceState} actions={projectRowActions} projectCwds={projectCwds} />
+      {railHidden ? null : (
+        <ProjectRail onHide={toggleRail} files={files} projectCatalog={railCatalog} projectDisplayNames={projectDisplayNames} pipelines={pipelines} archivedProjects={archivedProjects} crownedProjects={crownedProjects} selected={project} now={clock} needsYouCounts={needsYouByProject} loaded={loaded} catalogFailures={catalogFailures} onSelect={selectProject} onToggleCrown={toggleCrown} onCreateProject={createProject} workspace={workspaceState} actions={projectRowActions} projectCwds={projectCwds} />
       )}
       {/* Hidden rail (issue #1819): one small control at the top-left edge of
           the main area brings it back, and nothing else of the rail is left on
           screen. It is a flex sibling of its own, ahead of the dock and the
           board, so it can never sit over the board header's first control or
           over the orchestrator dock. */}
-      {!isMobile && railHidden ? (
+      {railHidden ? (
         <div className="flex shrink-0 flex-col items-center px-1 pt-1.5">
           <button
             type="button"
@@ -1886,10 +1401,9 @@ function ViewerApp() {
       ) : null}
       {/* PUSHED INTO the layout, never over it (PRD #976 decision 1): the dock
           is a flex sibling between the rail and the board, so the board keeps
-          the rest of the row instead of being covered. Desktop only — the phone
-          reaches the same orchestrator through slice C (#979) — and never on
-          the Overview, which is not a project and so has no seat. */}
-      {!isMobile && orchestratorOpen && !kanbanFace && project !== OVERVIEW && !relayIdOfChatsProject(project) ? (
+          the rest of the row instead of being covered. Never on the Overview,
+          which is not a project and so has no seat. */}
+      {orchestratorOpen && !kanbanFace && project !== OVERVIEW ? (
         <OrchestratorDock
           project={project}
           projectName={projectTitle(project, projectDisplayNames[project], cachedProjectName(project)) ?? (loaded ? t("dash.projectUnnamed") : "…")}
@@ -1898,28 +1412,17 @@ function ViewerApp() {
           onClose={toggleOrchestrator}
         />
       ) : null}
-      {/* On the phone a screen enters with a 24 px slide (`starting:translate-x-6`).
-          A screen mounted fresh, such as a project's screen opened over the
-          Overview (#2098), slides in with no ancestor clipping it, and Chrome's
-          mobile layout widened the layout viewport to fit the slide: at 390 × 667
-          `innerHeight` read 709 against a 667 px visual viewport, the
-          conversation took the difference for an open keyboard, and 42 px of
-          empty band stayed under its composer. Clipping the slide here keeps the
-          page the phone's width. */}
-      <main ref={mainRef} data-needs-only={needsOnly && needsOnlyAvailable ? "" : undefined} className={`flex min-w-0 flex-1 flex-col${isMobile ? " overflow-x-clip" : ""}`}>
-        {/* Desktop: the corner attention anchor — the badge pill sits where the
-            toast appears, so a new toast visually docks into it (D7). On the
-            phone the badge lives in the board header and the toast docks in flow
-            below (see the mobile banner), so this fixed anchor is desktop-only. */}
+      <main ref={mainRef} data-needs-only={needsOnly && needsOnlyAvailable ? "" : undefined} className="flex min-w-0 flex-1 flex-col">
+        {/* The corner attention anchor — the badge pill sits where the toast
+            appears, so a new toast visually docks into it (D7). */}
         <BoardPaneProvider onPane={setBoardPane}>
-        <BarNeedsFilterProvider value={isMobile ? null : barNeedsFilter}>
-        <BarIslandProvider island={isMobile ? null : (inRow) => {
+        <BarNeedsFilterProvider value={barNeedsFilter}>
+        <BarIslandProvider island={(inRow) => {
           /* A floating panel hangs where the toast would, and already lists
              what the toast announces. */
           const toast = toastFile && !panelFloating ? (
             <AttentionToast
               file={toastFile}
-              mobile={false}
               onOpen={() => {
                 openFile(toastFile);
                 setToastPath(null);
@@ -1953,8 +1456,7 @@ function ViewerApp() {
           }
           /* With no bar slot the island is fixed to the corner. The Overview
              keeps its 40px title row above its board bar, so top-12 parks it
-             in that bar's reserve, clear of the row; a leaf with no bar at
-             all (the relay's chats) keeps it at the top. */
+             in that bar's reserve, clear of the row. */
           return (
             <div
               className={`pointer-events-none fixed ${project === OVERVIEW ? "top-12 gap-2" : "top-2 gap-4"} z-50 flex flex-col items-end text-[15px] leading-normal`}
@@ -1965,67 +1467,51 @@ function ViewerApp() {
             </div>
           );
         }}>
-        {relayIdOfChatsProject(project) && !liftedProject ? (
-          <RelayChatsView relayId={relayIdOfChatsProject(project)!} payload={relayChats} mobileShell={mobileShell} />
-        ) : project === OVERVIEW && !liftedProject ? (
+        {project === OVERVIEW ? (
           <OverviewBoard
             files={files}
             projectCatalog={projectCatalog}
             projectDisplayNames={projectDisplayNames}
             pipelines={pipelines}
-            workflows={workflows}
             archivedProjects={archivedProjects}
             /* The Overview draws the kanban board over every project (#1820).
                Its inputs are the ones this component already polls — one
-               tasks payload for every project, the resolved flows, the
-               pipelines — so the page adds no request and no loop. */
+               tasks payload for every project and the pipelines — so the page
+               adds no request and no loop. */
             tasks={tasks}
-            flows={flows}
             loaded={loaded}
             cached={cached}
-            placesKnown={loaded && scopeCertified && !pendingHash}
             now={clock}
             needsYouCounts={needsYouByProject}
             catalogFailures={catalogFailures}
             onSelectProject={selectProject}
-            onOpenSearch={openSearch}
-            mobileShell={mobileShell}
-            onOpenConversation={openOverOverview}
             workspace={workspaceState}
           />
         ) : (
           <ProjectDashboard
             files={dashboardFiles}
-            flows={flows}
-            pipelines={pipelines}
-            pipelinesError={pipelinesError}
-            workflows={workflows}
             tasks={tasks}
-            conversationAliases={conversationAliases}
             projectCatalog={projectCatalog}
-            projectName={projectDisplayNames[dashboardProject]}
-            projectCwd={projectCwds[dashboardProject]}
-            project={dashboardProject}
+            projectName={projectDisplayNames[project]}
+            projectCwd={projectCwds[project]}
+            project={project}
             loaded={loaded}
             cached={cached}
             catalogFailures={catalogFailures}
             openNonce={openNonce}
             focusRequest={focusRequest?.catalog && catalogPin?.path !== focusRequest.path ? null : focusRequest}
             placeRequest={placeRequest}
-            archived={archivedProjects.has(dashboardProject)}
-            catalogKnown={catalogProjects.has(dashboardProject)}
-            catalogConversationCount={catalogConversationCounts.get(dashboardProject) ?? 0}
+            archived={archivedProjects.has(project)}
+            catalogKnown={catalogProjects.has(project)}
+            catalogConversationCount={catalogConversationCounts.get(project) ?? 0}
             onArchive={archiveProject}
             onUnarchive={unarchiveProject}
-            onOpenSearch={openSearch}
-            mobileShell={mobileShell}
             orchestratorPanelOpen={orchestratorOpen}
-            onToggleOrchestratorPanel={isMobile ? undefined : toggleOrchestrator}
+            onToggleOrchestratorPanel={toggleOrchestrator}
             onKanbanFace={setKanbanFace}
             onUserNavigate={cancelPendingIntent}
             onOpenCatalogFile={openCatalogFile}
             onCloseFile={releaseCatalogFile}
-            onOpenElsewhere={isMobile ? openPhoneScreenElsewhere : undefined}
           />
         )}
         </BarIslandProvider>
@@ -2038,18 +1524,16 @@ function ViewerApp() {
           reconnecting / degraded / offline. Renders nothing while slice-one is
           disabled, so on the landing page it is inert. Docked bottom-left, clear
           of the bottom-right CornerStatus and the top-right attention anchor. */}
-      {isMobile ? null : <ConnectionPill />}
+      <ConnectionPill />
       <DeploymentStatusPill />
       {/* #688: polls the attention record for this device and renders the
           root agent's focus handoff when there is one to answer. Renders
           nothing at all the rest of the time. */}
-      <AttentionHost mobile={isMobile} />
-      <ReviewHistoryHost files={allFiles} />
+      <AttentionHost mobile={false} />
       {/* A short toast for each event sound that plays, beside the needs-you
-          chip. Fixed at the toast layer so an opened task does not cover it;
-          nothing mounts on the phone. */}
+          chip. Fixed at the toast layer so an opened task does not cover it. */}
       <SoundCaptions
-        mobile={isMobile}
+        mobile={false}
         right={panelDocked ? PANEL_WIDTH + 16 : 16}
         hidden={panelFloating}
         suppressPath={toastFile && !panelFloating ? toastFile.path : null}
@@ -2058,54 +1542,27 @@ function ViewerApp() {
       />
       {/* A task's prototype review, opened from its card or from the orchestrator's notice. */}
       <PrototypeReviewHost tasks={tasks} seatDecisions={seatDecisions} />
-      {/* #1054: the global "find my messages" palette. Mounted here so one
-          surface serves every board and both form factors; it renders nothing
-          until the header button or `/` opens it, and a selected row leaves
-          through the app's own `#f=` deep link so the conversation opens in the
-          standard surface with its composer. */}
-      {(isMobile ? phoneSheet === "search" : searchOpen) ? <GlobalSearch mobile={isMobile} onClose={closeSearch} onOpen={openSearchResult} /> : null}
       {/* #875: the ONE document preview surface. Transcript artifact links
           publish to its bus from anywhere in the feed; it renders nothing until
           one opens, and its state is pure same-document React state — no hash,
           no history entry, no snapshot. */}
-      <ArtifactPreviewHost mobile={isMobile} />
+      <ArtifactPreviewHost mobile={false} />
       {/* #1876: the setup guide. Opens by itself on a first run and from the
           menus' "Setup guide" and "Agent mapping" rows. */}
       <OnboardingHost projects={guideProjects} currentProject={project === OVERVIEW ? null : project} onCreateProject={createProject} />
       {/* #2166 §3.8: the interface walk, once when the first seat turns live and from the menu's "Interface walk". */}
-      <OnboardingWalk project={project === OVERVIEW ? null : project} projectCwd={project === OVERVIEW ? undefined : projectCwds[project]} mobile={isMobile} />
+      <OnboardingWalk project={project === OVERVIEW ? null : project} projectCwd={project === OVERVIEW ? undefined : projectCwds[project]} mobile={false} />
       {/* #2007: the Update surface, opened from the menus' "Update" row. */}
       <SelfUpdateHost />
       <LinkedSettingsHost />
       <TelemetrySettingsHost />
-      {isMobile ? null : <ForkKeysHost />}
-      {isMobile ? null : <EntityFragmentHost loaded={loaded} tasks={tasks} pipelines={pipelines} />}
-      {isMobile ? null : <CommandPalette project={project} loaded={loaded} catalog={railCatalog} names={projectDisplayNames} order={railOrder} archived={archivedProjects} tasks={tasks} files={files} needsYou={needsYou} now={clock} railHidden={railHidden} panelOpen={panelOpen} onOpenEntry={openAttentionEntry} onToggleRail={toggleRail} onTogglePanel={() => setPanelOpen((v) => !v)} onOpenSearch={openSearch} />}
+      <ForkKeysHost />
+      <EntityFragmentHost loaded={loaded} tasks={tasks} pipelines={pipelines} />
+      <CommandPalette project={project} loaded={loaded} catalog={railCatalog} names={projectDisplayNames} order={railOrder} archived={archivedProjects} tasks={tasks} files={files} needsYou={needsYou} now={clock} railHidden={railHidden} panelOpen={panelOpen} onOpenEntry={openAttentionEntry} onToggleRail={toggleRail} onTogglePanel={() => setPanelOpen((v) => !v)} />
       {/* Role memory's rules window, opened from the board's ⋯ and from a stage report's rule line. */}
       <LearnedRulesWindowHost />
-      {/* #2519: the voice companion's settings, from the desktop menu's Settings page and the companion's own notice. */}
-      <VoiceCompanionSettingsHost />
-      <ExternalRelaySettingsHost />
-      {/* #691: the ONE voice conversation panel, portalled into the card's dock
-          slot or the floating PiP window. Mounted here rather than in the card
-          because the card unmounts on board navigation while the call keeps
-          running. Renders nothing until a call starts. */}
-      <VoicePipHost mobile={isMobile} />
-      {/* #691 §4: the manager→call report relay, on its own mount because its
-          lifetime is the call's, never the floating window's. */}
-      <VoiceBridgeRelayHost />
-      {/* #691 hoist: the owner of every conversation card's composer machinery.
-          Cards publish a place; the composer's lifetimes (dictation, attachment
-          object URLs, outbox) live here and survive the card unmounting mid-call. */}
-      <VoiceComposerHost files={allFiles} />
-      {/* #2519: the floating voice companion; on the phone its head
-          (docs/design/phone-voice-head-build.md). Nothing is mounted until the
-          operator turns it on in the settings. It talks about the project in view,
-          on the phone the project of the screen on top, and stays mounted across
-          screens and sheets; a tap on Talk is the only thing that starts a conversation. */}
-      <VoiceCompanionHost project={dashboardProject === OVERVIEW ? null : dashboardProject} mobile={isMobile} />
-      {/* A voice timer's toast shows on every screen. ProjectDashboard mounts its own host; these screens have none. */}
-      {!liftedProject && (project === OVERVIEW || relayIdOfChatsProject(project)) ? <TaskToastHost floating /> : null}
+      {/* A timer's toast shows on every screen. ProjectDashboard mounts its own host; the Overview has none. */}
+      {project === OVERVIEW ? <TaskToastHost floating /> : null}
       {/* Staging instances (#659) announce themselves on every device; prod
           renders nothing. Top-center, clear of both corner anchors. */}
       <StagingBadge />
@@ -2151,9 +1608,7 @@ function ViewerApp() {
      and its context consumers only, never the board. */
   return (
     <KeepAwakeProvider>
-      <WorkLinksProvider value={workLinks}>
-        <ServerReachProvider value={reach}>{shell}</ServerReachProvider>
-      </WorkLinksProvider>
+      <ServerReachProvider value={reach}>{shell}</ServerReachProvider>
     </KeepAwakeProvider>
   );
 }

@@ -125,7 +125,7 @@ test("the in-memory list filters and answers priority the same way", async () =>
     { id: "t-normal", project: "memory", status: "inbox", placement: "unplaced", text: "Normal", assignments: [], updatedAt: "2026-09-25T10:00:02.000Z" },
     { id: "t-low", project: "memory", status: "inbox", placement: "unplaced", text: "Low", priority: "low", assignments: [], updatedAt: "2026-09-25T10:00:01.000Z" },
   ];
-  const bindings = viewerMcpBindings(undefined, undefined, { loadTasks: () => tasks, getPipelines: () => ({ pipelines: [] }) } as never);
+  const bindings = viewerMcpBindings(undefined, undefined, { loadTasks: () => tasks, listPipelineRecords: () => [] } as never);
   const list = async (args: Record<string, unknown>) => ((await bindings.list_tasks({ clientRequestId: `memory-${Math.random()}`, project: "memory", ...args })) as { tasks: Row[] }).tasks;
   expect((await list({})).map((row) => [row.id, row.priority ?? null])).toEqual([["t-high", "high"], ["t-normal", null], ["t-low", "low"]]);
   expect((await list({ priority: "low" })).map((row) => row.id)).toEqual(["t-low"]);

@@ -38,7 +38,8 @@ export async function setWorkspaceDefaults(store: TeamStore, actor: Member, id: 
   requireWorkspaceManager(store, actor, id);
   // Keep bot startup out of account/default reads. Only a report-chat write
   // needs its posting catalog; recheck membership after loading it.
-  const chats = value.reportChat ? (await import("@/lib/telegram/bot/service")).telegramBotService().listChats().chats : [];
+  // Telegram is removed in lite: no chat is known, so a report chat is refused.
+  const chats: { chat?: string; chatId: string; alias?: string; username?: string; postAllowed?: boolean; isForum?: boolean }[] = [];
   return store.transaction(() => {
     requireWorkspaceManager(store, actor, id);
     if (value.reportChat) {

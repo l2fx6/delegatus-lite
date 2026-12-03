@@ -17,7 +17,6 @@ function board(catalogFailures: number) {
       files={[]}
       projectCatalog={[]}
       pipelines={[]}
-      workflows={[]}
       archivedProjects={new Set()}
       now={2_000}
       catalogFailures={catalogFailures}

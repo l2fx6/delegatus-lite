@@ -73,9 +73,6 @@ import { RawLineProvider, type RawLineLookup } from "./feed/rawLine";
 import { ResponseDuration } from "./feed/ResponseDuration";
 import { BoundedLru, firstRowPastTop, readingRows } from "./feed/scrollMemory";
 import { ConversationAttention } from "./runtime/ConversationAttention";
-import { conversationSpeech, ownConversationFeed, SpeechScope } from "./feed/conversationSpeech";
-import { answerFragmentOffset, createSpeakableAnswerResolver, visibleSpeakableAnswer } from "./feed/speakableAnswer";
-import { measureVisibleAnswerRows, trackVisibleAnswerRows } from "./feed/visibleAnswerRows";
 import { isSubagent } from "./projectModel";
 import { restingDelta, tailPlan } from "./feedTopEdge";
 import { TaskHeader } from "./TaskHeader";
@@ -99,7 +96,7 @@ type ConversationRow =
       canonical: CanonicalMessage | null;
       responseDurationMs?: number;
     }
-  | { kind: "item"; live?: RuntimeLiveTurnItem; leads?: boolean; key: string; anchorKey?: string | null; item: FeedSnapshot["items"][number]["item"]; speakText?: string; speechIndex?: number; speakOffset?: number; speechId?: string; responseDurationMs?: number; resumes?: SeatResume }
+  | { kind: "item"; live?: RuntimeLiveTurnItem; leads?: boolean; key: string; anchorKey?: string | null; item: FeedSnapshot["items"][number]["item"]; responseDurationMs?: number; resumes?: SeatResume }
   | { kind: "launch"; key: "launch" }
   | { kind: "delta"; key: string; items: RuntimeLiveTurnItem[]; instant?: number | null; liveOrder?: number; leads?: boolean; resumes?: SeatResume }
   /* A seat deputy's block (docs/design/ghost-seat.md §6.1): pinned at its
@@ -113,8 +110,6 @@ type SeatResume = { ask: string | null };
 /* How many screens from the top the reader is when the next page of history
    starts loading, so the page is usually there before the top is. */
 const PREFETCH_SCREENS = 2;
-/* The fewest ms between two reads of which answer is on screen. */
-const SPEECH_MEASURE_GAP_MS = 120;
 /* Rows an older-history reveal mounts per animation frame. A step is
    RENDER_STEP rows; mounting them in one commit is a frame of 300 ms or more,
    and the reader scrolling up is looking at the rows the first few frames add. */
@@ -917,57 +912,6 @@ export function LogFeed({ file, showSvc, lineFilter, onStatus, paused, follow, s
   const feed = useMemo(() => splitInboxBatchFeed(unsplitFeed, id => provenanceLookup.inboxPartsFor?.(id)), [unsplitFeed, provenanceLookup]);
   const hiddenLocal = Math.max(0, feed.items.length - visibleCount);
   const visibleItems = hiddenLocal ? feed.items.slice(-visibleCount) : feed.items;
-  const visibleStartIndex = feed.items.length - visibleItems.length;
-  const answerFor = useMemo(() => createSpeakableAnswerResolver(feed.items), [feed.items, memoryKey, tailPath]);
-  const speechScope = file?.path;
-  useEffect(() => speechScope ? ownConversationFeed(speechScope) : undefined, [speechScope]);
-  /* The measure reads the feed and its resolver through refs and the effect is
-     keyed on the conversation alone: keyed on `feed.items` it was torn down and
-     rebuilt on every tail update, and each rebuild re-observed every row. */
-  const speechFeedRef = useRef({ items: feed.items, answerFor });
-  useLayoutEffect(() => { speechFeedRef.current = { items: feed.items, answerFor }; });
-  const speechMeasureRef = useRef<(() => void) | null>(null);
-  useEffect(() => {
-    const viewport = scroller.current;
-    if (!viewport || !speechScope) return;
-    const speech = conversationSpeech(speechScope);
-    const viewportOwner = Symbol("speech-viewport");
-    speech.setRoots(viewportOwner, (id) => Array.from(viewport.querySelectorAll<HTMLElement>("[data-tts-answer-id]")).filter((node) => node.getAttribute("data-tts-answer-id") === id).flatMap((node) => Array.from(node.querySelectorAll<HTMLElement>("[data-tts-body]"))));
-    let frame = 0;
-    let lastMeasured = -Infinity;
-    let wait = 0;
-    /* The speak button only has to name the answer in view, not follow it
-       frame by frame: while the reader flicks through history the measure
-       runs at most every SPEECH_MEASURE_GAP_MS, the first one at once and the
-       last one after the scroll rests, so a dense screen costs a frame in
-       eight instead of every one. */
-    const schedule = () => {
-      if (frame || wait) return;
-      const due = lastMeasured + SPEECH_MEASURE_GAP_MS - performance.now();
-      if (due > 0) wait = window.setTimeout(() => { wait = 0; frame = requestAnimationFrame(measure); }, due);
-      else frame = requestAnimationFrame(measure);
-    };
-    const rows = trackVisibleAnswerRows(viewport, schedule);
-    const measure = () => {
-      frame = 0;
-      lastMeasured = performance.now();
-      const box = viewport.getBoundingClientRect();
-      const clip = { left: Math.max(0, box.left), top: Math.max(0, box.top), right: Math.min(window.innerWidth, box.right), bottom: Math.min(window.innerHeight, box.bottom) };
-      if (clip.right <= clip.left || clip.bottom <= clip.top) { speech.selectFor(viewportOwner, null); return; }
-      const { items, answerFor: resolve } = speechFeedRef.current;
-      const visible = measureVisibleAnswerRows(rows, clip);
-      const answer = visibleSpeakableAnswer(items, visible, resolve);
-      speech.selectFor(viewportOwner, answer ? { id: answer.id, text: answer.text, area: visible.filter((fragment) => fragment.index >= answer.firstIndex && fragment.index <= answer.lastIndex).reduce((sum, fragment) => sum + fragment.area, 0), order: answer.firstIndex, roots: () => speech.rootsFor(answer.id) } : null);
-    };
-    speechMeasureRef.current = schedule;
-    viewport.addEventListener("scroll", schedule, { passive: true });
-    window.addEventListener("resize", schedule);
-    window.addEventListener("scroll", schedule, true);
-    const resize = new ResizeObserver(schedule); resize.observe(viewport);
-    schedule();
-    return () => { speechMeasureRef.current = null; cancelAnimationFrame(frame); window.clearTimeout(wait); rows.disconnect(); resize.disconnect(); speech.releaseViewport(viewportOwner); viewport.removeEventListener("scroll", schedule); window.removeEventListener("resize", schedule); window.removeEventListener("scroll", schedule, true); };
-  }, [speechScope]);
-  useEffect(() => { speechMeasureRef.current?.(); }, [feed.items, answerFor]);
 
   /* The image viewer steps through this conversation's pictures, all of them
      and in feed order, read from the records when it opens (#2144). */
@@ -1556,7 +1500,7 @@ export function LogFeed({ file, showSvc, lineFilter, onStatus, paused, follow, s
       hoisted.add(entry.id);
       return [{ kind: "message", key: `msg:${entry.id}`, entry, canonical: null } as ConversationRow];
     });
-    const rows: ConversationRow[] = visibleItems.flatMap(({ anchorKey, key, item, responseDurationMs, submissionDedup }, visibleIndex) => {
+    const rows: ConversationRow[] = visibleItems.flatMap(({ anchorKey, key, item, responseDurationMs, submissionDedup }) => {
       if (submissionDedup && withheldRecords.has(submissionDedup)) return [];
       if (holdsMandate && heldMandate && item === firstMandateRecord) return [{
         kind: "item", key, anchorKey,
@@ -1564,11 +1508,6 @@ export function LogFeed({ file, showSvc, lineFilter, onStatus, paused, follow, s
       } as ConversationRow];
       if (item.kind === "sysmsg" && item.deliveredMessage?.engineMessageId
         && withheldNativeRecords.has(item.deliveredMessage.engineMessageId)) return [];
-      const answer = answerFor(visibleStartIndex + visibleIndex);
-      const speakText = answer?.firstIndex === visibleStartIndex + visibleIndex ? answer.text : undefined;
-      const speechIndex = item.kind === "prose" ? visibleStartIndex + visibleIndex : undefined;
-      const speechId = answer && item.kind === "prose" ? `${item.engine}:${item.ts}:${feed.items[answer.firstIndex]!.key}` : undefined;
-      const speakOffset = answer && speechIndex !== undefined ? answerFragmentOffset(feed.items, speechIndex, answer) : undefined;
       const echoSourceId = anchorKey ?? `key:${key}`;
       const rowKey = item.kind === "user" ? messageRowKey(echoSourceId, key) : key;
       /* A record that carries no bubble of its own — a send that was nothing
@@ -1632,7 +1571,7 @@ export function LogFeed({ file, showSvc, lineFilter, onStatus, paused, follow, s
             entry: boundEntry,
             canonical: { text: canonicalText },
           } as ConversationRow,
-          { kind: "item", key: rowKey, anchorKey, item, speakText, speechIndex, speakOffset, speechId,
+          { kind: "item", key: rowKey, anchorKey, item,
             ...(responseDurationMs !== undefined ? { responseDurationMs } : {}) } as ConversationRow,
         ];
       }
@@ -1670,7 +1609,7 @@ export function LogFeed({ file, showSvc, lineFilter, onStatus, paused, follow, s
           ...(responseDurationMs !== undefined ? { responseDurationMs } : {}),
         } as ConversationRow];
       }
-      return [{ kind: "item", key: rowKey, anchorKey, item, speakText, speechIndex, speakOffset, speechId, ...(responseDurationMs !== undefined ? { responseDurationMs } : {}) } as ConversationRow];
+      return [{ kind: "item", key: rowKey, anchorKey, item, ...(responseDurationMs !== undefined ? { responseDurationMs } : {}) } as ConversationRow];
     });
     /* The seat's deputies: each block pinned after the last row dated at or
        before its start (docs/design/ghost-seat.md §6.1), then the tail as
@@ -1770,11 +1709,11 @@ export function LogFeed({ file, showSvc, lineFilter, onStatus, paused, follow, s
       }
     }
     return rows;
-    /* `messageRowKey`/`answerFor` are read, not depended on: both are pure
+    /* `messageRowKey` is read, not depended on: both are pure
        functions of the memos already named here. */
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visibleItems, visibleStartIndex, echoBindings, boundSubmissions, outbox, pendingOutbox, launch, memoryKey,
-    visibleLiveTurnItems, assistantHandoff, liveTail, answerFor, provenanceLookup, withheldRecords, withheldNativeRecords, deputies, holdsMandate, heldMandate, firstMandateRecord, mandateCard]);
+  }, [visibleItems, echoBindings, boundSubmissions, outbox, pendingOutbox, launch, memoryKey,
+    visibleLiveTurnItems, assistantHandoff, liveTail, provenanceLookup, withheldRecords, withheldNativeRecords, deputies, holdsMandate, heldMandate, firstMandateRecord, mandateCard]);
   /* What this feed is painting, so the composer's receipt stack knows which
      deliveries already have a row explaining them and stops repeating them.
      Read off the ROWS rather than off the queue, and including the rows the
@@ -2165,7 +2104,7 @@ export function LogFeed({ file, showSvc, lineFilter, onStatus, paused, follow, s
                   </div>
                 );
               }
-              const { anchorKey, item, responseDurationMs, speakText, speechIndex, speakOffset, speechId, resumes } = row;
+              const { anchorKey, item, responseDurationMs, resumes } = row;
               /* On the phone a prose row names its speaker in its own header,
                  so the continuation joins that header rather than stacking a
                  second name over it (ghost-seat.md §6.1). */
@@ -2189,9 +2128,6 @@ export function LogFeed({ file, showSvc, lineFilter, onStatus, paused, follow, s
                   data-own-message={!row.live && ownRecord(item, anchorKey ?? `key:${row.key}`) ? "" : undefined}
                   data-live-turn={row.live ? "" : undefined}
                   data-live-turn-item-id={row.live?.itemId ?? undefined}
-                  data-tts-answer-index={speechIndex}
-                  data-tts-answer-id={speechId}
-                  data-tts-offset={speakOffset}
                   data-feed-tool-sources={item.kind === "cmd-group" ? item.calls.map((call) => call.srcCall).join(" ")
                     : item.kind === "tool" ? String(item.srcCall) : undefined}
                   data-feed-source-id={"sourceId" in item ? item.sourceId : undefined}
@@ -2208,7 +2144,7 @@ export function LogFeed({ file, showSvc, lineFilter, onStatus, paused, follow, s
                     <MandateConversationContext.Provider value={memoryKey && row.key !== "held-mandate"
                       && !(tail.linesStart <= 0 && !tail.hasMore && row.key === firstMandateEntry?.key)
                       ? `${memoryKey}\0${row.key}` : memoryKey}>
-                    <SpeechScope.Provider value={file.path}>{item.kind === "raw" && item.processingError ? (
+                    {item.kind === "raw" && item.processingError ? (
                       <div role="alert" data-processing-error className="my-3 rounded-surface border border-danger/40 bg-danger-soft p-3 text-danger [overflow-wrap:anywhere]">
                         <p className="font-semibold">{t("feed.processingFailed")}</p>
                         <p className="mt-1 text-label">{t("feed.processingFailedRecord", { type: item.processingError.recordType })}</p>
@@ -2221,7 +2157,7 @@ export function LogFeed({ file, showSvc, lineFilter, onStatus, paused, follow, s
                         <StreamingMd text={row.live.text} streaming />
                         <span data-live-turn-caret="seat" className="ml-0.5 inline-block h-3.5 w-1.5 animate-pulse rounded-[2px] bg-accent align-text-bottom" aria-hidden />
                       </div>
-                    ) : <FeedItem item={item} speakText={speakText} speakId={speechId} resumesAsk={foldResumes ? resumes.ask : undefined} />}</SpeechScope.Provider>
+                    ) : <FeedItem item={item} resumesAsk={foldResumes ? resumes.ask : undefined} />}
                     </MandateConversationContext.Provider>
                   </GalleryOwnerProvider>
                   {responseDurationMs !== undefined ? <ResponseDuration durationMs={responseDurationMs} /> : null}

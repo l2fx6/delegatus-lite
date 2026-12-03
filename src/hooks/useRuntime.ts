@@ -21,7 +21,6 @@ import {
 } from "@/components/runtime/runtimeModel";
 
 import type { AttachmentDeliveryOutcome } from "@/lib/attachmentRetention";
-import type { Flow } from "@/lib/flows/types";
 import type { SelectedContextRef } from "@/lib/selection/selectedContext";
 
 import { awaitingReplies, type ReplyPolicy } from "@/lib/audio/fleetCues";
@@ -240,19 +239,6 @@ export function useRuntimeReceiptsForArtifact(path: string | null, conversationI
     const session = sessionForConversation(state.store.sessions, conversationId, path);
     return session?.recentReceipts ?? EMPTY_RECEIPTS;
   }, EMPTY_RECEIPTS);
-}
-
-/**
- * The runtime bus's copy of a flow, or null when the bus is off or doesn't
- * carry it. Event-driven flow progression (`flow.state`) lands here first;
- * consumers overlay it on the polled flow so the strip moves on each push
- * without waiting out the poll interval (bus revision wins — Fable precedence).
- */
-export function useRuntimeFlow(flowId: string | null): Flow | null {
-  return useRuntimeSelector(
-    (state) => (state.enabled && flowId ? state.store.flows[flowId] ?? null : null),
-    null,
-  );
 }
 
 /* ------------------------------------------------------------------ *

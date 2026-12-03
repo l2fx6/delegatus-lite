@@ -1,5 +1,4 @@
 import type { PrototypeCriticPass } from "./criticGate";
-import type { OwnerDestinationDetail } from "@/lib/externalRelay/ownerDestination";
 
 /** Client-safe contract shared by the task card, review and orchestrator pane. */
 export interface PrototypeFrameInput {
@@ -148,7 +147,7 @@ export interface PrototypeTelegramPost {
   at: string;
   reason?: string;
   /** The selection's privacy-safe subreason when reason is no_target. */
-  destinationDetail?: OwnerDestinationDetail;
+  destinationDetail?: "no_destination" | "destination_disabled" | "service_only" | "not_answered_by_owner";
 }
 export interface PrototypeMediaView extends PrototypeMedia { available: boolean; url: string | null }
 export interface PrototypeRoundView extends Omit<PrototypeReviewRound, "publicationKey" | "inputDigest" | "critic" | "nativeAssociation" | "decision" | "variants"> {

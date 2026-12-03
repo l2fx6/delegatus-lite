@@ -9,7 +9,6 @@ import type { AgentRegistry, RegistryConversation } from "@/lib/agent/registry";
 import { sessionKeyId, type SessionKey } from "@/lib/agent/sessionKey";
 import { findPipelineRecord, loadPipelinesForRetirement, pipelineRequiresNewerReader, PIPELINES_SCHEMA_VERSION } from "@/lib/pipelines/store";
 import type { ViewerConversationId } from "@/lib/accounts/migration/contracts";
-import { openRuntimeSwitch } from "@/lib/pipelines/runtimeSwitch";
 import { activeOrchestratorSeats } from "@/lib/orchestrator/seats";
 import { StructuredSendRefusedError, StructuredDispatchDeferredError, type EngineHost } from "./engineHost";
 import { delegatusMessageOrigin } from "./agentMessageAuthor";
@@ -98,8 +97,6 @@ async function runAccountCreditGuard(registry: AgentRegistry,
   const store = state.store;
   const blockedAccounts = new Set(registry.quotaObservations("codex")
     .filter(row => accountCreditGuardBlock("codex", row.accountId, row.limits)).map(row => row.accountId));
-  const headlessStop = blockedAccounts.size ? import("@/lib/flows/engine")
-    .then(({ enforceHeadlessAccountCreditGuard }) => enforceHeadlessAccountCreditGuard(registry, blockedAccounts)) : Promise.resolve();
   const stops = await Promise.allSettled([...hosts.map(async item => {
     if (item.key.engine !== "codex" || blockedAccounts.size === 0) return;
     const entry = registry.readOnlySnapshot().entries[sessionKeyId(item.key)];
@@ -111,7 +108,6 @@ async function runAccountCreditGuard(registry: AgentRegistry,
     /* Turbo's paid-credit approval covers this project's conversations on the named accounts only. */
     if (turboCreditExemptFor(conversationProjectKey(conversation.projectOwnership, generation.launchProfile), generation.accountId)) return;
     const owner = pipelineOwner(conversation.id, registry);
-    if (owner && openRuntimeSwitch(owner.attempt)) return;
     const reviewer = registry.conversationMemberships(conversation.id).some(membership => membership.kind === "flow" && membership.role === "reviewer");
     const seat = activeOrchestratorSeats().find(item => item.conversationId?.startsWith("conversation_")
       && registry.canonicalConversationId(item.conversationId as ViewerConversationId) === conversation.id);
@@ -141,7 +137,7 @@ async function runAccountCreditGuard(registry: AgentRegistry,
     }
     if (!stillBlocked()) return;
     if (!await stop(item.key, item.host)) throw new Error("paid-credit guard could not confirm host termination");
-  }), headlessStop]);
+  })]);
   const failures = stops.filter((result): result is PromiseRejectedResult => result.status === "rejected");
   if (failures.length) throw new AggregateError(failures.map(result => result.reason), "paid-credit guard termination remains pending");
   const { obligations: page, nextCursor, acknowledge } = await store.scanPage();
@@ -178,7 +174,7 @@ async function runAccountCreditGuard(registry: AgentRegistry,
       if (pipelineRequiresReaderUpgrade(conversation.id, registry)) return false;
       const current = pipelineOwner(conversation.id, registry);
       return !current || current.pipeline.state === "running" && !current.pipeline.closedAt
-        && !current.attempt.suspension && !openRuntimeSwitch(current.attempt);
+        && !current.attempt.suspension;
     };
     if (!eligible() || conversation.reconfigure?.status === "applying") continue;
     const custody = recoveryCustody(conversation);

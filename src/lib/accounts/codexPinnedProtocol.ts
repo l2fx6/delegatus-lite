@@ -62,8 +62,7 @@ export function installedCodexVersion(binary: string, env: NodeJS.ProcessEnv): s
 /** The route checks the same executable before reserving a new launch. */
 export async function preflightCodexProtocol(env: NodeJS.ProcessEnv): Promise<void> {
   const binary = process.env.LLV_CODEX_BINARY ?? "codex";
-  const { withCodexCliLaunch } = await import("@/lib/codexUpdate/installation");
-  await withViewerOperation("codex.protocol-admission", () => withCodexCliLaunch(binary, async () => {
+  await withViewerOperation("codex.protocol-admission", async () => {
     let stdout: string;
     try { stdout = await runCodexProbe(binary, ["--version"], env, 5_000, "--version", 4096); }
     catch (error) {
@@ -72,7 +71,7 @@ export async function preflightCodexProtocol(env: NodeJS.ProcessEnv): Promise<vo
     const version = /^codex-cli (\d+\.\d+\.\d+)\s*$/.exec(stdout)?.[1];
     if (!version) throw protocolAdmissionError("unknown", "cannot identify executable version with --version");
     await resolveCodexProtocol(version, binary, env);
-  }));
+  });
 }
 
 function methodSchema(schema: Schema, kind: string, method: string): Schema | undefined {

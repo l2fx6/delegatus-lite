@@ -36,7 +36,6 @@ import { mappingRowRefusal, type LaunchRuntime } from "@/lib/roles/sizing";
 import { loadRoleDefinitionsOrDefaults } from "@/lib/roles/store";
 import { MAX_STRUCTURED_TEXT_BYTES } from "@/lib/runtime/structuredContent";
 import { derivedSpawnTitle } from "@/lib/title";
-import { telegramSetUp } from "@/lib/telegram/launchReadiness";
 import { activeDrain } from "@/lib/selfUpdate/drain";
 import { launchHoldRefusal } from "@/lib/selfUpdate/launchHold";
 import { captureSeatAuthCredentialBaseline } from "@/lib/accounts/seatAuthCredentials";
@@ -1301,7 +1300,8 @@ async function runOrchestratorSeatRequest(
   /* A seat holds the grant wherever Telegram is set up, whatever its
      connection reads this minute: the launch repairs a connection that is down
      or starts without the tool, and the grant brings the tool back later. */
-  const telegramGrant = telegramSetUp();
+  // Telegram is not part of lite: a seat never holds the Telegram grant.
+  const telegramGrant = false;
   const begun = beginOrchestratorSeatIntent({
     project,
     mandate,

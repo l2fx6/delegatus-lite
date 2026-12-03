@@ -7,11 +7,7 @@ import { createPortal } from "react-dom";
 import { ImageGalleryProvider, Lightbox, type GalleryImage } from "@/components/feed/Lightbox";
 import { Check, CircleCheck, X } from "@/components/icons";
 import { Z } from "@/components/layers";
-import { MicButtonView } from "@/components/MicButton";
-import { MobileSheet } from "@/components/mobile/MobileSheet";
 import { useModalLayer } from "@/components/modalLayer";
-import { useDictation } from "@/hooks/useDictation";
-import { useIsMobile } from "@/hooks/useIsMobile";
 import { useOverlayEscape } from "@/hooks/useOverlayEscape";
 import { usePrototypeReview } from "@/hooks/usePrototypeReview";
 import { useLocale, type TFunction } from "@/lib/i18n";
@@ -23,7 +19,6 @@ import { normalizePrototypeAnswers, recommendedAnswers } from "@/lib/prototypeRe
 import { DecisionQuestions, selectPrototypeAnswer } from "./DecisionQuestions";
 import { currentDecisionDraft, forgetDecisionDraft, initialDraft, saveDecisionDraft, useStoredDecisionDrafts, type Draft } from "./decisionDrafts";
 import { markPrototypeReviewSeen } from "./prototypeReviewStore";
-import { PrototypeTelegramActions } from "./PrototypeTelegramActions";
 
 type Variant = PrototypeRoundView["variants"][number];
 type Frame = Variant["frames"][number];
@@ -124,13 +119,11 @@ export interface PrototypeReviewProps {
 
 /**
  * A task's prototype review: its variants with their pictures, pairs and
- * videos, the choice of one or several, the comment with the composer's
- * microphone, and the saved decision of this round and the earlier ones. A
- * dialog over the board on the desktop, a sheet on the phone.
+ * videos, the choice of one or several, the comment, and the saved decision
+ * of this round and the earlier ones, in a dialog over the board.
  */
 export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: PrototypeReviewProps) {
   const { t, locale } = useLocale();
-  const phone = useIsMobile();
   const review = usePrototypeReview(taskId, true);
   const { data } = review;
   const [picked, setPicked] = useState<string | null>(null);
@@ -144,13 +137,11 @@ export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: Protot
   const [viewer, setViewer] = useState<{ src: string; image: GalleryImage; gallery: GalleryImage[] } | null>(null);
   const [broken, setBroken] = useState<ReadonlySet<string>>(() => new Set());
   const [guard, setGuard] = useState(false);
-  const [voiceError, setVoiceError] = useState<string | null>(null);
   /* Superseded rounds the operator chose to decide anyway. */
   const [reopened, setReopened] = useState<ReadonlySet<string>>(() => new Set());
   const dialog = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const galleryRef = useRef<HTMLDivElement>(null);
-  const contextRef = useRef<HTMLDivElement>(null);
   const viewerTile = useRef<string | null>(null);
 
   const rounds = useMemo(() => data?.rounds ?? [], [data?.rounds]);
@@ -171,7 +162,7 @@ export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: Protot
   const open = Boolean(round && !round.decision && !round.hidden && !elsewhere && (!successor || reopened.has(round.id)));
   const drafts = useStoredDecisionDrafts(rounds);
   const draft = (roundId && drafts[roundId]) || initialDraft(round);
-  /* A round that left the read can still be written to by speech that began in it. */
+  /* A round that left the read can still be written to (a save in flight). */
   const known = useRef(new Map<string, PrototypeRoundView>());
   useEffect(() => { for (const entry of rounds) known.current.set(entry.id, entry); }, [rounds]);
   useEffect(() => {
@@ -192,43 +183,12 @@ export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: Protot
     galleryRef.current?.querySelector<HTMLElement>(`[data-prototype-group="${slides[next]!.variant.number}"]`)?.scrollIntoView({ block: "start" });
   }, [roundId, slides]);
 
-  /* The composer's dictation, as the composer wires it: a spoken segment is
-     appended to what is typed, and the transcript in flight overlays the
-     field until it lands. Speech belongs to the round it was started in: the
-     press on the microphone pins that round on the stage, and every word that
-     comes back, live or after the recording, is written into its comment. */
-  const speechRound = useRef<string | null>(null);
-  const insertSpoken = useCallback((spoken: string) => {
-    setDraft((held) => ({ ...held, comment: held.comment ? `${held.comment.trimEnd()} ${spoken}` : spoken }), speechRound.current ?? roundId);
-    setVoiceError(null);
-    setRejectAsked(false);
-    requestAnimationFrame(() => {
-      const element = field.current;
-      if (!element) return;
-      element.focus({ preventScroll: true });
-      element.setSelectionRange(element.value.length, element.value.length);
-      element.scrollTop = element.scrollHeight;
-    });
-  }, [setDraft, roundId]);
-  const dictation = useDictation({ onError: setVoiceError, onUnclaimedText: insertSpoken, onLiveCommit: insertSpoken });
-  const startSpeech = dictation.start;
-  const startDictation = useCallback(() => {
-    speechRound.current = roundId;
-    if (roundId) setPicked(roundId);
-    return startSpeech();
-  }, [roundId, startSpeech]);
-  const recording = dictation.phase === "rec";
-  /* From the press to the last word landing, no other round can be opened. */
-  const speaking = dictation.phase !== "idle" || Boolean(dictation.liveText);
-  const comment = dictation.liveText ? (draft.comment ? `${draft.comment.trimEnd()} ` : "") + dictation.liveText : draft.comment;
+  const comment = draft.comment;
 
-  /* Closing with a comment that was never saved asks first. Speech counts from
-     the tap on the microphone to the last word landing in the field: while it
-     is transcribed the field may be empty, and closing then would unmount the
-     review before the answer has anywhere to go. */
+  /* Closing with a comment that was never saved asks first. */
   const lost = unsavedRounds(rounds, drafts);
   const answersChanged = lost.answers.length > 0;
-  const unsaved = answersChanged || lost.comment.length > 0 || speaking;
+  const unsaved = answersChanged || lost.comment.length > 0;
   const discard = () => {
     for (const id of new Set([...lost.answers, ...lost.comment])) forgetDecisionDraft(id);
     onClose();
@@ -266,25 +226,6 @@ export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: Protot
     return () => window.removeEventListener("keydown", onKey, true);
   }, [viewer, guard, index, open, round, show, toggle]);
 
-  /* On the phone the shown variant's chip is brought into its row at a chip's
-     start, 16 px in from the edge, so the row never shows a chip cut through
-     its words on the left: the furthest such start that keeps the chip whole
-     on the left, the nearest one that shows it whole on the right. */
-  const chipRow = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const row = chipRow.current;
-    const chip = row?.querySelector<HTMLElement>("[aria-pressed='true']");
-    if (!row || !chip) return;
-    const inset = 16;
-    const own = row.getBoundingClientRect();
-    const place = (element: Element) => row.scrollLeft + element.getBoundingClientRect().left - own.left;
-    const left = place(chip);
-    const right = left + chip.getBoundingClientRect().width;
-    const limit = Math.min(row.scrollWidth - row.clientWidth, left - inset);
-    const starts = [...row.children].map((element) => Math.max(0, place(element) - inset)).filter((start) => start <= limit).sort((a, b) => a - b);
-    row.scrollLeft = starts.find((start) => right - start <= row.clientWidth - inset) ?? starts.at(-1) ?? 0;
-  }, [variant?.number, roundId]);
-
   useEffect(() => {
     const gallery = galleryRef.current;
     if (!gallery || typeof IntersectionObserver === "undefined") return;
@@ -294,22 +235,10 @@ export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: Protot
       const group = [...gallery.querySelectorAll<HTMLElement>("[data-prototype-group]")].find(g => visible.has(g));
       const at = slides.findIndex(of => of.variant.number === Number(group?.dataset.prototypeGroup));
       if (roundId && at >= 0) setActive(held => held[roundId] === at ? held : { ...held, [roundId]: at });
-    }, { root: phone ? gallery.closest("[data-mobile2-sheet-body]") : gallery, threshold: 0 });
+    }, { root: gallery, threshold: 0 });
     gallery.querySelectorAll("[data-prototype-group]").forEach(group => observer.observe(group));
     return () => observer.disconnect();
-  }, [roundId, slides, phone]);
-
-  useEffect(() => {
-    if (!phone) return;
-    const context = contextRef.current;
-    const gallery = galleryRef.current;
-    if (!context || !gallery) return;
-    const measure = () => gallery.style.setProperty("--prototype-context-height", `${context.offsetHeight + 8}px`);
-    measure();
-    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(measure);
-    observer?.observe(context);
-    return () => observer?.disconnect();
-  }, [phone, roundId]);
+  }, [roundId, slides]);
 
   const zoom = (media: PrototypeMediaView | undefined, of: Slide) => {
     if (!round || !media?.url) return;
@@ -334,7 +263,7 @@ export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: Protot
   if (hasQuestions) {
     try { normalizePrototypeAnswers(round!.questions!, draft.answers, draft.comment); answersValid = true; } catch { answersValid = false; }
   }
-  const canSend = open && !review.saving && dictation.phase === "idle";
+  const canSend = open && !review.saving;
   const savable = Boolean(round) && (draft.reject || (hasQuestions ? answersValid : draft.chosen.length > 0)) && canSend;
   const save = async (skip = false) => {
     if (!round || !(skip ? hasQuestions && canSend : savable) || saveInFlight.current) return;
@@ -385,10 +314,9 @@ export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: Protot
           type="button"
           data-prototype-round={entry.id}
           aria-pressed={entry.id === roundId}
-          disabled={speaking && entry.id !== roundId}
-          title={speaking && entry.id !== roundId ? t("proto.round.speaking") : [entry.title, when(entry.createdAt, locale), ...(!entry.decision && entry.supersededBy ? [supersededWords(entry.supersededBy)] : [])].join(" · ")}
+          title={[entry.title, when(entry.createdAt, locale), ...(!entry.decision && entry.supersededBy ? [supersededWords(entry.supersededBy)] : [])].join(" · ")}
           className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-border bg-canvas px-2.5 text-label font-semibold text-secondary enabled:hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:cursor-not-allowed disabled:opacity-50 aria-pressed:border-accent/50 aria-pressed:bg-accent-soft aria-pressed:text-accent [@media(pointer:coarse)]:h-9"
-          onClick={() => { if (!speaking) setPicked(entry.id); }}
+          onClick={() => setPicked(entry.id)}
         >
           {t("proto.round", { n: at + 1 })}
           {entry.decision ? <Check className="h-3 w-3" aria-label={t("proto.round.decided")} />
@@ -435,33 +363,6 @@ export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: Protot
     );
   };
 
-  /* The phone has no room for the list beside the stage: the variants are a
-     row of chips, and the shown one's words and its choice stand under it.
-     As in the list, a chosen chip is tinted and the shown one only framed.
-     The row keeps its 16 px inset when it scrolls a chip into view. */
-  const variantChips = round ? (
-    <div ref={chipRow} role="group" aria-label={t("proto.variants")} data-prototype-chips="" className="-mx-4 flex scroll-px-4 gap-1.5 overflow-x-auto px-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-      {round.variants.map((entry) => {
-        const chosen = round.decision ? round.decision.chosen.includes(entry.number) : draft.chosen.includes(entry.number);
-        return (
-          <button
-            key={entry.number}
-            type="button"
-            data-prototype-variant={entry.number}
-            data-chosen={chosen ? "1" : "0"}
-            aria-pressed={entry === variant}
-            className={`inline-flex h-11 max-w-[70vw] shrink-0 items-center gap-1.5 rounded-control border px-2.5 text-ui font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${chosen ? `bg-accent-soft text-accent ${entry === variant ? "border-accent/60" : "border-accent/25"}` : entry === variant ? "border-strong bg-sunken text-primary" : "border-border bg-card text-secondary"}`}
-            onClick={() => show(firstOf(entry))}
-          >
-            <span className={`grid h-5 min-w-5 place-items-center rounded-sm px-1 text-caption font-bold tabular-nums ${chosen ? "bg-accent text-white" : "bg-sunken text-secondary"}`}>
-              {chosen ? <Check className="h-3 w-3" aria-hidden /> : entry.number}
-            </span>
-            <span className="truncate">{chosen ? `${entry.number} · ${entry.name}` : entry.name}</span>
-          </button>
-        );
-      })}
-    </div>
-  ) : null;
   const gone = (
     <div data-prototype-gone="" className="flex h-full w-full flex-col items-center justify-center gap-1.5 px-4 text-center text-muted">
       <ImageOff className="h-5 w-5" aria-hidden />
@@ -469,13 +370,9 @@ export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: Protot
     </div>
   );
   const gallery = round ? (
-    <div ref={galleryRef} data-prototype-gallery="" className={`min-w-0 ${phone ? "" : "min-h-0 flex-1 overflow-y-auto overflow-x-hidden"}`}>
-      {round.variants.map(entry => <section key={entry.number} data-prototype-group={entry.number} style={{ scrollMarginTop: phone ? "var(--prototype-context-height, 0px)" : undefined }} aria-label={variantLabel(entry)} className="border-b border-border p-4 last:border-0">
-        {phone ? <div className="mb-2 flex items-start gap-2">
-          <p className="m-0 min-w-0 flex-1 text-label text-secondary [overflow-wrap:anywhere]">{entry.description}</p>
-          {open ? <button type="button" role="checkbox" aria-checked={draft.chosen.includes(entry.number)} data-prototype-choose={entry.number} className={SECONDARY} onClick={() => toggle(entry.number)}>{t(draft.chosen.includes(entry.number) ? "proto.chosenOne" : "proto.chooseOne")}</button> : null}
-        </div> : null}
-        <div data-prototype-grid="" className={`grid ${phone ? "grid-cols-2 gap-2" : "grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-3"}`}>
+    <div ref={galleryRef} data-prototype-gallery="" className="min-w-0 min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+      {round.variants.map(entry => <section key={entry.number} data-prototype-group={entry.number} aria-label={variantLabel(entry)} className="border-b border-border p-4 last:border-0">
+        <div data-prototype-grid="" className="grid grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-3">
           {slides.filter(of => of.variant === entry).map(of => {
             const media = of.video ?? (shown(of.frame?.image, broken) ? of.frame?.image : of.frame?.original);
             const metadata = [of.frame?.width && !of.caption.includes(String(of.frame.width)) ? of.frame.width : null, of.frame?.lang && !of.caption.includes(of.frame.lang) ? of.frame.lang : null].filter(Boolean).join(" · ");
@@ -492,7 +389,7 @@ export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: Protot
                 <span data-prototype-tile-caption="" className="min-w-0 line-clamp-2 text-secondary [overflow-wrap:anywhere]">{of.caption}{metadata ? <span className="text-muted"> · {metadata}</span> : null}</span>
               </span>
             </>;
-            return of.video ? <div key={of.key} data-prototype-tile={of.key} className="min-w-0">{content}</div> : <button key={of.key} type="button" data-prototype-tile={of.key} style={{ scrollMarginTop: phone ? "var(--prototype-context-height, 0px)" : undefined }} aria-label={t("proto.zoomAria", { name: slideLabel(of) })} className="min-w-0 self-start text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40" onClick={() => zoom(media, of)}>{content}</button>;
+            return of.video ? <div key={of.key} data-prototype-tile={of.key} className="min-w-0">{content}</div> : <button key={of.key} type="button" data-prototype-tile={of.key} aria-label={t("proto.zoomAria", { name: slideLabel(of) })} className="min-w-0 self-start text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40" onClick={() => zoom(media, of)}>{content}</button>;
           })}
         </div>
       </section>)}
@@ -548,7 +445,7 @@ export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: Protot
           <span className="text-secondary">
             {t("proto.supersededLine", { n: roundNumber(successor.id), date: successor.decision ? whenDate(successor.decision.at, locale) : "" })}
           </span>
-          <button type="button" data-prototype-open-round={successor.id} disabled={speaking} className="rounded-sm text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50" onClick={() => setPicked(successor.id)}>
+          <button type="button" data-prototype-open-round={successor.id} className="rounded-sm text-accent hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-50" onClick={() => setPicked(successor.id)}>
             {t("proto.openRound", { n: roundNumber(successor.id) })}
           </button>
         </span>
@@ -566,7 +463,7 @@ export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: Protot
     setDraft(held => ({ ...held, answers: selectPrototypeAnswer(round!.questions!, held.answers, questionId, option) }));
   };
   const questionBlock = !hasQuestions ? null : (
-    <section data-prototype-questions="" aria-label={t("proto.questions")} className={`flex min-h-0 min-w-0 flex-col gap-3 ${phone ? "px-4 py-2" : `overflow-y-auto p-4 ${hasVariants ? "w-[360px] shrink-0 border-l border-border" : "flex-1"}`}`}>
+    <section data-prototype-questions="" aria-label={t("proto.questions")} className={`flex min-h-0 min-w-0 flex-col gap-3 overflow-y-auto p-4 ${hasVariants ? "w-[360px] shrink-0 border-l border-border" : "flex-1"}`}>
       {hasVariants ? <p data-prototype-questions-label="" className="m-0 text-label font-semibold text-secondary">{t("proto.questions")}</p> : null}
       {/* An answered or retired questionnaire no longer asks: the choices left
           unpicked fade and the "choose any" hint goes, so it reads as a record. */}
@@ -591,7 +488,7 @@ export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: Protot
   ) : round.hidden ? (
     <div data-prototype-hidden={round.id} className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
       <span className="text-label text-secondary">{t("proto.hidden")}</span>
-      <button type="button" className={SECONDARY} data-prototype-undo-hide="" disabled={review.saving} onClick={() => void review.hide(round.id, true, phone ? "phone" : "desktop")}>{t("proto.undoHide")}</button>
+      <button type="button" className={SECONDARY} data-prototype-undo-hide="" disabled={review.saving} onClick={() => void review.hide(round.id, true, "desktop")}>{t("proto.undoHide")}</button>
     </div>
   ) : elsewhere ? supersededLine : successor && !open ? (
     <div className="flex min-w-0 flex-1 flex-col">{supersededLine}</div>
@@ -600,25 +497,24 @@ export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: Protot
       {supersededLine}
       {hasVariants ? <div className="flex min-h-6 flex-wrap items-center gap-1.5">
         <span className="text-label font-semibold text-secondary">{t("proto.chosen")}</span>
-        {draft.reject ? null : draft.chosen.length ? chosenChips(draft.chosen) : <span className="text-label text-muted">{t(phone ? "proto.chooseFirstPhone" : "proto.chooseFirst")}</span>}
+        {draft.reject ? null : draft.chosen.length ? chosenChips(draft.chosen) : <span className="text-label text-muted">{t("proto.chooseFirst")}</span>}
         <button type="button" role="checkbox" aria-checked={draft.reject} data-prototype-reject="" className={`${SECONDARY} ${draft.reject ? "border-warning/60 bg-warning-soft text-warning" : ""}`} onClick={() => { setRejectAsked(false); setDraft(held => ({ ...held, reject: !held.reject, chosen: [] })); }}>
           <span aria-hidden className="grid h-4 w-4 place-items-center rounded-sm border border-current">{draft.reject ? <Check className="h-3 w-3" /> : null}</span>{t("proto.reject.none")}
         </button>
         {draft.reject ? <span data-prototype-next-round="" className="text-label text-muted">{t("proto.reject.nextRound", { n: rounds.length + 1 })}</span> : null}
       </div> : null}
-      <div className={`flex gap-2 ${phone ? "flex-col" : "items-end"}`}>
+      <div className="flex items-end gap-2">
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <div className={`flex min-w-0 rounded-control border ${draft.reject ? "border-warning/60 focus-within:border-warning" : "border-border focus-within:border-accent/60"} bg-canvas ${recording ? "flex-col gap-1.5 p-2" : "items-end gap-1 py-1 pl-2.5 pr-1"}`}>
+          <div className={`flex min-w-0 rounded-control border ${draft.reject ? "border-warning/60 focus-within:border-warning" : "border-border focus-within:border-accent/60"} bg-canvas items-end gap-1 py-1 pl-2.5 pr-1`}>
             <textarea
               ref={field}
               rows={2}
               value={comment}
-              readOnly={Boolean(dictation.liveText)}
               data-prototype-comment-field=""
               aria-label={t("proto.comment")}
               aria-invalid={draft.reject && rejectAsked ? true : undefined}
               placeholder={t(draft.reject ? "proto.reject.placeholder" : hasQuestions ? "proto.q.commentPlaceholder" : "proto.commentPlaceholder", { n: rounds.length + 1 })}
-              className={`max-h-32 min-h-[2.75rem] resize-none bg-transparent text-body text-primary outline-none placeholder:text-muted [field-sizing:content] ${recording ? "w-full" : "min-w-0 flex-1 self-center"}`}
+              className={`max-h-32 min-h-[2.75rem] resize-none bg-transparent text-body text-primary outline-none placeholder:text-muted [field-sizing:content] min-w-0 flex-1 self-center`}
               onChange={(event) => { setRejectAsked(false); setDraft((held) => ({ ...held, comment: event.target.value })); }}
               onKeyDown={(event) => {
                 if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
@@ -627,14 +523,11 @@ export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: Protot
                 }
               }}
             />
-            <span className={recording ? "self-end" : "shrink-0"}>
-              <MicButtonView {...dictation} start={startDictation} busy={review.saving} onText={insertSpoken} anchored />
-            </span>
           </div>
           {draft.reject && rejectAsked ? <p role="status" data-prototype-reject-needs="" className="m-0 text-label text-warning">{t("proto.reject.needs")}</p> : null}
         </div>
-        <div data-prototype-actions="" className={hasQuestions ? phone ? "grid shrink-0 grid-cols-2 gap-2" : "flex shrink-0 justify-end gap-2" : "flex shrink-0 flex-wrap justify-end gap-2"}>
-          <button type="button" className={SECONDARY} data-prototype-hide="" disabled={review.saving || speaking} onClick={() => void review.hide(round.id, false, phone ? "phone" : "desktop")}>{t("proto.hide")}</button>
+        <div data-prototype-actions="" className={hasQuestions ? "flex shrink-0 justify-end gap-2" : "flex shrink-0 flex-wrap justify-end gap-2"}>
+          <button type="button" className={SECONDARY} data-prototype-hide="" disabled={review.saving} onClick={() => void review.hide(round.id, false, "desktop")}>{t("proto.hide")}</button>
           {hasQuestions ? <button type="button" className={SECONDARY} data-prototype-skip="" aria-label={t("proto.skipAria")} disabled={!canSend} onClick={() => void save(true)}>{t("proto.skip")}</button> : null}
           <button type="button" className={draft.reject ? REJECT_PRIMARY : PRIMARY} aria-label={draft.reject ? t("proto.reject.saveAria") : undefined} title={t("fork.form.sendKeys", { mod: modSymbol() })} aria-keyshortcuts="Meta+Enter Control+Enter" data-prototype-save="" disabled={!savable} onClick={() => void save()}>
             {review.saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : null}
@@ -643,19 +536,17 @@ export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: Protot
         </div>
       </div>
       {hasQuestions && !answersValid ? <p role="status" className="m-0 text-label text-muted">{t(draft.answers.some(a => a.other) && !draft.comment.trim() ? "proto.q.otherNeedsComment" : "proto.q.answerAll")}</p> : null}
-      {voiceError ? <p role="alert" className="m-0 text-label font-semibold text-danger">{voiceError}</p> : null}
     </div>
   );
 
   const footer = !round ? decisionFooter : (
     <div className="flex min-w-0 flex-1 flex-col gap-2">
-      {!elsewhere ? <PrototypeTelegramActions key={round.id} round={round} disabled={review.saving} onResend={() => review.resendTelegram(round.id)} /> : null}
       {decisionFooter}
     </div>
   );
 
   const guardDialog = guard ? (
-    <div className={`${phone ? `fixed ${Z.overlay}` : "absolute z-[2]"} inset-0 flex items-center justify-center bg-black/40 p-4`} onClick={(event) => { if (event.target === event.currentTarget) setGuard(false); }}>
+    <div className={`absolute z-[2] inset-0 flex items-center justify-center bg-black/40 p-4`} onClick={(event) => { if (event.target === event.currentTarget) setGuard(false); }}>
       <div role="alertdialog" aria-modal="true" aria-label={t(`proto.guard.${guardKind}.title`)} data-prototype-guard="" className="flex w-full max-w-[360px] flex-col gap-3 rounded-surface border border-border bg-raised p-4 shadow-2">
         <div>
           <p className="m-0 text-body font-semibold text-primary">{t(`proto.guard.${guardKind}.title`)}</p>
@@ -682,34 +573,6 @@ export function PrototypeReview({ taskId, reviewId, taskTitle, onClose }: Protot
       <Lightbox src={viewer.src} alt={viewer.image.alt} caption={viewer.image.caption} detail={viewer.image.detail} at={viewer.image.at} onShow={follow} onClose={() => { setViewer(null); requestAnimationFrame(() => { const tile = galleryRef.current?.querySelector<HTMLElement>(`[data-prototype-tile="${viewerTile.current}"]`); tile?.focus({ preventScroll: true }); tile?.scrollIntoView({ block: "nearest" }); }); }} />
     </ImageGalleryProvider>
   ) : null;
-
-  if (phone) {
-    return (
-      <>
-        <MobileSheet name="prototype-review" title={title} full onClose={requestClose} footer={footer}>
-          <div data-prototype-review={taskId} data-prototype-round-shown={roundId ?? ""} className="relative flex flex-col gap-2 pb-1">
-            {banners}
-            {/* The round, its task and the variants' chips stay whole at the top
-                while the body scrolls under them, so a choice or the field never
-                leaves them cut. */}
-            <div ref={contextRef} data-prototype-context="" className="sticky top-0 z-[2] flex flex-col gap-1.5 bg-raised px-4 py-1">
-              <p data-prototype-context-line="" className="m-0 text-label text-muted"><span className="font-semibold text-secondary">{round?.title ?? ""}</span>{round ? " · " : ""}{taskTitle}</p>
-              {roundTabs}
-              {waitingBody || !hasVariants ? null : variantChips}
-            </div>
-            {waitingBody ?? (
-              <>
-                {hasVariants ? gallery : null}
-                {questionBlock}
-              </>
-            )}
-          </div>
-          {guardDialog}
-        </MobileSheet>
-        {lightbox}
-      </>
-    );
-  }
 
   return createPortal(
     <div

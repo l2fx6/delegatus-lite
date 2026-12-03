@@ -3,10 +3,7 @@
 import { AudioLines, Brain, ChevronRight, ListChecks, Lock, MessageCircleQuestion, Mic, Volume2, type LucideIcon } from "lucide-react";
 import { useEffect, useState, useSyncExternalStore } from "react";
 
-import { SettingSwitch } from "@/components/ProjectSettingRow";
 import { KEYS_CHANGED_EVENT, openKeys, serviceSettled } from "@/components/keys/openKeys";
-import { useVoiceCompanionSettings } from "@/hooks/useVoiceCompanionSettings";
-import { invalidateLiveToken } from "@/hooks/useDictation";
 import { useLocale, type MessageKey } from "@/lib/i18n";
 import { KEY_PROVIDER_NAME, type KeyId, type KeySource } from "@/lib/keys/shared";
 
@@ -40,6 +37,9 @@ export interface ServiceState {
   options: ServiceOption[];
 }
 export interface ServicesView { openaiKey: KeySource; features: ServiceState[] }
+/* The features this build still has. The route also answers the voice ones
+   (dictation, read aloud, voice), which have no surface here any more. */
+const SHOWN_FEATURES: ReadonlySet<ServiceFeature> = new Set<ServiceFeature>(["asks", "memory", "rules"]);
 
 const ICON: Record<ServiceFeature, LucideIcon> = { asks: MessageCircleQuestion, memory: Brain, rules: ListChecks, dictation: Mic, read: Volume2, voice: AudioLines };
 const NAME: Record<ServiceFeature, MessageKey> = {
@@ -129,7 +129,6 @@ async function loadServices(): Promise<void> {
 
 /** Moves one feature to `provider`; true once the server kept it. */
 function chooseService(feature: ServiceFeature, provider: string): Promise<boolean> {
-  if (feature === "dictation") invalidateLiveToken();
   const mine: Pending = { feature, provider };
   store.epoch++;
   store.pending.push(mine);
@@ -146,7 +145,6 @@ function chooseService(feature: ServiceFeature, provider: string): Promise<boole
     store.pending = store.pending.filter((entry) => entry !== mine);
     store.epoch++;
     publish({ view: shown(), failed: false });
-    if (feature === "dictation") invalidateLiveToken();
     /* The memory page and «Asks you» stay mounted across the menu's pages and name their provider themselves. */
     serviceSettled(feature);
     if (!store.pending.length && store.stale) { store.stale = false; void loadServices(); }
@@ -182,7 +180,7 @@ export function useOpenAiServices() {
 
 /* ---- The list under the OpenAI row ------------------------------------- */
 
-/** The six features under the OpenAI key; absent when the route refuses (a team member) or cannot be read. */
+/** The features under the OpenAI key; absent when the route refuses (a team member) or cannot be read. */
 export function OpenAiServicesList({ size = "menu", onOpen }: { size?: Size; onOpen: (feature: ServiceFeature) => void }) {
   const { t } = useLocale();
   const { view } = useOpenAiServices();
@@ -197,7 +195,7 @@ export function OpenAiServicesList({ size = "menu", onOpen }: { size?: Size; onO
     /* On the phone the list hangs from the OpenAI row's name column; its chevrons end on the ⋯ glyph's edge. */
     <div data-openai-services="" role="group" aria-label={t("openaiServices.group")} className={`${sheet ? "mb-2 ml-[52px] mr-4" : "mb-1 ml-2 mr-1"} ${WITHIN} flex flex-col`}>
       <p className={`font-semibold text-secondary ${sheet ? "px-4 pt-1 text-label" : "px-2 pt-0.5 text-[11px] leading-[14px]"}`}>{t("openaiServices.group")}</p>
-      {view.features.map((state) => {
+      {view.features.filter((state) => SHOWN_FEATURES.has(state.feature)).map((state) => {
         const Icon = ICON[state.feature];
         const now = providerName(t, state.effective);
         return (
@@ -226,16 +224,7 @@ export function OpenAiServicesList({ size = "menu", onOpen }: { size?: Size; onO
 
 interface OptionWords { name: string; note: string }
 
-function optionWords(t: T, feature: ServiceFeature, id: string): OptionWords {
-  if (feature === "dictation") {
-    if (id === "local" || id === "chatgpt" || id === "elevenlabs" || id === "soniox") return { name: t(`onboarding.voice.name.${id}`), note: t(`onboarding.voice.note.${id}`) };
-    return { name: providerName(t, id), note: t("openaiServices.note.dictation") };
-  }
-  if (feature === "voice") {
-    return id === "codex"
-      ? { name: t("voiceCompanion.settings.backend.codex"), note: t("openaiServices.note.codex") }
-      : { name: t("voiceCompanion.settings.backend.api"), note: t("openaiServices.note.voiceApi") };
-  }
+function optionWords(t: T, id: string): OptionWords {
   const name = providerName(t, id);
   return { name, note: t("openaiServices.keyNote", { name }) };
 }
@@ -253,7 +242,7 @@ function OptionRow({ feature, state, option, size, locked, onChoose }: {
 }) {
   const { t } = useLocale();
   const sheet = size === "sheet";
-  const words = optionWords(t, feature, option.id);
+  const words = optionWords(t, option.id);
   const selected = state.effective === option.id;
   const openai = option.id === openaiId(feature);
   /* The one OpenAI choice the operator made before the key went: it waits, amber, for a key. */
@@ -287,20 +276,6 @@ function OptionRow({ feature, state, option, size, locked, onChoose }: {
   );
 }
 
-/** Voice Delegatus's own «Show the voice» switch, through the voice settings' route. */
-function VoiceEnable({ size }: { size: Size }) {
-  const { t } = useLocale();
-  const { settings, update } = useVoiceCompanionSettings(true);
-  const sheet = size === "sheet";
-  return (
-    <div className={`flex items-center gap-2 ${sheet ? "min-h-11" : "min-h-8"}`}>
-      <span className={`min-w-0 flex-1 font-semibold text-primary ${sheet ? "text-body" : "text-[12px]"}`}>{t("voiceCompanion.settings.enable")}</span>
-      <SettingSwitch enabled={settings?.enabled ?? false} disabled={!settings} size={sheet ? "sheet" : "row"} aria-label={t("voiceCompanion.settings.enable")} data-openai-voice-enable=""
-        onClick={() => { if (settings) void update({ enabled: !settings.enabled }); }} />
-    </div>
-  );
-}
-
 /** One feature's page under «Keys»: what it does, what serves it now, and its choices with OpenAI last. */
 export function OpenAiFeaturePage({ feature, size = "menu" }: { feature: ServiceFeature; size?: Size }) {
   const { t } = useLocale();
@@ -309,7 +284,7 @@ export function OpenAiFeaturePage({ feature, size = "menu" }: { feature: Service
   const sheet = size === "sheet";
   const state = view?.features.find((candidate) => candidate.feature === feature) ?? null;
   const line = sheet ? "text-body" : "text-[12px] leading-4";
-  const groupLabel = feature === "dictation" ? t("onboarding.voice.heading") : feature === "voice" ? t("voiceCompanion.settings.backend") : t("openaiServices.whoServes");
+  const groupLabel = t("openaiServices.whoServes");
   const pick = async (id: string) => {
     if (!state || state.lockedBy || (id === state.effective && !state.held)) return;
     setError(false);
@@ -330,7 +305,6 @@ export function OpenAiFeaturePage({ feature, size = "menu" }: { feature: Service
               {t(lockSentence)}
             </p>
           ) : null}
-          {feature === "voice" ? <VoiceEnable size={size} /> : null}
           <p className={`font-semibold text-primary ${line}`}>{groupLabel}</p>
           <div role="radiogroup" aria-label={groupLabel} className="flex flex-col overflow-hidden rounded-[12px] border border-border">
             {state.options.map((option) => <OptionRow key={option.id} feature={feature} state={state} option={option} size={size} locked={locked} onChoose={(id) => void pick(id)} />)}

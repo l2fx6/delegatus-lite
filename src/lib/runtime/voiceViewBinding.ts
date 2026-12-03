@@ -1,9 +1,65 @@
-import {
-  bindSelectedContextToVoiceSession,
-  type SelectedContextBindingFailure,
-  type VoiceViewBinding,
-} from "@/lib/realtime/selectedContextBinding";
 import { parseSelectedContextRef, type SelectedContextRef } from "@/lib/selection/selectedContext";
+
+/** How long a captured reference may steer a spoken turn (ten minutes). */
+const SELECTED_CONTEXT_MAX_AGE_MS = 10 * 60_000;
+
+/** The view/device a voice session was opened from. */
+export interface VoiceViewBinding {
+  viewSessionId: string;
+  deviceId: string;
+}
+
+type SelectedContextBindingFailureCode =
+  | "unbound" | "missing" | "stale" | "ambiguous" | "superseded";
+
+export interface SelectedContextBindingFailure {
+  code: SelectedContextBindingFailureCode;
+  message: string;
+}
+
+type SelectedContextBindingResult =
+  | { ok: true; reference: SelectedContextRef }
+  | { ok: false; failure: SelectedContextBindingFailure };
+
+interface SelectedContextBindingInput {
+  /** The binding recorded when this call started; null when none was. */
+  binding: VoiceViewBinding | null;
+  /** The reference the utterance carried. */
+  reference: SelectedContextRef | null;
+  now: number;
+  maxAgeMs?: number;
+}
+
+function refuse(code: SelectedContextBindingFailureCode, message: string): SelectedContextBindingResult {
+  return { ok: false, failure: { code, message } };
+}
+
+function bindSelectedContextToVoiceSession(input: SelectedContextBindingInput): SelectedContextBindingResult {
+  const { binding, reference } = input;
+  if (!binding) {
+    return refuse("unbound", "This voice session is not bound to a Viewer window, so it cannot resolve a selected card.");
+  }
+  if (!reference) {
+    return refuse("missing", "The utterance carried no selected-card reference.");
+  }
+  if (!reference.viewSessionId || !reference.deviceId) {
+    return refuse("missing", "The selected-card reference names no view session or device, so it cannot be attributed to this call.");
+  }
+  /* Device first: a mismatch there is the two-screens case, and calling it
+     "stale" would invite a retry that can never succeed. */
+  if (reference.deviceId !== binding.deviceId) {
+    return refuse("ambiguous", "The selected-card reference came from a different device than this voice session. Select the card on the device holding the call.");
+  }
+  if (reference.viewSessionId !== binding.viewSessionId) {
+    return refuse("stale", "The selected-card reference came from an earlier Viewer window on this device. Re-select the card in the window holding the call.");
+  }
+  const capturedAt = Date.parse(reference.capturedAt);
+  const maxAgeMs = input.maxAgeMs ?? SELECTED_CONTEXT_MAX_AGE_MS;
+  if (!Number.isFinite(capturedAt) || input.now - capturedAt > maxAgeMs) {
+    return refuse("stale", "The selected-card reference is older than this voice session accepts. Re-select the card.");
+  }
+  return { ok: true, reference };
+}
 
 /**
  * Which Viewer window a live voice call belongs to, what it last pointed at,

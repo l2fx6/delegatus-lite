@@ -2,9 +2,31 @@ import { activeDrain } from "@/lib/selfUpdate/drain";
 import type { NextRequest } from "next/server";
 import type { SeatTickSources } from "@/lib/monitor/seatTickSources";
 import { spawnNoticeFinalMessage } from "@/lib/spawnNotice/production";
-import { reportSpawnHeaders, startDeferredSpawnWork, type ReportSpawnResult } from "@/lib/telegram/reportSpawn";
+import { startDeferredSpawnWork } from "@/lib/agent/spawnDeferral";
 import { withSystemRunTask } from "@/lib/tasks/systemRun";
 import { prepareAgentRegistry } from "./registry";
+
+export interface ReportSpawnResult {
+  status: number;
+  body: Record<string, unknown>;
+}
+
+/** The loopback origin a Viewer-internal launch presents. */
+const VIEWER_INTERNAL_HOST = "127.0.0.1";
+
+/**
+ * The request headers a Viewer-internal launch carries: the Viewer's own UI
+ * lane, same-origin, acting for the operator. Without the same-origin markers
+ * admission reads the launch as agent-initiated and refuses it.
+ */
+function internalSpawnHeaders(capability: string, capabilityHeader: string): Headers {
+  return new Headers({
+    host: VIEWER_INTERNAL_HOST,
+    origin: `http://${VIEWER_INTERNAL_HOST}`,
+    ["sec-fetch-site"]: "same-origin",
+    [capabilityHeader]: capability,
+  });
+}
 
 /** The normal spawn lane, outside Next's request-scoped after(). */
 export async function launchAutonomousConversation(body: Record<string, unknown>, authorize?: () => void, options: { structured?: boolean } = {}): Promise<ReportSpawnResult> {
@@ -14,7 +36,7 @@ export async function launchAutonomousConversation(body: Record<string, unknown>
   authorize?.();
   body = await withSystemRunTask(body);
   authorize?.();
-  const request = { headers: reportSpawnHeaders(ensureOperatorSpawnCapability(), VIEWER_SPAWN_CAPABILITY_HEADER), json: async () => body } as unknown as NextRequest;
+  const request = { headers: internalSpawnHeaders(ensureOperatorSpawnCapability(), VIEWER_SPAWN_CAPABILITY_HEADER), json: async () => body } as unknown as NextRequest;
   // Loading the spawn lane is asynchronous; existing receipts keep their custody.
   if (activeDrain()) {
     const registry = await prepareAgentRegistry(undefined, () => productionSpawnCommandDependencies.registry());
