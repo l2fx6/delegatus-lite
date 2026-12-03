@@ -1,5 +1,5 @@
 import type { Pipeline } from "./types";
-import { FORGE_PUSH_MINT_MARKER } from "../../../bin/forge-app-token.mjs";
+const FORGE_PUSH_MINT_MARKER = "Delegatus App push: fresh installation token verified";
 import { publicationFailurePhase, publicationPrivacyRefusal } from "./publicationHistory";
 
 const RUNNER_DEADLINE = /^NEW .*<runner error> runner did not finish \(124\)$/;

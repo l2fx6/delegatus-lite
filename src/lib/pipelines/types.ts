@@ -1,7 +1,15 @@
 import type { RuntimeEngine as FlowEngine, RuntimeRoleConfig as RoleConfig } from "@/lib/agent/runtimeConfig";
 import type { PauseResumeActor } from "@/lib/pauseResumeActor";
 import type { TaskSummaryContent } from "@/lib/tasks/types";
-import type { MergeRecovery } from "@/lib/forge/postMerge";
+/** Formerly forge/postMerge: kept as a type so stored pipeline records still parse. */
+export type MergeRecovery = {
+  firstRedAt: string;
+  failures: Array<{ name: string; excerpt: string }>;
+  fixPipelineId?: string;
+  resolvedAt?: string;
+  revertPr?: number;
+  revertSubmittedAt?: string;
+};
 import type { BackgroundWait } from "./backgroundTasks";
 
 export type PipelineAccess = "read-only" | "read-write";

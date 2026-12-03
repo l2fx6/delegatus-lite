@@ -1,12 +1,9 @@
 {
-  "name": "delegatus-cli",
+  "name": "delegatus-lite",
   "version": "2.0.0",
   "bin": {
-    "delegatus": "bin/cli.mjs",
-    "dlg": "bin/cli.mjs",
-    "delegatus-mcp": "bin/mcp-server.mjs",
-    "agent-log-viewer": "bin/legacy-cli.mjs",
-    "agent-log-viewer-mcp": "bin/legacy-mcp-server.mjs"
+    "delegatus-lite": "bin/cli.mjs",
+    "delegatus-lite-mcp": "bin/mcp-server.mjs"
   },
   "exports": {
     "./mcp-server": "./bin/mcp-server.mjs",
@@ -29,23 +26,15 @@
   ],
   "scripts": {
     "dev": "LLV_STATE_OWNER=viewer NODE_ENV=development bun --bun node_modules/.bin/next dev --webpack --hostname 127.0.0.1",
-    "build": "next build --webpack && bun run build:mcp && bun run build:gate",
+    "build": "next build --webpack && bun run build:mcp",
     "build:mcp": "bun scripts/build-mcp.ts",
-    "build:gate": "bun scripts/build-gate.ts",
-    "demo:capture": "bun scripts/demo-capture.ts",
-    "deploy:staging": "bun scripts/deploy-staging.ts",
     "bootstrap:runtime-host": "bun scripts/bootstrap-runtime-host.ts",
-    "demo:motion": "bun scripts/demo-motion.ts",
     "start": "LLV_STATE_OWNER=viewer bun --bun node_modules/.bin/next start",
     "lint": "eslint",
     "prepack": "node scripts/prepack.mjs",
     "postpack": "node scripts/package-revision.mjs --restore",
-    "privacy:check": "LLV_PRIVACY_KNOWN_VALUE_FINGERPRINTS_FILE=scripts/privacy-known-value-fingerprints.json LLV_PRIVACY_OCR_LANGUAGES=eng+ukr bun scripts/privacy-publication-gate.ts --require-known-values --check-commits --base origin/main",
-    "privacy:fingerprints": "bun scripts/generate-privacy-known-value-fingerprints.ts",
-    "privacy:github-audit": "LLV_PRIVACY_KNOWN_VALUE_FINGERPRINTS_FILE=scripts/privacy-known-value-fingerprints.json bun scripts/privacy-github-audit.ts",
-    "privacy:placeholders": "bun scripts/generate-privacy-placeholders.ts",
-    "telegram:provision": "node bin/provision-telegram-connector.mjs",
-    "test": "bun test --timeout=60000"
+    "test": "bun test --timeout=60000",
+    "typecheck": "sh scripts/lite-tsc.sh"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.0",

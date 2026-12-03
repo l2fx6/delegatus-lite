@@ -18,7 +18,7 @@ export const PIPELINE_LIST_MAX_LIMIT = 200;
 export const MAX_PIPELINE_STAGES = 8;
 export const MIN_STARTED_PIPELINE_STAGES = 1;
 export const MAX_FAIL_EDGE_ROUNDS = 9;
-export { DEFAULT_REVIEW_ROUNDS as DEFAULT_FAIL_EDGE_ROUNDS } from "@/lib/reviewHistory/limits";
+export { DEFAULT_REVIEW_ROUNDS as DEFAULT_FAIL_EDGE_ROUNDS } from "@/lib/pipelines/reviewLimits";
 /** Accepted graph edits a pipeline record keeps; the oldest are dropped first. */
 export const MAX_PIPELINE_GRAPH_EDITS = 50;
 
