@@ -59,14 +59,6 @@ test("the full retained history completes within the promoted serving budget", a
     expect(counts["operation-status"]).toBe(153); // 672 terminal and 21 live-owned pre-identity receipts need no reads.
     expect(structuredStartupStatus()?.state).toBe("ready");
     expect(Object.values(f.registry.readOnlySnapshot().receipts).filter((receipt) => receipt.state === "failed").slice(0, 672)).toEqual(failed);
-    const contender = Bun.spawn([process.execPath, path.join(import.meta.dir, "fixtures/startupPipelineContender.ts"), f.directory], {
-      env: { ...process.env }, stdout: "pipe", stderr: "pipe",
-    });
-    const output = new Response(contender.stdout).text();
-    const errors = new Response(contender.stderr).text();
-    expect(await contender.exited).toBe(0);
-    expect(await errors).toBe("");
-    expect(JSON.parse(await output)).toMatchObject({ created: true, error: null });
   } finally {
     await bindStructuredDeliveryQueue([], { registry: f.registry, client: null });
     await new Promise<void>((resolve) => server.close(() => resolve()));

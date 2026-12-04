@@ -1,24 +1,16 @@
-import { afterAll, expect, test } from "bun:test";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
+import { expect, test } from "bun:test";
 
 import { applyGhostSettlement, planGhostSettlement, type GhostSettlementInput } from "./ghostSettlement";
-import { loadTasks, saveTasks } from "./store";
 import type { BoardTask, TaskAssignment } from "./types";
 
 /*
- * Settling the «Untitled task» backlog. The planner is pure; the script runs
- * against a throw-away state directory made here, never the operator's.
+ * Settling the «Untitled task» backlog. The planner is pure; the settle
+ * script is not shipped in lite.
  */
 
 const NOW = Date.parse("2026-09-24T12:00:00.000Z");
 const HOUR = 3_600_000;
 const ago = (ms: number) => new Date(NOW - ms).toISOString();
-const roots: string[] = [];
-afterAll(() => {
-  for (const root of roots) fs.rmSync(root, { recursive: true, force: true });
-});
 
 function assignment(extra: Partial<TaskAssignment> = {}): TaskAssignment {
   return { path: "/transcripts/old.jsonl", conversationId: "conversation_old", panePid: null, state: "linked", error: null, at: ago(48 * HOUR), ...extra };
@@ -99,41 +91,4 @@ test("applying marks tasks done and deletes none, and a task named since the pla
   expect(outcome.settled).toEqual(["old-backfill", "fixture", "digest", "never-started", "retired-seat"]);
   expect(outcome.tasks.find((entry) => entry.id === "probe")!.status).toBe("assigned");
   expect(outcome.tasks.filter((entry) => entry.status === "done").map((entry) => entry.id).sort()).toEqual(["closed", "digest", "fixture", "never-started", "old-backfill", "retired-seat"]);
-});
-
-test("the script dry-runs first, then settles a throw-away state directory, and prints counts only", () => {
-  const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), "llv-settle-ghosts-"));
-  roots.push(stateDir);
-  const transcripts = path.join(stateDir, "transcripts");
-  fs.mkdirSync(transcripts);
-  const oldFile = path.join(transcripts, "old.jsonl");
-  fs.writeFileSync(oldFile, "{}\n");
-  fs.utimesSync(oldFile, new Date(Date.now() - 30 * HOUR), new Date(Date.now() - 30 * HOUR));
-  const liveFile = path.join(transcripts, "live.jsonl");
-  fs.writeFileSync(liveFile, "{}\n");
-  const tasksFile = path.join(stateDir, "tasks.json");
-  const old = (ms: number) => new Date(Date.now() - ms).toISOString();
-  saveTasks([
-    task("old-backfill", { createdAt: old(48 * HOUR), assignments: [assignment({ conversationId: "conversation_a", path: oldFile, at: old(48 * HOUR) })] }),
-    task("fixture", { project: "dir-fixture", text: "Exercise legacy spawn fixture", origin: { kind: "launch", key: "launch-fixture", refinement: "pending" }, assignments: [assignment({ launchId: "launch-fixture", conversationId: "conversation_fixture", path: null, at: old(20 * HOUR) })] }),
-    task("live", { assignments: [assignment({ conversationId: "conversation_live", path: liveFile, at: old(48 * HOUR) })] }),
-  ], tasksFile);
-  const run = (...extra: string[]) => {
-    const result = Bun.spawnSync({ cmd: [process.execPath, path.join("scripts", "settle-ghost-tasks.ts"), "--state-dir", stateDir, ...extra], cwd: process.cwd(), env: { ...process.env, LLV_STATE_DIR: stateDir }, stdout: "pipe", stderr: "pipe" });
-    expect(result.stderr.toString()).not.toContain("Error");
-    expect(result.exitCode).toBe(0);
-    return JSON.parse(result.stdout.toString()) as Record<string, unknown>;
-  };
-
-  const dry = run();
-  expect(dry).toEqual({ mode: "dry-run", idleHours: 6, examined: 3, settle: 2, kept: { "still-running": 1 }, byProject: { "repo-fixture": { conversation: 1 }, "dir-fixture": { fixture: 1 } } });
-  expect(loadTasks(tasksFile).filter((entry) => entry.status === "done")).toEqual([]);
-
-  const applied = run("--apply");
-  expect(applied.settled).toBe(2);
-  const after = loadTasks(tasksFile);
-  expect(after).toHaveLength(3);
-  expect(after.filter((entry) => entry.status === "done").map((entry) => entry.id).sort()).toEqual(["fixture", "old-backfill"]);
-  /* A second pass finds nothing left to settle. */
-  expect(run().settle).toBe(0);
 });

@@ -30,8 +30,8 @@ export function beginTestChildOwnership(root: string): () => Promise<void> {
   const rawBunSpawnSync = Bun.spawnSync;
   // An admitted cgroup owns the complete tree in the test's private service.
   // Otherwise a portable guardian retains the recorded child identities.
-  const guardian = cgroup ? null : rawBunSpawn([process.execPath, path.resolve(import.meta.dir, "../../../scripts/test-child-guardian.ts"), ledger, JSON.stringify(owner)], { env: process.env, stdin: "ignore", stdout: "ignore", stderr: "inherit" });
-  guardian?.unref();
+  // delegatus-lite: no portable guardian process; children are stopped at release.
+  const guardian = null as ReturnType<typeof Bun.spawn> | null;
   const nodeChildren = new Map<ChildProcess, ProcessIdentity>();
   const bunChildren = new Map<ReturnType<typeof Bun.spawn>, ProcessIdentity>();
   const record = (pid: number) => {

@@ -36,25 +36,20 @@ test("the project read equals the panel projection in order, covering every row 
   const actual = needsYouEntries(body, decision, now, "project-a");
   expect(actual.map(r => r.id)).toEqual(expected.map(r => r.id));
   const answer = needsYouAnswer(body, decision, now, "project-a", ports(body));
-  expect(new Set(answer.rows.map(r => r.kind))).toEqual(new Set(["decision", "question", "plan", "permission", "delivery", "launch", "memory", "ask", "lane-decision", "lane-review", "prototype", "update"]));
+  expect(new Set(answer.rows.map(r => r.kind))).toEqual(new Set(["decision", "question", "plan", "permission", "delivery", "launch", "memory", "ask", "prototype", "update"]));
   expect(answer.rows.find(r => r.kind === "update")).toMatchObject({ target: null, stale: false });
   expect(answer.rows.filter(r => r.kind === "decision").map(r => r.target)).toEqual([{ kind: "report", seq: 1 }, { kind: "report", seq: 2 }]);
 });
 
-test("role-bearing rows retain localized lane labels and the conversation's question text", () => {
-  for (const [role, labels] of [["builder", { en: "Builder", uk: "Білдер" }], ["legacy-fixture", { en: "legacy-fixture", uk: "legacy-fixture" }]] as const) {
-    const pipeline = lane("named-role", "needs_decision");
-    pipeline.stages = [{ id: "run", kind: "run", role: { roleId: role } }] as Pipeline["stages"];
-    pipeline.cursor = { stageId: "run" } as Pipeline["cursor"];
-    const question = file("named-question", { pendingQuestion: { kind: "question", toolUseId: "named-question", askedAt: at, questions: [{ header: "Choose" }] }, durableLineage: { role, memberships: [] } });
-    const body = { files: [question], pipelines: [pipeline], tasks: [] };
-    for (const locale of ["en", "uk"] as const) {
-      const answer = needsYouAnswer(body, null, now, "project-a", { ...ports(), tasks: [], pipelines: [pipeline] }, { locale });
-      expect(answer.count).toBe(2);
-      expect(answer.rows.find(row => row.kind === "lane-decision")!.line).toContain(labels[locale].toLocaleLowerCase());
-      /* The question in the agent's words, and one sentence on what to do. */
-      expect(answer.rows.find(row => row.kind === "question")).toMatchObject({ question: "Choose", line: translate(locale, "needs.ask.question") });
-    }
+/* Lane rows are gone in lite: a conversation's question keeps its own words in every locale. */
+test("a question row carries the conversation's question text in every locale", () => {
+  const question = file("named-question", { pendingQuestion: { kind: "question", toolUseId: "named-question", askedAt: at, questions: [{ header: "Choose" }] }, durableLineage: { role: "builder", memberships: [] } });
+  const body = { files: [question], pipelines: [], tasks: [] };
+  for (const locale of ["en", "uk"] as const) {
+    const answer = needsYouAnswer(body, null, now, "project-a", { ...ports(), tasks: [], pipelines: [] }, { locale });
+    expect(answer.count).toBe(1);
+    /* The question in the agent's words, and one sentence on what to do. */
+    expect(answer.rows.find(row => row.kind === "question")).toMatchObject({ question: "Choose", line: translate(locale, "needs.ask.question") });
   }
 });
 
@@ -89,15 +84,6 @@ test("a launch task is found by its launch identity and a later assignment is ev
   expect(row.evidence).toContain("relaunched: The task gained a later assignment");
 });
 
-test("a lane asks while one of its tasks is open, and known PR and merge states suggest it no longer asks", () => {
-  const body = fixture();
-  body.tasks[0]!.status = "done";
-  body.tasks.push({ ...body.tasks[0]!, id: "task-b", status: "assigned" });
-  body.pipelines[0]!.taskIds = ["task-a", "task-b"];
-  const entry = needsYouEntries(body, null, now, "project-a").find(e => e.kind === "pipeline" && e.row.pipeline.id === "decision")!;
-  expect(needsYouEvidence(entry, ports(body)).some(e => e.code === "task-done")).toBe(false);
-});
-
 test("pagination returns every row once, at most forty and twenty-four KB, with kind filters intact", () => {
   const base = fixture();
   const body = { ...base, files: Array.from({ length: 95 }, (_, n) => file(`question-${n}`, { title: "Питання ".repeat(120), pendingQuestion: { kind: "question", toolUseId: `q-${n}`, askedAt: at, questions: [{ header: "Обирайте ".repeat(40) }] } })), pipelines: [], tasks: [] };
@@ -116,20 +102,6 @@ test("pagination returns every row once, at most forty and twenty-four KB, with 
 });
 
 
-test("forge, merge and newer work are stale hints; lane detail and update blockers remain context", () => {
-  const body = fixture();
-  const entry = needsYouEntries(body, null, now, "project-a").find(e => e.kind === "pipeline")!;
-  if (entry.kind !== "pipeline") throw new Error("fixture has no lane");
-  const lane = entry.row.pipeline;
-  lane.stateDetail = "An operator decision is still requested";
-  const held = ports(body);
-  expect(needsYouEvidence(entry, held)).toMatchObject([{ code: "detail", stale: false }]);
-  lane.merge = { state: "waiting-checks", updatedAt: at } as Pipeline["merge"];
-  expect(needsYouEvidence(entry, held).some(e => e.code === "merge-queued" && e.stale)).toBe(true);
-  body.pipelines.push({ ...lane, id: "new-lane", createdAt: new Date((now - 5) * 1000).toISOString() });
-  expect(needsYouEvidence(entry, ports(body)).some(e => e.code === "newer-work" && e.stale)).toBe(true);
-});
-
 test("prototype evidence names later decisions and stages without making a choice", () => {
   const body = fixture();
   const entry = needsYouEntries(body, null, now, "project-a").find(e => e.kind === "prototype")!;
@@ -142,17 +114,6 @@ test("prototype evidence names later decisions and stages without making a choic
   expect(facts).toEqual(expect.arrayContaining([expect.objectContaining({ code: "later-round-decided", stale: true }), expect.objectContaining({ code: "lane-moved-past", stale: true })]));
 });
 
-
-test("a refreshing parent asks nothing while its semantic successor carries the decision", () => {
-  const parent = lane("parent", "completed");
-  parent.merge = { state: "refreshing", updatedAt: at } as Pipeline["merge"];
-  const refresh = lane("refresh", "needs_decision");
-  refresh.stateDetail = "src/example.ts:12 @@ -9,6 +9,7 @@ either resolution changes behaviour";
-  const body = { files: [], pipelines: [parent, refresh], tasks: [] };
-  const answer = needsYouAnswer(body, null, now, "project-a", ports(body));
-  expect(answer.rows.map(row => row.kind)).toEqual(["lane-decision"]);
-  expect(answer.rows[0]!.subject.pipelineId).toBe("refresh");
-});
 
 test("the report's bounded read finds stale rows beyond the first panel page", () => {
   const base = fixture();
@@ -169,13 +130,10 @@ test("waits routed to the seat leave the operator's count and are counted for th
   const body = fixture();
   const ask = body.files.find(f => f.name === "ask")!;
   ask.attentionRoute = { key: "reason:operator-ask", owner: "seat", seat: "conversation_seat" };
-  const decisionLane = body.pipelines[0]!;
-  decisionLane.attentionRoute = { key: "lane:decision:lane-decision:none", owner: "seat", seat: "conversation_seat" };
   const answer = needsYouAnswer(body, decision, now, "project-a", ports(body));
   expect(answer.rows.some(r => r.kind === "ask")).toBe(false);
-  expect(answer.rows.some(r => r.kind === "lane-decision")).toBe(false);
-  expect(answer.routedToSeat).toBe(2);
-  expect(answer.count).toBe(needsYouAnswer(fixture(), decision, now, "project-a", ports()).count - 2);
+  expect(answer.routedToSeat).toBe(1);
+  expect(answer.count).toBe(needsYouAnswer(fixture(), decision, now, "project-a", ports()).count - 1);
   /* A stamp drawn for another wait covers nothing. */
   ask.attentionRoute = { key: "reason:an-older-ask", owner: "seat", seat: "conversation_seat" };
   expect(needsYouAnswer(body, decision, now, "project-a", ports(body)).rows.some(r => r.kind === "ask")).toBe(true);

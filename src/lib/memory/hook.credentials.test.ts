@@ -7,7 +7,7 @@ import { viewerComposeSnapshotPath } from "@/runtime-host/deploymentArtifacts";
 
 for (const storage of ["machine", "compose"] as const) test(`generated hook reads the current ${storage} key without storing it in Codex home`, async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "memory-hook-key-"));
-  const home = path.join(root, "codex"), state = path.join(root, "config", "delegatus", "state");
+  const home = path.join(root, "codex"), state = path.join(root, "config", "delegatus-lite", "state");
   fs.mkdirSync(state, { recursive: true });
   const received: string[] = [];
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(request) {
@@ -17,7 +17,7 @@ for (const storage of ["machine", "compose"] as const) test(`generated hook read
     return Response.json({ block: "Synthetic authenticated context" });
   } });
   const endpoint = `http://127.0.0.1:${server.port}`;
-  const keyFile = storage === "machine" ? path.join(root, "config", "delegatus", "token") : viewerComposeSnapshotPath(state, "fixture-release");
+  const keyFile = storage === "machine" ? path.join(root, "config", "delegatus-lite", "token") : viewerComposeSnapshotPath(state, "fixture-release");
   fs.mkdirSync(path.dirname(keyFile), { recursive: true });
   const writeKey = (key: string) => fs.writeFileSync(keyFile, storage === "machine" ? `  ${key}  ` : JSON.stringify({ services: { viewer: { environment: { LLV_TOKEN: `  ${key}  ` } } } }));
   const first = "synthetic-first-key", second = "synthetic-rotated-key";
@@ -43,7 +43,7 @@ for (const storage of ["machine", "compose"] as const) test(`generated hook read
     if (storage === "compose") {
       writeKey("invalid\nfixture");
       const fallback = "synthetic-fallback-key";
-      fs.writeFileSync(path.join(root, "config", "delegatus", "token"), fallback);
+      fs.writeFileSync(path.join(root, "config", "delegatus-lite", "token"), fallback);
       const child = Bun.spawn(["bash", "-c", hook.command], { env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
       child.stdin.write(JSON.stringify({ hook_event_name: "UserPromptSubmit", prompt: "Synthetic prompt" })); child.stdin.end();
       expect(await child.exited).toBe(0);

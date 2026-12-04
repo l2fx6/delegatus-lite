@@ -160,6 +160,9 @@ test.skipIf(process.env.LLV_SELF_UPDATE_REHEARSAL !== "1")("real built revisions
 // A first upgrade can roll back to a launcher that predates this protocol.
 // The optional local source fixture is the exact base checkout, never a live install.
 const legacySource = process.env.LLV_REHEARSAL_LEGACY;
+// These cases read /proc and Linux path layout (no /var/tmp -> /private/var/tmp
+// realpath), so they run only on Linux.
+const linuxTest = process.platform === "linux" ? test : test.skip;
 for (const shape of ["checkout", "checkout-published", "package"] as const) for (const form of ["posix", "powershell"] as const)
 for (const failure of ["host", "web", "import"] as const) (legacySource ? test : test.skip)(`legacy terminal no-intent ${shape}/${form} restores prior after ${failure}`, async () => {
   const { installAction } = await import("../src/lib/selfUpdate/actions");
@@ -458,7 +461,7 @@ for (const broken of [false, true]) (legacySource ? test : test.skip)(`actual le
   expect(cold.current).toMatchObject({ state: broken ? "failed" : "done", rolledBack: broken });
 }, 90_000);
 
-for (const trigger of ["operator", "auto"] as const) test(`same-PID rollback keeps ${trigger} custody until a cold snapshot proves coherent serving`, async () => {
+for (const trigger of ["operator", "auto"] as const) linuxTest(`same-PID rollback keeps ${trigger} custody until a cold snapshot proves coherent serving`, async () => {
   const { ApplyController } = await import("../src/lib/selfUpdate/apply");
   const { SelfUpdateService } = await import("../src/lib/selfUpdate/service");
   const { readStartIdentity, isAlive } = await import("../src/lib/selfUpdate/pid");
@@ -539,7 +542,7 @@ for (const trigger of ["operator", "auto"] as const) test(`same-PID rollback kee
   expect(activeDrain(path.join(directory, "auto-drain.json"))).toBeNull();
 }, 90_000);
 
-test.each(["restart-terminal", "start-launcher"] as const)("the actual %s command carries state and config from a clean shell", async actionId => {
+linuxTest.each(["restart-terminal", "start-launcher"] as const)("the actual %s command carries state and config from a clean shell", async actionId => {
   const { installAction } = await import("../src/lib/selfUpdate/actions");
   const { ApplyController } = await import("../src/lib/selfUpdate/apply");
   const fixture = install();
@@ -587,7 +590,7 @@ test.each(["restart-terminal", "start-launcher"] as const)("the actual %s comman
 
 for (const shape of ["checkout", "package"] as const) for (const alias of ["LLV_TOKEN", "DELEGATUS_TOKEN"] as const)
 for (const actionId of ["start-launcher", "restart-terminal"] as const) for (const rollback of [false, true])
-test(`private terminal custody ${shape}/${alias}/${actionId}, rollback=${rollback}`, async () => {
+linuxTest(`private terminal custody ${shape}/${alias}/${actionId}, rollback=${rollback}`, async () => {
   const { installAction } = await import("../src/lib/selfUpdate/actions");
   const { ApplyController } = await import("../src/lib/selfUpdate/apply");
   const { f, candidate, key } = await protectedInstall(shape, alias);
@@ -683,7 +686,7 @@ test.each(["gate-expired", "new-work", "launcher-changed"] as const)("resident r
   await perimeterRemains(running.port, key);
 }, 30000);
 
-test("a refused relaunch keeps both children through the Viewer's settlement and every later poll", async () => {
+linuxTest("a refused relaunch keeps both children through the Viewer's settlement and every later poll", async () => {
   const { ApplyController } = await import("../src/lib/selfUpdate/apply");
   const { beginRestartGate, restartGateFile } = await import("../src/lib/selfUpdate/restartGate");
   const fixture = install();
@@ -738,7 +741,7 @@ test("a refused relaunch keeps both children through the Viewer's settlement and
   expect(running.child.exitCode).toBeNull();
 }, 60_000);
 
-test("journal traffic during the load check does not refuse a relaunch", async () => {
+linuxTest("journal traffic during the load check does not refuse a relaunch", async () => {
   const { ApplyController } = await import("../src/lib/selfUpdate/apply");
   const { beginRestartGate, restartGateFile } = await import("../src/lib/selfUpdate/restartGate");
   const fixture = install();
@@ -775,7 +778,7 @@ test("journal traffic during the load check does not refuse a relaunch", async (
 
 // The helper's protocol is the one-time upgrade of a launcher that predates
 // relaunch, so the settled outcome needs that launcher: the rehearsal source.
-for (const outcome of ["refused", "settled"] as const) (outcome === "refused" || legacySource ? test : test.skip)(`a service recovery plan names protected custody and holds no access key: ${outcome}`, async () => {
+for (const outcome of ["refused", "settled"] as const) (process.platform === "linux" && (outcome === "refused" || legacySource) ? test : test.skip)(`a service recovery plan names protected custody and holds no access key: ${outcome}`, async () => {
   const { SelfUpdateService } = await import("../src/lib/selfUpdate/service");
   const { readRevision } = await import("../src/lib/selfUpdate/git");
   const { readStartIdentity } = await import("../src/lib/selfUpdate/pid");

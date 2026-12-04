@@ -127,7 +127,7 @@ test("opening the album groups newest first, marks the new pictures and clears t
   expect(order).toEqual(["newest", "oldest", "middle"]);
   const fresh = [...album.querySelectorAll("[data-album-item-new='1']")].map((tile) => tile.getAttribute("data-album-item"));
   expect(fresh).toEqual(["newest", "middle"]);
-  expect(album.querySelector("[data-album-group='conversation_stage'] h3")!.textContent).toBe("Implement");
+  expect(album.querySelector("[data-album-group='conversation_stage'] h3")!.textContent).toBe("implement");
   expect(album.querySelector("[data-album-source='conversation_other']")!.getAttribute("href")).toBe("#c=conversation_other");
   expect(album.querySelector("[data-album-new-count]")!.textContent).toContain("2 new");
   /* A new picture is marked on its thumbnail, not only in its caption. */
@@ -184,18 +184,19 @@ test("the header's «N new» brings the first new picture into view and focus", 
   expect(document.activeElement).toBe(tile);
 });
 
+/* The lite build has no pipeline stage names: a stage reads as its id. */
 test("a stage's attempt is spelled out, never a bare number beside the group", async () => {
   const stage = (attempt: number, round?: number) => source("s", { pipelineId: "pipe-1", stageId: round ? "review" : "implement", attempt, ...(round ? { round } : {}) });
   const en = (key: Parameters<typeof translate>[1], params?: Record<string, string | number>) => translate("en", key, params);
   const uk = (key: Parameters<typeof translate>[1], params?: Record<string, string | number>) => translate("uk", key, params);
-  expect(albumSourceLabel(en, stage(1), [PIPELINE], [])).toBe("Implement");
-  expect(albumSourceLabel(en, stage(2), [PIPELINE], [])).toBe("Implement · attempt 2");
+  expect(albumSourceLabel(en, stage(1), [PIPELINE], [])).toBe("implement");
+  expect(albumSourceLabel(en, stage(2), [PIPELINE], [])).toBe("implement · attempt 2");
   expect(albumSourceLabel(en, stage(1, 2), [PIPELINE], [])).toMatch(/ · attempt 1 · round 2$/);
   expect(albumSourceLabel(uk, stage(2), [PIPELINE], [])).toMatch(/ · спроба 2$/);
   /* The engine numbered an adopted helper conversation 2, so Implement's
      second own attempt is its record's 3: the album says 2, as the graph does. */
   const adopted = { ...PIPELINE, runs: [{ stageId: "implement", attempts: [{ n: 1 }, { n: 2, historical: true }, { n: 3 }] }] } as unknown as Pipeline;
-  expect(albumSourceLabel(en, stage(3), [adopted], [])).toBe("Implement · attempt 2");
+  expect(albumSourceLabel(en, stage(3), [adopted], [])).toBe("implement · attempt 2");
   expect(albumSourceLabel(uk, stage(3), [adopted], [])).toMatch(/ · спроба 2$/);
 
   /* The heading and the viewer's caption both carry it. */
@@ -204,10 +205,10 @@ test("a stage's attempt is spelled out, never a bare number beside the group", a
   const host = await mountButton();
   await act(async () => host.querySelector<HTMLButtonElement>("[data-album-button='task-1']")!.click());
   await settle(60);
-  expect(document.querySelector("[data-album-group='conversation_retry'] h3")!.textContent).toBe("Implement · attempt 2");
+  expect(document.querySelector("[data-album-group='conversation_retry'] h3")!.textContent).toBe("implement · attempt 2");
   await act(async () => document.querySelector<HTMLButtonElement>("[data-album-item='again'] > button")!.click());
   expect(document.querySelector("[data-lightbox-caption]")!.textContent).toContain("again.png");
-  expect(document.querySelector("[data-lightbox-detail]")!.textContent).toContain("Implement · attempt 2 · ");
+  expect(document.querySelector("[data-lightbox-detail]")!.textContent).toContain("implement · attempt 2 · ");
 });
 
 const albumReads = () => calls.filter((call) => call.url.startsWith("/api/tasks/task-1/album?"));

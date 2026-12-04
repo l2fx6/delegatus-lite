@@ -1,12 +1,8 @@
 import { expect, test } from "bun:test";
-import fs from "node:fs";
-import os from "node:os";
-import path from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { createViewerMcpHealthProbeServer, createViewerMcpServer, MCP_TOOL_NAMES } from "@/lib/mcp/server";
-import { probeMcpRuntime as legacyProbe } from "./fixtures/legacyMcpRuntimeProbe";
 
 test("ordinary stdio clients cannot discover the deprecated update bridge", async () => {
   const server = createViewerMcpServer({ async callTool() { throw new Error("no tool call expected"); } });
@@ -41,30 +37,3 @@ test("deprecated update bridge: every call refuses with the decision-form route 
     expect(calls).toBe(0);
   } finally { await client.close(); await server.close(); }
 });
-
-test("deprecated update bridge: the unchanged old prober accepts the new candidate and rejects the same candidate without the bridge", async () => {
-  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "llv-mcp-old-new-"));
-  const worker = path.join(sandbox, "candidate.ts");
-  fs.writeFileSync(worker, `
-    import { StdioServerTransport } from ${JSON.stringify(require.resolve("@modelcontextprotocol/sdk/server/stdio.js"))};
-    import { ListToolsRequestSchema } from ${JSON.stringify(require.resolve("@modelcontextprotocol/sdk/types.js"))};
-    import { createViewerMcpHealthProbeServer, MCP_TOOL_NAMES } from ${JSON.stringify(path.resolve("src/lib/mcp/server.ts"))};
-    const server = createViewerMcpHealthProbeServer({async callTool(name) {return {ok:true,toolName:name,clientRequestId:null,replayed:false};}});
-    if (process.argv.includes("--without-bridge")) server.server.setRequestHandler(ListToolsRequestSchema,()=>({tools:MCP_TOOL_NAMES.map(name=>({name,inputSchema:{type:"object"}}))}));
-    await server.connect(new StdioServerTransport());
-  `);
-  const options = {
-    command: process.execPath, args: [worker], cwd: process.cwd(),
-    env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME!, XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME!, LLV_STATE_DIR: process.env.LLV_STATE_DIR!, LLV_VIEWER_CONTROL_URL: "http://127.0.0.1:1" },
-    runtime: { source: "managed" as const, revision: "7".repeat(40), releaseId: "old-new-catalog", artifactDigest: "a".repeat(64), stagedAt: "2026-10-16T08:00:00.000Z" },
-    timeoutMs: 5_000,
-  };
-  try {
-    const without = await legacyProbe({ ...options, args: [worker, "--without-bridge"] });
-    expect(without.ok).toBe(false);
-    expect(without.detail).toBe("MCP runtime is missing tools: suggest_replies");
-    const withBridge = await legacyProbe(options);
-    expect(withBridge.detail).toBeUndefined();
-    expect(withBridge).toMatchObject({ ok: true, processReady: true, calls: { deploymentStatus: true, boardSnapshot: true } });
-  } finally { fs.rmSync(sandbox, { recursive: true, force: true }); }
-}, 20_000);

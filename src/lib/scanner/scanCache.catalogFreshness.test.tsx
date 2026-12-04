@@ -12,6 +12,9 @@ Object.assign(process.env, {
   LLV_STATE_DIR: path.join(sandbox, "state"),
   LLV_CODEX_HOME: path.join(sandbox, "codex"),
   LLV_CLAUDE_HOME: path.join(sandbox, "claude"),
+  /* The preload pins these aliases to its own homes, and an alias wins over LLV_ when both differ. */
+  DELEGATUS_CODEX_HOME: path.join(sandbox, "codex"),
+  DELEGATUS_CLAUDE_HOME: path.join(sandbox, "claude"),
   COPILOT_HOME: path.join(sandbox, "copilot"),
   OPENCLAW_STATE_DIR: path.join(sandbox, "openclaw"),
   TMPDIR: path.join(sandbox, "tmp"),

@@ -288,26 +288,15 @@ test("only normalized shipped rule text is public; explanations, unrelated rules
   expect(known).toContain(WHY);
 });
 
-test("real publication gate and outgoing filter exempt public text while refusing why and private variants", () => {
+/* The publication gate script is not shipped in lite; the outgoing filter is. */
+test("the outgoing filter exempts public text while refusing why and private variants", () => {
   seed(TEXT.toUpperCase().replaceAll(" ", " -- "), WHY);
   seed(PRIVATE, WHY, "r_0000000000000002");
-  const file = refreshLessonKnownValues();
+  refreshLessonKnownValues();
   expect(withoutStoredLessonsIn(TEXT)).toBe(TEXT);
   for (const privateText of [WHY, PRIVATE.toUpperCase().replaceAll(" ", " -- ")]) expect(withoutStoredLessonsIn(privateText)).toBe("[learned rule].");
-  const repository = path.join(root, "publication"); fs.mkdirSync(repository);
-  const run = (text: string) => {
-    fs.writeFileSync(path.join(repository, "pack.json"), JSON.stringify({ schemaVersion: 1, rules: [{ ...entry(), rule: text }] }));
-    return spawnSync(process.execPath, [path.resolve(import.meta.dir, "../../../scripts/privacy-publication-gate.ts"), "--repository", repository, "--paths", "pack.json"], {
-      cwd: repository, encoding: "utf8", timeout: 20_000, env: { ...process.env, LLV_PRIVACY_KNOWN_VALUES: "", LLV_PRIVACY_KNOWN_VALUE_FINGERPRINTS_FILE: "", LLV_PRIVACY_KNOWN_VALUES_FILE: file, NO_COLOR: "1" },
-    });
-  };
-  expect(run(TEXT).status).toBe(0);
-  for (const privateText of [WHY, PRIVATE.toUpperCase().replaceAll(" ", " -- ")]) {
-    const result = run(privateText);
-    expect({ code: result.status, output: result.stdout }).toMatchObject({ code: 1, output: expect.stringContaining("known_value: 1") });
-  }
   expect(swarmRulesForRole("builder")).toHaveLength(1);
-}, 60_000);
+});
 
 test("a local lookalike gains no exemption and the read-only swarm scope refuses lesson writes", () => {
   const lookalike = `${TEXT} Check the fallback too.`;

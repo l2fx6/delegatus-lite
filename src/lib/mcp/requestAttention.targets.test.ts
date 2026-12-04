@@ -203,7 +203,7 @@ test("the five shapes from the report either land or say what was expected", asy
 
     for (const [key, target, expected] of [
       ["no-kind", { conversationId: WORKER_ID }, [
-        'target.kind must be one of conversation | pipeline | stage | flowRound | task | draft | region | point; read no "kind"',
+        'target.kind must be one of conversation | pipeline | stage | task | draft | region | point; read no "kind"',
         "received keys: conversationId",
         '{"kind":"conversation","conversationId":"conversation_9f2c"}',
       ]],
@@ -217,7 +217,7 @@ test("the five shapes from the report either land or say what was expected", asy
         "received keys: kind, transcriptPath",
       ]],
       ["bare-string", WORKER_ID, [
-        'target must be an object discriminated by "kind": one of conversation | pipeline | stage | flowRound | task | draft | region | point',
+        'target must be an object discriminated by "kind": one of conversation | pipeline | stage | task | draft | region | point',
       ]],
     ] as const) {
       const refused = await tools.callTool("request_attention", ask({ clientRequestId: `shape-${key}`, target })) as McpToolResult;
@@ -239,7 +239,7 @@ test("a wrong shape names the kind it read and the fields that kind expects", as
 
   for (const [key, target, expected] of [
     ["unknown-kind", { kind: "elsewhere", id: "x" }, [
-      'target.kind must be one of conversation | pipeline | stage | flowRound | task | draft | region | point; read kind "elsewhere"',
+      'target.kind must be one of conversation | pipeline | stage | task | draft | region | point; read kind "elsewhere"',
       "received keys: kind, id",
     ]],
     ["task-wrong-field", { kind: "task", id: "task_9f2c" }, [
@@ -250,8 +250,10 @@ test("a wrong shape names the kind it read and the fields that kind expects", as
       'target kind "stage" expects pipelineId and stageId (non-empty strings)',
       '{"kind":"stage","pipelineId":"pipeline_9f2c","stageId":"review"}',
     ]],
-    ["round-not-an-integer", { kind: "flowRound", flowId: "flow_9f2c", round: "2" }, [
-      'target kind "flowRound" expects flowId (non-empty string) and round (integer, 0 or more)',
+    // Review flows are gone from the lite build: their target kind is no
+    // longer published, and a stored-shape flowRound target finds no flow.
+    ["retired-flow-round", { kind: "flowRound", flowId: "flow_9f2c", round: 2 }, [
+      "flow not found",
     ]],
     ["point-without-project", { kind: "point", x: 1, y: 2 }, [
       'target kind "point" expects project (non-empty string), x and y (finite numbers)',

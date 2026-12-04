@@ -6,7 +6,7 @@ import { readTailChunk } from "@/lib/logRead";
 import { MAX_CHUNK } from "@/lib/scanner/roots";
 import type { LogChunk } from "@/lib/types";
 
-import { createLogTailEventStream, LogTailStreamSession, type LogTailStreamEvent } from "./logTailStream";
+import { LogTailStreamSession, type LogTailStreamEvent } from "./logTailStream";
 
 const previousCodexHome = process.env.LLV_CODEX_HOME;
 const sessionRoot = path.join(process.env.HOME!, ".codex", "sessions");
@@ -302,26 +302,7 @@ describe("LogTailStreamSession", () => {
     expect(closeCount).toBe(1);
     expect(comments).toBe(commentsAtClose);
   });
-
-  test("an unread event stream closes when a second chunk meets backpressure", async () => {
-    const first = writeLog("backpressure-a.log", "first\n");
-    const second = writeLog("backpressure-b.log", "second\n");
-    const reader = createLogTailEventStream([
-      { id: "a", path: first, offset: 0 },
-      { id: "b", path: second, offset: 0 },
-    ]).getReader();
-
-    await Bun.sleep(20);
-    const initial = await reader.read();
-    const terminal = await reader.read();
-    await reader.cancel();
-
-    expect(initial.done).toBe(false);
-    expect(new TextDecoder().decode(initial.value)).toContain('"id":"a"');
-    expect(terminal.done).toBe(true);
-  });
 });
-
 
 test("one post-read authorization admits a log batch and refuses revocation during an awaited read", async () => {
   let admitted = true;

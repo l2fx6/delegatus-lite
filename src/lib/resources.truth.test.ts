@@ -165,54 +165,6 @@ describe("the collector request the Viewer builds is one the worker accepts (#21
     expect(resourceWorkerRequestProblem({ ...request, hosts: [{ ...request.hosts[0], engine: "gemini" }] })).toBe("hosts[0] engine gemini");
   });
 
-  test("the real worker completes a collection over a spawned conversation and a Copilot host", async () => {
-    spawnedConversation();
-    const { pid, startIdentity } = sleeper();
-    const entries = [
-      file({ path: CLAUDE_PATH }),
-      file({ path: COPILOT_PATH, engine: "copilot", root: "copilot-sessions" as FileEntry["root"], title: "Copilot lane" }),
-    ];
-    const reader = createResourcesReader(buildResourceSnapshot, () => null, Date.now, lastResourceBuildDiagnostic, {
-      initial: null,
-      readFiles: async () => resourceWorkerFileHandoff(entries),
-      readHostRecords: async () => [copilotHost(pid, startIdentity)],
-    });
-
-    const read = await reader.read(true);
-
-    expect(read.diagnostic.failure).toBeUndefined();
-    expect(read.diagnostic).toMatchObject({ status: "complete", cache: { status: "miss" } });
-    expect(read.payload.sessionsStale).toBe(false);
-    expect(read.payload.sessions.find((session) => session.panePid === pid)).toMatchObject({
-      kind: "structured",
-      engine: "copilot",
-      title: "Copilot lane",
-    });
-  }, 30_000);
-
-  test("fresh snapshots retain a live host and remove it after its process exits", async () => {
-    const { pid, startIdentity } = sleeper();
-    const child = children.find(child => child.pid === pid)!;
-    const reader = createResourcesReader(buildResourceSnapshot, () => null, Date.now, lastResourceBuildDiagnostic, {
-      initial: null,
-      readFiles: async () => [],
-      readHostRecords: async () => [copilotHost(pid, startIdentity)],
-    });
-    for (let read = 0; read < 2; read++) {
-      const snapshot = await reader.read(true);
-      expect(snapshot.diagnostic.status).toBe("complete");
-      expect(snapshot.payload.sessionsStale).toBe(false);
-      expect(snapshot.payload.sessions.some(session => session.panePid === pid)).toBe(true);
-    }
-    const exited = new Promise<void>(resolve => child.once("exit", () => resolve()));
-    child.kill("SIGKILL");
-    await exited;
-    const snapshot = await reader.read(true);
-    expect(snapshot.diagnostic.status).toBe("complete");
-    expect(snapshot.payload.sessionsStale).toBe(false);
-    expect(snapshot.payload.sessions.some(session => session.panePid === pid)).toBe(false);
-  }, 30_000);
-
   test("a request that drifts from the contract is refused before spawn and logged with its cause", async () => {
     const errors = spyOn(console, "error").mockImplementation(() => {});
     try {

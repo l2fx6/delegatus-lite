@@ -1,5 +1,4 @@
 import { afterEach, expect, test } from "bun:test";
-import { Database } from "bun:sqlite";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -11,7 +10,6 @@ afterEach(() => { for (const directory of directories.splice(0)) fs.rmSync(direc
 
 const scope = path.join(import.meta.dir, "cpuAdmissionScope.ts");
 const admission = path.join(import.meta.dir, "cpuAdmission.ts");
-const engine = path.join(import.meta.dir, "..", "pipelines", "engine.ts");
 const PRINT_INSTANCE = `const { instanceCpuAdmissionFile } = await import(${JSON.stringify(scope)}); process.stdout.write(instanceCpuAdmissionFile());`;
 
 /** The environment a builder's own launch leaves behind: nothing that names a
@@ -51,18 +49,20 @@ test("test startup drops the admitting gate's task database binding before fixtu
 
 test("only the live installation's state directory shares the machine queue", () => {
   const live = { home: () => "/srv/operator", staging: false, guarded: false };
-  const state = "/srv/operator/.config/delegatus/state";
+  const state = "/srv/operator/.config/delegatus-lite/state";
   expect(isolatedCpuAdmissionDir(state, live)).toBeNull();
-  expect(isolatedCpuAdmissionDir("/srv/operator/.config/agent-log-viewer/state", live)).toBeNull();
   // A test, a build or a staging instance never shares it, whatever directory it resolved.
   expect(isolatedCpuAdmissionDir(state, { ...live, guarded: true })).toBe(state);
   expect(isolatedCpuAdmissionDir(state, { ...live, staging: true })).toBe(state);
   // Neither does anything else under the operator's config root, or anywhere else.
   for (const directory of [
-    "/srv/operator/.config/delegatus/state-staging",
+    "/srv/operator/.config/delegatus-lite/state-staging",
     `${state}/fixture`,
     `${state}/scratch/llv-stage-a/tmp/run/state`,
-    "/srv/operator/.config/delegatus",
+    "/srv/operator/.config/delegatus-lite",
+    // A Delegatus install beside the lite one is not the lite app's live state.
+    "/srv/operator/.config/delegatus/state",
+    "/srv/operator/.config/agent-log-viewer/state",
     "/srv/operator/.config/live-log-viewer/state",
     "/srv/operator/captures/config/delegatus/state",
     "/tmp/llv-spawn-sandbox/account/config/agent-log-viewer/state",
@@ -70,16 +70,15 @@ test("only the live installation's state directory shares the machine queue", ()
   ]) expect(isolatedCpuAdmissionDir(directory, live)).toBe(directory);
 });
 
-test("the live state directory is recognised through the app dir link, and a link elsewhere is not", () => {
+test("the live state directory is recognised through a link to it, and a directory elsewhere is not", () => {
   const root = sandbox(), home = path.join(root, "home"), config = path.join(home, ".config");
-  fs.mkdirSync(path.join(config, "agent-log-viewer", "state"), { recursive: true });
-  fs.symlinkSync("agent-log-viewer", path.join(config, "delegatus"), "dir");
-  fs.mkdirSync(path.join(root, "driver", "delegatus", "state"), { recursive: true });
-  fs.symlinkSync(path.join(config, "agent-log-viewer", "state"), path.join(root, "alias"), "dir");
+  fs.mkdirSync(path.join(config, "delegatus-lite", "state"), { recursive: true });
+  fs.mkdirSync(path.join(root, "driver", "delegatus-lite", "state"), { recursive: true });
+  fs.symlinkSync(path.join(config, "delegatus-lite", "state"), path.join(root, "alias"), "dir");
   const live = { home: () => home, staging: false, guarded: false };
-  expect(isolatedCpuAdmissionDir(path.join(config, "delegatus", "state"), live)).toBeNull();
+  expect(isolatedCpuAdmissionDir(path.join(config, "delegatus-lite", "state"), live)).toBeNull();
   expect(isolatedCpuAdmissionDir(path.join(root, "alias"), live)).toBeNull();
-  const driver = path.join(root, "driver", "delegatus", "state");
+  const driver = path.join(root, "driver", "delegatus-lite", "state");
   expect(isolatedCpuAdmissionDir(driver, live)).toBe(driver);
 });
 
@@ -112,11 +111,11 @@ test("the live Viewer shares the machine queue gate-slot uses", () => {
 
 test.each(["viewer", null])("a staging instance on its standard state directory keeps its own queue (owner %p)", owner => {
   const { home, config } = persistentSandbox();
-  expect(viewerQueue(home, { LLV_STAGING: "1" }, owner)).toBe(path.join(config, "delegatus", "state-staging", "cpu-gate", "admission.sqlite"));
+  expect(viewerQueue(home, { LLV_STAGING: "1" }, owner)).toBe(path.join(config, "delegatus-lite", "state-staging", "cpu-gate", "admission.sqlite"));
 });
 
 test.each(["viewer", null])("a fixture state nested in the live state directory keeps its own queue (owner %p)", owner => {
-  const { home, config } = persistentSandbox(), fixture = path.join(config, "delegatus", "state", "fixture");
+  const { home, config } = persistentSandbox(), fixture = path.join(config, "delegatus-lite", "state", "fixture");
   expect(viewerQueue(home, { LLV_STATE_DIR: fixture }, owner)).toBe(path.join(fixture, "cpu-gate", "admission.sqlite"));
 });
 
@@ -124,11 +123,11 @@ test("a driver's Viewer on a kept home and config root of its own keeps its queu
   const { home, root } = persistentSandbox(), driver = path.join(root, "driver");
   fs.mkdirSync(path.join(driver, "home"), { recursive: true });
   const queue = viewerQueue(home, { HOME: path.join(driver, "home"), XDG_CONFIG_HOME: path.join(driver, "config") });
-  expect(queue).toBe(path.join(driver, "config", "delegatus", "state", "cpu-gate", "admission.sqlite"));
+  expect(queue).toBe(path.join(driver, "config", "delegatus-lite", "state", "cpu-gate", "admission.sqlite"));
 });
 
 const launches: { path: string; argv: string[] | null; owner: string | null }[] = [
-  { path: "a bun -e child, as the pipeline engine suite starts its controllers", argv: ["-e", PRINT_INSTANCE], owner: null },
+  { path: "a bun -e child, as a suite starts its helper processes", argv: ["-e", PRINT_INSTANCE], owner: null },
   { path: "a script file, as a fixture or a capture driver runs", argv: null, owner: null },
   { path: "a Viewer a driver starts, which carries the owner token", argv: ["-e", PRINT_INSTANCE], owner: "viewer" },
 ];
@@ -147,26 +146,6 @@ test("an instance isolated by a sandboxed home alone keeps its queue there", () 
   expect(result.stderr).toBe("");
   expect(result.stdout.startsWith(config + path.sep)).toBe(true);
   expect(result.stdout.endsWith(path.join("state", "cpu-gate", "admission.sqlite"))).toBe(true);
-});
-
-test("the production pipeline ports of an isolated instance write their stage ticket to its own queue", () => {
-  const root = sandbox(), state = path.join(root, "state"), key = `stage:${"a".repeat(64)}:fixture:plan:1`;
-  const file = path.join(state, "cpu-gate", "admission.sqlite");
-  // The child refuses before it opens anything that is not inside its own state.
-  const source = `
-    const { instanceCpuAdmissionFile } = await import(${JSON.stringify(scope)});
-    const file = instanceCpuAdmissionFile();
-    if (!file.startsWith(${JSON.stringify(state + path.sep)})) { process.stderr.write("refusing a queue outside the isolated state: " + file); process.exit(3); }
-    const { defaultPipelinePorts } = await import(${JSON.stringify(engine)});
-    const ports = defaultPipelinePorts();
-    ports.cpuPressureHold(${JSON.stringify(key)});
-    ports.cpuAdmissionSuspend(${JSON.stringify(key)});
-    process.exit(0);
-  `;
-  const result = run(["-e", source], launchEnv({ LLV_STATE_DIR: state, LLV_CPU_PRESSURE: "off" }));
-  expect({ code: result.code, stderr: result.stderr }).toEqual({ code: 0, stderr: "" });
-  const db = new Database(file, { readonly: true });
-  try { expect(db.query<{ key: string }, []>("SELECT key FROM tickets").all()).toEqual([{ key }]); } finally { db.close(); }
 });
 
 test("an explicit gate directory still decides, and the gate helper stays on the machine queue", () => {

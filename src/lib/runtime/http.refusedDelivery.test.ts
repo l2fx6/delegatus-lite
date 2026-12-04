@@ -117,7 +117,7 @@ test("an admitted send is not classified as refused", async () => {
     operator's own directories. */
 function unwritableInboxRoot(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "llv-refused-inbox-"));
-  const inbox = path.join(root, "agent-log-viewer", "inbox");
+  const inbox = path.join(root, "delegatus-lite", "inbox");
   fs.mkdirSync(inbox, { recursive: true });
   fs.writeFileSync(path.join(inbox, ".migrated-from-legacy"), "test\n");
   fs.writeFileSync(path.join(inbox, "files"), "not a directory\n");

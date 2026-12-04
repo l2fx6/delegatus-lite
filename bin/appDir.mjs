@@ -51,7 +51,8 @@ export function appDirIn(root) {
   const preferred = join(root, APP_DIR);
   const legacy = join(root, LEGACY_APP_DIR);
   if (isRealDirectory(preferred)) {
-    if (isRealDirectory(legacy)) warnTwoInstalls(root, preferred, legacy);
+    /* In lite the legacy name is the app dir itself: there is no second install to warn about. */
+    if (legacy !== preferred && isRealDirectory(legacy)) warnTwoInstalls(root, preferred, legacy);
     return preferred;
   }
   if (isDirectory(legacy)) return legacy;

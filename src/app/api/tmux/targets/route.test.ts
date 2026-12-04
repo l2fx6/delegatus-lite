@@ -34,6 +34,9 @@ mock.module("@/lib/scanner/scanCache", () => ({
     completedScanOptions = options;
     return { snapshot: { files: completedFiles } };
   },
+  /* Read at import time by modules the route pulls in; this route never answers from them. */
+  lastScannedFiles: () => null,
+  lastScannedProjectCatalog: () => null,
 }));
 mock.module("@/lib/scanner/roots", () => ({ pathAllowed: (pathname: string) => pathname.startsWith("/allowed/") }));
 mock.module("@/lib/tmux", () => ({

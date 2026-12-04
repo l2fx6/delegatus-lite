@@ -228,8 +228,9 @@ test("a foreign task refuses before the MCP claim and dispatch, and a corrected 
   const args = { clientRequestId: "task-project-retry", cwd, title: "Build target task", prompt: "Build target task", taskId: "foreign-task" };
   const refused = await live.callTool("spawn_agent", args);
   expect(refused).toMatchObject({ ok: false, code: "invalid_request", replayed: false });
-  expect(refused.error).toContain(foreignProject);
-  expect(refused.error).toContain(project);
+  /* The tool's public text shortens a directory key to its first eight hex digits. */
+  expect(refused.error).toContain(foreignProject.slice(0, "dir-".length + 8));
+  expect(refused.error).toContain(project.slice(0, "dir-".length + 8));
   expect(refused.error).toContain("target project's board");
   expect(refused.error).toContain("omit taskId");
   expect(await store.lookup(`spawn_agent:${args.clientRequestId}`)).toBeNull();

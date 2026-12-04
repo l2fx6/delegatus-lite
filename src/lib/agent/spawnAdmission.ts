@@ -6,7 +6,6 @@ import { withAccountMutationLock } from "@/lib/accounts/accountMutation";
 import { FENCES_SOURCE, mutateAccountSource, readAccountSource } from "@/lib/accounts/accountsStore";
 import { statePath } from "@/lib/configDir";
 import type { ViewerConversationId } from "@/lib/accounts/migration/contracts";
-import { pipelineTaskLinkError } from "@/lib/pipelines/store";
 import { canonicalProject } from "@/lib/projects/aliases";
 import { projectForCwd } from "@/lib/scanner/describe";
 import { loadTasks } from "@/lib/tasks/store";
@@ -24,8 +23,8 @@ export function spawnTaskProjectError(taskId: unknown, cwd: string, readTasks: t
   const rawCwd = cwd.trim();
   const launchCwd = rawCwd ? path.resolve(rawCwd === "~" || rawCwd.startsWith("~/") ? path.join(os.homedir(), rawCwd.slice(1)) : rawCwd) : "";
   const targetProject = canonicalProject(projectForCwd(launchCwd) ?? "");
-  const error = pipelineTaskLinkError({ project: targetProject }, [id], [{ ...task, project: taskProject }]);
-  return error
+  /* The task must sit on the board of the project the launch cwd resolves to. */
+  return taskProject !== targetProject
     ? `task project does not match spawn project: ${id} belongs to ${taskProject}, but cwd resolves to ${targetProject || "an unresolved project"}; use a task on the target project's board, or omit taskId`
     : null;
 }

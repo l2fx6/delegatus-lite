@@ -3863,11 +3863,6 @@ const focusTargetSchema = z.discriminatedUnion("kind", [
     stageId: z.string().min(1).describe("Stage id within that pipeline. Resolves to the stage slot before it materializes and to the running agent's conversation afterwards."),
   }).passthrough(),
   z.object({
-    kind: z.literal("flowRound"),
-    flowId: z.string().min(1).describe("Review flow id; the request frames that flow's deck."),
-    round: z.number().int().min(0).describe("Round number within the flow, from 0."),
-  }).passthrough(),
-  z.object({
     kind: z.literal("task"),
     taskId: z.string().min(1).describe("Board task id."),
   }).passthrough(),

@@ -1405,7 +1405,7 @@ test("cold recovery renews an expired drain before autonomous controllers start"
       loadSeatTick: async () => ({ startSeatTick: () => { heldAtAdmission.push(!!activeDrain(file, h.deps.now())); return true; } }),
       loadAccountMigrationController: async () => ({ startAccountMigrationController: async () => {} }),
     });
-    expect(heldAtAdmission).toEqual([true, true]);
+    expect(heldAtAdmission).toEqual([true]);
   } finally { service.stop(); }
 });
 

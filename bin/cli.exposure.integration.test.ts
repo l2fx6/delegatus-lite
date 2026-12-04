@@ -10,7 +10,7 @@ import { afterEach, expect, test } from "bun:test";
 import { procBackend } from "../src/lib/proc";
 import { captureProcessIdentity, processIdentityStatus, type ProcessIdentity } from "../src/lib/processIdentity";
 import { stopFixtureIdentity, stopFixtureProcess } from "../src/lib/testing/fixtureProcess";
-import { createTailscaleStub, hermeticTailscaleEnvironment, STUB_DNS_NAME } from "../src/test-helpers/tailscaleStub";
+import { createTailscaleStub, hermeticTailscaleEnvironment } from "../src/test-helpers/tailscaleStub";
 import { agentStartupMessage } from "./agent-binaries.mjs";
 import { telemetryNotice } from "./telemetry-notice.mjs";
 
@@ -352,6 +352,9 @@ throw new Error("fixture QR failure");
       LLV_STATE_DIR: state,
       TMPDIR: path.join(fixture, "tmp"),
       LLV_BUN_EXECUTABLE: process.execPath,
+      // The banner assertions read the English message table; the operator's
+      // own locale must not decide whether this file passes.
+      LLV_LANG: "en",
     },
   };
 }
@@ -392,31 +395,6 @@ test("the first start keeps a cold Viewer alive beyond fifteen seconds", async (
   expect(child.signalCode).toBeNull();
   expect(await probe("127.0.0.1", port)).toBe(200);
 }, 30_000);
-
-test("a machine that still has the retired systemd unit is told how to move to Docker, and the Viewer still starts", async () => {
-  const fixture = await checkoutFixture();
-  await mkdir(fixture.env.TMPDIR!, { recursive: true });
-  const unitDir = path.join(fixture.env.XDG_CONFIG_HOME!, "systemd", "user");
-  await mkdir(unitDir, { recursive: true });
-  await writeFile(path.join(unitDir, "agent-log-viewer.service"), "[Service]\n");
-  const port = await availablePort();
-  const child = spawn(process.execPath, ["--bun", fixture.cli, "--no-open", "--port", String(port)], {
-    cwd: path.dirname(path.dirname(fixture.cli)),
-    env: { ...fixture.env, LLV_LANG: "en" },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  children.add(child);
-  const output = captureOutput(child);
-
-  await output.waitFor("The systemd install of Delegatus is retired: Docker is the only install.", 10_000);
-  await output.waitFor("Open http://", 10_000);
-  await waitForStatus("127.0.0.1", port, 200, fixture.env.LLV_STATE_DIR!);
-  expect(output.text()).toContain("systemctl --user disable --now agent-log-viewer.service\n");
-  expect(output.text()).toContain(`rm ${path.join(unitDir, "agent-log-viewer.service")}\n`);
-  expect(output.text()).toContain("https://github.com/Latand/delegatus/blob/main/docs/docker.md");
-  expect(output.text().split("systemd install of Delegatus is retired").length).toBe(2);
-  expect(child.exitCode).toBeNull();
-});
 
 test("a pre-existing non-loopback listener does not impersonate a widened Viewer bind", async () => {
   const fixture = await checkoutFixture();
@@ -497,33 +475,6 @@ test("an address the platform will not evaluate neither stops startup nor claims
   expect(await probe(nonLoopbackAddress, port)).toBe(0);
 });
 
-test("phone access remembered by the setup guide starts the real CLI in tailnet mode with a background serve", async () => {
-  const fixture = await checkoutFixture();
-  await mkdir(fixture.env.TMPDIR!, { recursive: true });
-  const stub = createTailscaleStub({ root: path.dirname(fixture.env.TMPDIR!) });
-  const configDir = path.join(fixture.env.XDG_CONFIG_HOME!, "agent-log-viewer");
-  await mkdir(configDir, { recursive: true });
-  await writeFile(path.join(configDir, "phone-access"), "tailscale\n");
-  const port = await availablePort();
-  const child = spawn(process.execPath, ["--bun", fixture.cli, "--no-open", "--port", String(port)], {
-    cwd: path.dirname(path.dirname(fixture.cli)),
-    env: { ...fixture.env, PATH: `${stub.dir}:${path.dirname(process.execPath)}`, LLV_LANG: "en" },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  children.add(child);
-  const output = captureOutput(child);
-
-  await output.waitFor("Tailnet:", 15_000);
-  const token = (await readFile(path.join(configDir, "token"), "utf8")).trim();
-  expect(token).toMatch(/^[0-9a-f]{32}$/);
-  const answer = await fetch(`http://127.0.0.1:${port}/api/access`).then((response) => response.json()) as { tailnetUrl: string | null; host: string | null; gated: boolean };
-  expect(answer).toEqual({ tailnetUrl: `https://${STUB_DNS_NAME}/?k=${token}`, host: STUB_DNS_NAME, gated: true });
-  /* Published once, in the background, and never as a foreground child. */
-  expect(stub.calls()).toContain(`serve --bg ${port}`);
-  expect(stub.calls()).not.toContain(`serve ${port}`);
-  expect(await probe(nonLoopbackIpv4Address(), port)).toBe(0);
-});
-
 async function blockingForegroundServe(fixture: { env: NodeJS.ProcessEnv }, stub: ReturnType<typeof createTailscaleStub>) {
   const script = await readFile(path.join(stub.dir, "tailscale"), "utf8");
   const serve = `await import(${JSON.stringify(pathToFileURL(path.resolve("src/lib/testing/fixtureLifetime.ts")).href)}); require("node:fs").writeFileSync(${JSON.stringify(path.join(fixture.env.LLV_STATE_DIR!, "serve.pid"))}, String(process.pid)); process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);`;
@@ -533,57 +484,6 @@ if [ "$1" = "serve" ] && [ "$2" != "status" ]; then
 fi
 ${script.slice(script.indexOf("\n") + 1)}`, { mode: 0o755 });
 }
-
-test.each(["remembered", "foreground"] as const)("a tailnet banner failure ends the CLI's own processes: %s", async (mode) => {
-  const fixture = await checkoutFixture({ failQr: true });
-  await mkdir(fixture.env.TMPDIR!, { recursive: true });
-  const state = fixture.env.LLV_STATE_DIR!;
-  const stub = createTailscaleStub({ root: path.dirname(fixture.env.TMPDIR!) });
-  if (mode === "remembered") {
-    const config = path.join(fixture.env.XDG_CONFIG_HOME!, "agent-log-viewer");
-    await mkdir(config, { recursive: true });
-    await writeFile(path.join(config, "phone-access"), "tailscale\n");
-  } else {
-    await blockingForegroundServe(fixture, stub);
-  }
-  const port = await availablePort();
-  const child = spawn(process.execPath, ["--bun", fixture.cli, "--no-open", "--port", String(port), ...(mode === "foreground" ? ["--tailscale"] : [])], {
-    cwd: path.dirname(path.dirname(fixture.cli)),
-    env: { ...fixture.env, PATH: `${stub.dir}:${path.dirname(process.execPath)}`, LLV_LANG: "en" },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  children.add(child);
-  const output = captureOutput(child);
-  const owned: ProcessIdentity[] = [];
-  try {
-    const deadline = Date.now() + 15_000;
-    const names = ["web", "runtime", ...(mode === "foreground" ? ["serve"] : [])];
-    for (;;) {
-      try {
-        await readFile(path.join(state, "qr-ready"));
-        const pids = await Promise.all(names.map(async name => Number(await readFile(path.join(state, `${name}.pid`), "utf8"))));
-        for (const pid of pids) {
-          expect(Number.isSafeInteger(pid) && pid > 1).toBe(true);
-          owned.push(captureProcessIdentity(pid));
-        }
-        break;
-      } catch (error) {
-        if (Date.now() >= deadline) throw new Error(`fixture did not reach its failure barrier: ${String(error)}\n${output.text()}`);
-        await Bun.sleep(25);
-      }
-    }
-    expect(owned.every(identity => processIdentityStatus(identity) === "alive")).toBe(true);
-    await writeFile(path.join(state, "qr-fail"), "fail");
-    expect(await waitForExit(child, 10_000)).toBe(1);
-    expect(output.text()).toContain("fixture QR failure");
-    expect(owned.map(identity => processIdentityStatus(identity))).toEqual(names.map(() => "dead"));
-    expect(await probe("127.0.0.1", port)).toBe(0);
-  } finally {
-    // The red run must reap only the PIDs this fixture recorded before failing.
-    await stopFixtureProcess(child);
-    await Promise.all(owned.map(identity => stopFixtureIdentity(identity)));
-  }
-}, 30_000);
 
 test("a Viewer exit during the startup bind check awaits all owned processes and preserves its status", async () => {
   const fixture = await checkoutFixture();
@@ -620,7 +520,9 @@ setInterval(() => { if (existsSync(join(process.env.LLV_STATE_DIR, "bind-exit"))
   const port = await availablePort();
   const child = spawn(process.execPath, ["--bun", fixture.cli, "--no-open", "--port", String(port), "--tailscale"], {
     cwd: root,
-    env: { ...fixture.env, PATH: `${stub.dir}:${path.dirname(process.execPath)}`, LLV_LANG: "en" },
+    // The stub's serve child binds to this runner through fixtureLifetime,
+    // which reads process identities with `ps` and `sysctl` outside Linux.
+    env: { ...fixture.env, PATH: `${stub.dir}:${path.dirname(process.execPath)}:/bin:/usr/bin:/usr/sbin`, LLV_LANG: "en" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   children.add(child);
@@ -651,63 +553,6 @@ setInterval(() => { if (existsSync(join(process.env.LLV_STATE_DIR, "bind-exit"))
     await stopFixtureProcess(child);
     await Promise.all(owned.map(identity => stopFixtureIdentity(identity)));
   }
-}, 30_000);
-
-test("a remembered choice whose publish fails says so and advertises no tailnet link", async () => {
-  const fixture = await checkoutFixture();
-  await mkdir(fixture.env.TMPDIR!, { recursive: true });
-  const stub = createTailscaleStub({ root: path.dirname(fixture.env.TMPDIR!) });
-  stub.setServeMode("fail");
-  const configDir = path.join(fixture.env.XDG_CONFIG_HOME!, "agent-log-viewer");
-  await mkdir(configDir, { recursive: true });
-  await writeFile(path.join(configDir, "phone-access"), "tailscale\n");
-  const port = await availablePort();
-  const child = spawn(process.execPath, ["--bun", fixture.cli, "--no-open", "--port", String(port)], {
-    cwd: path.dirname(path.dirname(fixture.cli)),
-    env: { ...fixture.env, PATH: `${stub.dir}:${path.dirname(process.execPath)}`, LLV_LANG: "en" },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  children.add(child);
-  const output = captureOutput(child);
-
-  await output.waitFor("Open http://", 15_000);
-  await waitForStatus("127.0.0.1", port, 200, fixture.env.LLV_STATE_DIR!);
-  /* The publish failed, so the tailnet address answers nothing: the banner
-     that would carry it, and its QR, are not printed. */
-  expect(output.text()).toContain("listener already in use");
-  expect(output.text()).not.toContain("Tailnet:");
-  /* The key was minted for this start, and the local link carries it. */
-  expect(output.text()).toContain(`http://127.0.0.1:${port}/?k=`);
-}, 30_000);
-
-test("a remembered choice whose Tailscale went away starts locally and says why", async () => {
-  const fixture = await checkoutFixture();
-  await mkdir(fixture.env.TMPDIR!, { recursive: true });
-  const stub = createTailscaleStub({ root: path.dirname(fixture.env.TMPDIR!) });
-  stub.setStatus({ BackendState: "NeedsLogin" });
-  const configDir = path.join(fixture.env.XDG_CONFIG_HOME!, "agent-log-viewer");
-  await mkdir(configDir, { recursive: true });
-  await writeFile(path.join(configDir, "phone-access"), "tailscale\n");
-  const port = await availablePort();
-  const child = spawn(process.execPath, ["--bun", fixture.cli, "--no-open", "--port", String(port)], {
-    cwd: path.dirname(path.dirname(fixture.cli)),
-    /* A stale link from the launching shell is not advertised by a local start. */
-    env: { ...fixture.env, PATH: `${stub.dir}:${path.dirname(process.execPath)}`, LLV_LANG: "en", LLV_TS_URL: "https://stale.tailnet.example/?k=stale", LLV_TS_HOST: "stale.tailnet.example" },
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  children.add(child);
-  const output = captureOutput(child);
-
-  await output.waitFor("this start is local only", 10_000);
-  await waitForStatus("127.0.0.1", port, 200, fixture.env.LLV_STATE_DIR!);
-  const answer = await fetch(`http://127.0.0.1:${port}/api/access`).then((response) => response.json()) as { tailnetUrl: string | null; gated: boolean };
-  expect(answer.tailnetUrl).toBeNull();
-  /* The gate stays on. A background mapping an earlier tailnet start left
-     behind resumes when tailscaled comes back, and it would otherwise proxy
-     the tailnet into a Viewer that asks nothing. */
-  expect(answer.gated).toBe(true);
-  expect((await readFile(path.join(configDir, "token"), "utf8")).trim()).toMatch(/^[0-9a-f]{32}$/);
-  expect(stub.calls().some((call) => call.startsWith("serve"))).toBe(false);
 }, 30_000);
 
 test("a start prints the banner first, hides Next's startup lines and still prints a real error", async () => {

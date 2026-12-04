@@ -492,7 +492,6 @@ test("lifecycle_events surfaces an absent deployment plane instead of silently p
     deploymentsErrorCode: RUNTIME_PLANE_ABSENT,
   });
   expect(projected).toEqual([{
-    pipelines: [],
     deliveries: [],
     deployments: [],
   }]);
@@ -529,8 +528,8 @@ test("lifecycle_events distinguishes an unreachable deployment plane from an hon
   expect(empty).not.toHaveProperty("deploymentsError");
   expect(empty).not.toHaveProperty("deploymentsErrorCode");
   expect(projectionInputs).toEqual([
-    { pipelines: [], deliveries: [], deployments: [] },
-    { pipelines: [], deliveries: [], deployments: [] },
+    { deliveries: [], deployments: [] },
+    { deliveries: [], deployments: [] },
   ]);
 });
 

@@ -184,9 +184,6 @@ test("a runtime host restarted inside a release fence keeps serving and delivers
     expect(notices()).toEqual([row("before-fence")]);
 
     publishHotStateAuthority(directory, "fencing", firstRevision);
-    /* A flow turn ahead of the notice: its first read of the flows collection
-       is a hot-state import, which the fence refuses. */
-    await turnEnded("flow-worker", "flow-turn", { conversationId: "flow-worker", flowId: "flow-held", readyNote: "REVIEW_READY: done" });
     await childTurn("held");
     expect(notices()).toEqual([row("before-fence")]);
     await first.stop();
@@ -194,9 +191,9 @@ test("a runtime host restarted inside a release fence keeps serving and delivers
     const fenced = await boot();
     await Bun.sleep(500);
     expect(fenced.child.exitCode).toBeNull();
-    expect(owedTurns()).toEqual(["flow-turn", "held"]);
+    expect(owedTurns()).toEqual(["held"]);
     await childTurn("held");
-    expect(owedTurns()).toEqual(["flow-turn", "held"]);
+    expect(owedTurns()).toEqual(["held"]);
     expect(notices()).toEqual([row("before-fence")]);
     await fenced.stop();
 

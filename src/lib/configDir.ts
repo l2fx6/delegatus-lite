@@ -99,9 +99,9 @@ export function resetAppDirForTests(): void {
 
 /* Viewer-owned mutable state used to live under ~/.claude/viewer-state and
    ~/.claude/viewer-inbox — inside another tool's directory. It now lives in
-   the app's own config dir; the first access copies the legacy content over,
-   so flows, workflows, tasks, push subscriptions and inbox images survive
-   the move. The legacy dirs are left in place untouched. */
+   the app's own config dir. Delegatus copied the legacy content over on first
+   access; delegatus-lite never does (it reads no earlier install), and keeps
+   the copy routine only for its own tests. */
 const migrated = new Set<string>();
 
 /* Completion marker inside the target dir. A bare "target exists" check
@@ -196,7 +196,7 @@ export function stateDir(): string {
   const dir = admitOperatorDirectory(resolved, "state");
   if (dir !== resolved) return dir;
   ensureAppDirLink();
-  migrateLegacyDir(dir, path.join(os.homedir(), ".claude", "viewer-state"));
+  /* delegatus-lite starts empty: it never copies an earlier install's ~/.claude/viewer-state. */
   return dir;
 }
 
@@ -232,6 +232,6 @@ export function inboxDir(): string {
   const dir = admitOperatorDirectory(resolved, "inbox");
   if (dir !== resolved) return dir;
   ensureAppDirLink();
-  migrateLegacyDir(dir, path.join(os.homedir(), ".claude", "viewer-inbox"));
+  /* Nor its ~/.claude/viewer-inbox. */
   return dir;
 }

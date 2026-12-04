@@ -20,17 +20,17 @@ test("a spawned agent's environment carries its own config and state root", () =
     NODE_ENV: "production",
     HOME: home,
     XDG_CONFIG_HOME: path.join(home, ".config"),
-    LLV_STATE_DIR: path.join(home, ".config", "agent-log-viewer", "state"),
+    LLV_STATE_DIR: path.join(home, ".config", "delegatus-lite", "state"),
     TMPDIR: "/scratch/tmp",
     [STATE_OWNER_ENV]: "viewer",
     [QUIET_DIAGNOSTICS_ENV]: "1",
     [pluginKey]: "private-fixture",
   };
-  const env = withAgentConfigSandbox({ ...source }, source, path.join(home, ".config", "agent-log-viewer", "accounts", "claude", "lane"));
+  const env = withAgentConfigSandbox({ ...source }, source, path.join(home, ".config", "delegatus-lite", "accounts", "claude", "lane"));
 
   const sandbox = path.join("/scratch/tmp", "llv-spawn-sandbox", "lane", "config");
   expect(env.XDG_CONFIG_HOME).toBe(sandbox);
-  expect(env.LLV_STATE_DIR).toBe(path.join(sandbox, "agent-log-viewer", "state"));
+  expect(env.LLV_STATE_DIR).toBe(path.join(sandbox, "delegatus-lite", "state"));
   /* The claim the Viewer made for itself stops at the boundary. */
   expect(env[STATE_OWNER_ENV]).toBeUndefined();
   /* So does the CLI launcher's quiet terminal. */
@@ -46,9 +46,9 @@ test("the sandbox is derived from the temp root, never from the operator's insta
     NODE_ENV: "production",
     HOME: "/opt/operator-home",
     XDG_CONFIG_HOME: "/opt/operator-home/.config",
-    LLV_STATE_DIR: "/opt/operator-home/.config/agent-log-viewer/state",
+    LLV_STATE_DIR: "/opt/operator-home/.config/delegatus-lite/state",
   };
-  const root = agentConfigSandboxRoot(source, "/opt/operator-home/.config/agent-log-viewer/accounts/codex/lane");
+  const root = agentConfigSandboxRoot(source, "/opt/operator-home/.config/delegatus-lite/accounts/codex/lane");
   expect(root).toBe(path.join(os.tmpdir(), "llv-spawn-sandbox", "lane"));
   expect(root.startsWith("/opt/operator-home")).toBeFalse();
 });
@@ -69,10 +69,10 @@ test("a TMPDIR inside the operator's state directory is not where the sandbox go
        made for it under statePath("scratch"). Honouring it put the agent's
        "isolated" root inside the operator's own state directory, and every
        directory the agent then mktemped read as the operator's. */
-    TMPDIR: "/opt/operator-home/.config/agent-log-viewer/state/scratch/llv-read-only-stage-a1b2c3/tmp",
+    TMPDIR: "/opt/operator-home/.config/delegatus-lite/state/scratch/llv-read-only-stage-a1b2c3/tmp",
   };
 
-  const root = agentConfigSandboxRoot(source, "/opt/operator-home/.config/agent-log-viewer/accounts/claude/lane");
+  const root = agentConfigSandboxRoot(source, "/opt/operator-home/.config/delegatus-lite/accounts/claude/lane");
 
   expect(root).toBe(path.join(os.tmpdir(), "llv-spawn-sandbox", "lane"));
   expect(underOperatorRoot(root, source)).toBeFalse();

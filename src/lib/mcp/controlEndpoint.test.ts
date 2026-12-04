@@ -169,7 +169,7 @@ test("a probe pinned to a candidate carries the credential it was given, not the
 test("a Viewer started outside a deployment is reached with the machine's own key", () => {
   const directory = sandbox();
   try {
-    const keyFile = path.join(directory, "agent-log-viewer", "token");
+    const keyFile = path.join(directory, "delegatus-lite", "token");
     fs.mkdirSync(path.dirname(keyFile), { recursive: true });
     fs.writeFileSync(keyFile, "machine-key\n", { mode: 0o600 });
     expect(viewerControlToken({
@@ -246,7 +246,7 @@ test("a key the Viewer authenticates survives every resolver path when it holds 
     }, endpoint)).toBe(SPACED);
     expect(viewerControlToken({ [VIEWER_CONTROL_TOKEN_ENV]: SPACED }, endpoint)).toBe(SPACED);
 
-    const keyFile = path.join(directory, "agent-log-viewer", "token");
+    const keyFile = path.join(directory, "delegatus-lite", "token");
     fs.mkdirSync(path.dirname(keyFile), { recursive: true });
     fs.writeFileSync(keyFile, `  ${SPACED}  `, { mode: 0o600 });
     expect(viewerControlToken({

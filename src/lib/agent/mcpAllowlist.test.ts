@@ -236,7 +236,8 @@ test("a launch profile hand-edited to carry an ungranted server is re-bounded at
   }, false, ["viewer", "telegram", "agent-browser"]) as { mcp_servers: Record<string, { enabled: boolean }> };
   expect(thread.mcp_servers.viewer.enabled).toBe(true);
   expect(thread.mcp_servers["agent-browser"].enabled).toBe(false);
-  expect(thread.mcp_servers.telegram.enabled).toBe(true);
+  /* Telegram is removed in lite: a recorded grant turns nothing on. */
+  expect(thread.mcp_servers.telegram.enabled).toBe(false);
 });
 
 test("durable launch profiles reset each new spawn to Viewer only", () => {

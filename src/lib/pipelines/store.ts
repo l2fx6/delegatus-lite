@@ -33,8 +33,9 @@ export function pipelineRevision(pipeline: Pipeline): string { return `${pipelin
 export function pipelineRegistryHealth(): RegistryRecordIssue[] { return []; }
 export async function pipelineRegistryHealthAsync(): Promise<RegistryRecordIssue[]> { return []; }
 
-export function pipelineSelectionSource() {
-  return { filename: "", read: (_id: string): Pipeline | undefined => undefined };
+/** No pipeline database exists; callers fall back to the (empty) in-memory list. */
+export function pipelineSelectionSource(): { filename: string; read: (id: string) => Pipeline | undefined } | null {
+  return null;
 }
 
 export function pipelineRecordReader(_pipelineId: string) {

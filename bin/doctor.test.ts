@@ -208,22 +208,6 @@ describe("read-only diagnostics registry", () => {
     } finally { await rm(root, { recursive: true, force: true }); }
   });
 
-  test("Whisper cache selection respects explicit, current, legacy and former roots", async () => {
-    const { host, entries } = fakeHost();
-    const root = path.join(host.home, ".cache");
-    const python = (...parts: string[]) => path.join(root, ...parts, "whisper-venv", "bin", "python");
-    expect(await doctorWhisperPython(host)).toBe(python("delegatus"));
-    entries.clear();
-    entries.set(path.join(root, "agent-log-viewer"), "present");
-    entries.set(path.join(root, "agent-log-viewer", "whisper-venv"), "present");
-    expect(await doctorWhisperPython(host)).toBe(python("agent-log-viewer"));
-    entries.clear();
-    entries.set(path.join(root, "live-log-viewer", "whisper-venv"), "present");
-    expect(await doctorWhisperPython(host)).toBe(python("live-log-viewer"));
-    host.env.LLV_WHISPER_VENV = path.join(host.home, "chosen venv");
-    expect(await doctorWhisperPython(host)).toBe(path.join(host.env.LLV_WHISPER_VENV, "bin", "python"));
-  });
-
   test("Whisper unreadable cache does not turn into an absent interpreter", async () => {
     const { host, entries } = fakeHost();
     entries.set(path.join(host.home, ".cache", "delegatus-lite"), "unreadable");

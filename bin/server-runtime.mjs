@@ -391,9 +391,17 @@ export function classifyBindProbeFailure(error, platform = process.platform) {
  *
  * @param {string} address
  * @param {number} port
+ * @param {NodeJS.Platform} [platform]
  * @returns {Promise<void>}
  */
-export function attemptAddressBind(address, port) {
+export async function attemptAddressBind(address, port, platform = process.platform) {
+  // macOS lets a specific address bind succeed while another socket holds the
+  // wildcard address on the same port (BSD SO_REUSEADDR semantics), so a bind
+  // alone never sees a Viewer that widened its listener to 0.0.0.0 or ::.
+  // There, an accepted connection is the occupancy evidence.
+  if (platform === "darwin" && await addressAcceptsConnection(address, port)) {
+    throw Object.assign(new Error(`connect ${address}:${port} was accepted`), { code: "EADDRINUSE" });
+  }
   return new Promise((resolve, reject) => {
     const server = net.createServer((socket) => {
       // A connection landing inside the probe's window must not reach the
@@ -406,6 +414,31 @@ export function attemptAddressBind(address, port) {
     server.listen({ host: address, port, exclusive: true }, () => {
       server.close((error) => error ? reject(error) : resolve());
     });
+  });
+}
+
+/**
+ * Whether something already listens on address:port. A refusal, a timeout or
+ * any other connect failure answers "no": only an accepted connection counts.
+ *
+ * @param {string} address
+ * @param {number} port
+ * @returns {Promise<boolean>}
+ */
+function addressAcceptsConnection(address, port) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host: address, port });
+    const settle = (accepted) => {
+      socket.removeAllListeners();
+      socket.on("error", () => {});
+      socket.destroy();
+      resolve(accepted);
+    };
+    // A listener on this machine answers at once; an address whose route
+    // leaves the machine (a tunnel's link-local address) only stalls.
+    socket.setTimeout(250, () => settle(false));
+    socket.once("connect", () => settle(true));
+    socket.once("error", () => settle(false));
   });
 }
 
@@ -433,18 +466,24 @@ export async function readNonLoopbackBindState(port, options = {}) {
   const occupied = new Set();
   const free = new Set();
   const unevaluated = new Map();
-  for (const address of addresses) {
-    try {
-      await listen(address, port);
+  // Addresses are independent, so they are probed together; the buckets keep
+  // the enumeration order.
+  const outcomes = await Promise.all(addresses.map((address) => listen(address, port).then(
+    () => ({ ok: true, error: undefined }),
+    (error) => ({ ok: false, error }),
+  )));
+  addresses.forEach((address, index) => {
+    const { ok, error } = outcomes[index];
+    if (ok) {
       free.add(address);
-    } catch (error) {
-      if (classifyBindProbeFailure(error, platform) === "occupied") {
-        occupied.add(address);
-        continue;
-      }
-      unevaluated.set(address, error instanceof Error ? error.message : String(error));
+      return;
     }
-  }
+    if (classifyBindProbeFailure(error, platform) === "occupied") {
+      occupied.add(address);
+      return;
+    }
+    unevaluated.set(address, error instanceof Error ? error.message : String(error));
+  });
   return { occupied, free, unevaluated };
 }
 

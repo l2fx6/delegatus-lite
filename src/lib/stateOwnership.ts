@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { APP_DIR_NAMES } from "../../bin/appDir.mjs";
+import { APP_DIR, APP_DIR_NAMES } from "../../bin/appDir.mjs";
 import { holdReleaseOf } from "./selfUpdate/releaseHold";
 
 // Every Delegatus process that resolves state loads this module, so loading
@@ -115,7 +115,7 @@ function managedAttemptConfigRoot(env: NodeJS.ProcessEnv, directory: string): st
   const root = path.dirname(config), parent = path.dirname(root);
   if (directory !== root && !directory.startsWith(root + path.sep)) return null;
   if (!/^llv-stage-config-[A-Za-z0-9]{6}$/.test(path.basename(root))
-    || path.basename(parent) !== "attempt-temp" || path.basename(path.dirname(parent)) !== "delegatus"
+    || path.basename(parent) !== "attempt-temp" || path.basename(path.dirname(parent)) !== APP_DIR
     || path.basename(path.dirname(path.dirname(parent))) !== ".cache") return null;
   try {
     const stat = fs.lstatSync(root), marker = path.join(root, ".delegatus-attempt-owner"), proof = fs.lstatSync(marker);

@@ -19,7 +19,11 @@ import {
 
 registerSelfUpdateCleanup();
 
-test("relaunch replaces launcher, web and host under the same supervisor PID", async () => {
+// These cases read /proc, assume /var/tmp is not a symlink (macOS resolves it
+// to /private/var/tmp) and an English locale, so they run only on Linux.
+const linuxTest = process.platform === "linux" ? test : test.skip;
+
+linuxTest("relaunch replaces launcher, web and host under the same supervisor PID", async () => {
   const fixture = install();
   const { port, child } = await start(fixture);
   const before = await until(() => {
@@ -48,7 +52,7 @@ test("relaunch replaces launcher, web and host under the same supervisor PID", a
   expect(child.exitCode).toBeNull();
 }, 30_000);
 
-test("a competing startup preserves the owner's in-flight relaunch trial", async () => {
+linuxTest("a competing startup preserves the owner's in-flight relaunch trial", async () => {
   const fixture = install();
   const { port, child } = await start(fixture);
   const before = await until(() => { const record = readRecord(fixture.state); return record.web.state === "healthy" ? record : null; });
@@ -79,7 +83,7 @@ test("a competing startup preserves the owner's in-flight relaunch trial", async
   expect(await served(port)).toBe(next.dir);
 }, 30_000);
 
-test("a trial persistence failure leaves the serving processes untouched", async () => {
+linuxTest("a trial persistence failure leaves the serving processes untouched", async () => {
   const fixture = install();
   const { child, port } = await start(fixture);
   const before = await until(() => { const record = readRecord(fixture.state); return record.web.state === "healthy" ? record : null; });
@@ -97,7 +101,7 @@ test("a trial persistence failure leaves the serving processes untouched", async
 }, 30_000);
 
 for (const failure of ["web", "host", "launcher", "startup"] as const) {
-  test(`relaunch rolls back ${failure} failure and restores the exact pointer`, async () => {
+  linuxTest(`relaunch rolls back ${failure} failure and restores the exact pointer`, async () => {
     const fixture = install();
     const old = release(fixture, "serving");
     const rawPointer = `${JSON.stringify({ ...old, checkoutHead: fixture.first }, null, 3)}\n`;
@@ -135,7 +139,7 @@ for (const failure of ["web", "host", "launcher", "startup"] as const) {
   }, 40_000);
 }
 
-test("relaunch without a saved pointer rolls back to the release currently serving web", async () => {
+linuxTest("relaunch without a saved pointer rolls back to the release currently serving web", async () => {
   const fixture = install();
   const { port, child } = await start(fixture);
   const before = await until(() => { const record = readRecord(fixture.state); return record.web.state === "healthy" ? record : null; });
@@ -163,7 +167,7 @@ test("relaunch without a saved pointer rolls back to the release currently servi
   expect(child.exitCode).toBeNull();
 }, 30_000);
 
-test("rollback retains the cold-restart readiness budget for the previous release", async () => {
+linuxTest("rollback retains the cold-restart readiness budget for the previous release", async () => {
   const fixture = install();
   writeFileSync(path.join(fixture.checkout, "node_modules", ".bin", "next"),
     'if (process.env.LLV_LAUNCHER_TRIAL) await Bun.sleep(16000);\n' + STUB_NEXT(false));
@@ -192,7 +196,7 @@ test("rollback retains the cold-restart readiness budget for the previous releas
 }, 30_000);
 
 for (const shape of ["socket", "manual-port", "manual-no-port", "manual-standalone", "foreign-port"] as const) for (const matchingIdentity of [true, false]) {
-test(`a recovery Viewer takeover requires its start identity, shape=${shape}, matching=${matchingIdentity}`, async () => {
+linuxTest(`a recovery Viewer takeover requires its start identity, shape=${shape}, matching=${matchingIdentity}`, async () => {
   const fixture = install();
   const port = await availablePort();
   const installId = createHash("sha256").update(path.resolve(fixture.checkout)).digest("hex").slice(0, 16);
@@ -234,7 +238,7 @@ test(`a recovery Viewer takeover requires its start identity, shape=${shape}, ma
 }, 30_000);
 }
 
-test("recovery takeover retires its recorded Viewer after the listener closes during shutdown", async () => {
+linuxTest("recovery takeover retires its recorded Viewer after the listener closes during shutdown", async () => {
   const fixture = install();
   const port = await availablePort();
   const socket = path.join(fixture.state, "runtime-host-fixture.sock");
@@ -256,7 +260,7 @@ test("recovery takeover retires its recorded Viewer after the listener closes du
   expect(existsSync(`/proc/${pid}/stat`)).toBe(false);
 }, 20_000);
 
-test("overlapping starts retain one launcher while recovery adoption waits", async () => {
+linuxTest("overlapping starts retain one launcher while recovery adoption waits", async () => {
   const fixture = install();
   const port = await availablePort();
   const installId = createHash("sha256").update(path.resolve(fixture.checkout)).digest("hex").slice(0, 16);
@@ -298,7 +302,7 @@ test("overlapping starts retain one launcher while recovery adoption waits", asy
   expect(await served(port)).toBe(fixture.checkout);
 }, 30_000);
 
-test("one service restart runs the installed launcher and its admission-capable supervisor while checkout HEAD stays old", async () => {
+linuxTest("one service restart runs the installed launcher and its admission-capable supervisor while checkout HEAD stays old", async () => {
   const fixture = install({ oldSupervisor: true });
   const initial = await start(fixture);
   const oldRecord = await until(() => {
@@ -340,7 +344,7 @@ test("one service restart runs the installed launcher and its admission-capable 
   expect(readdirSync(path.join(fixture.state, "self-update")).some((name) => name.startsWith("launcher-"))).toBe(false);
 }, 60_000);
 
-test("release handoff forwards argv, environment and signals, and the marker prevents another handoff", async () => {
+linuxTest("release handoff forwards argv, environment and signals, and the marker prevents another handoff", async () => {
   const fixture = install();
   const probeFile = path.join(fixture.root, "probe.json");
   const signalFile = path.join(fixture.root, "signal.txt");
@@ -384,7 +388,7 @@ test("an older handoff protocol keeps the checkout supervisor as fallback", () =
   expect(version(fixture)).toMatchObject({ status: 0, stdout: "0.0.0\n" });
 });
 
-test("the one-time file checkout links against an older checkout and retains its own launcher fallback", async () => {
+linuxTest("the one-time file checkout links against an older checkout and retains its own launcher fallback", async () => {
   const fixture = install({ oldSupervisor: true, oldServerRuntime: true });
   const checkoutCli = path.join(fixture.checkout, "bin", "cli.mjs");
   writeFileSync(checkoutCli, "import './server-runtime.mjs';\nprocess.stdout.write('old launcher\\n');\n");
@@ -437,7 +441,7 @@ test("a hand-moved checkout runs its current launcher instead of the saved old o
   expect(version(fixture)).toMatchObject({ status: 0, stdout: "0.0.0\n" });
 });
 
-test.each([0, 1])("a release launcher exiting %i before recording itself falls back to a healthy checkout launcher", async (exitCode) => {
+linuxTest.each([0, 1])("a release launcher exiting %i before recording itself falls back to a healthy checkout launcher", async (exitCode) => {
   const fixture = install();
   const broken = release(fixture, "broken-launcher", { launcher: `// delegatus-checkout-launcher-v2\nprocess.exit(${exitCode});\n` });
   mkdirSync(path.dirname(pointerFile(fixture)), { recursive: true });
@@ -495,7 +499,7 @@ setInterval(() => {}, 1000);
   expect(readFileSync(stopped, "utf8")).toBe("stopped");
 }, 10_000);
 
-test("a checkout records both children, and a restart request moves each one onto the published release", async () => {
+linuxTest("a checkout records both children, and a restart request moves each one onto the published release", async () => {
   const fixture = install();
   const { port, child } = await start(fixture);
   const before = await until(() => { const record = readRecord(fixture.state); return record.web.state === "healthy" && record.runtimeHost.state === "healthy" ? record : null; });

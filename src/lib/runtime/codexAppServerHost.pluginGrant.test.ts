@@ -249,7 +249,7 @@ test("the default prefers HTTP with a capability and records inherited stdio cor
   try {
     const withCapability = await viewerFor({ LLV_SPAWN_CAPABILITY: "c".repeat(43) });
     expect(withCapability).toMatchObject({
-      url: "http://127.0.0.1:8898/api/mcp",
+      url: "http://127.0.0.1:8890/api/mcp",
       env_http_headers: { "x-llv-spawn-capability": "LLV_SPAWN_CAPABILITY" },
       enabled: true,
     });

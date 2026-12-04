@@ -300,7 +300,7 @@ test.each(["linux", "darwin"])("a direct %s sandbox launcher uses the real host 
   const state = path.join(root, "operator", "state");
   const config = path.join(root, layout === "darwin" ? "private/var/folders/example/T" : "tmp", "llv-spawn-sandbox/.claude/config");
   const session = stdioSession(process.execPath, launcher, root, { HOME: root, XDG_CONFIG_HOME: config,
-    LLV_STATE_DIR: path.join(config, "agent-log-viewer/state"), LLV_STRUCTURED_HOST: state, LLV_SPAWN_CAPABILITY: "", LLV_VIEWER_DEPLOY_TARGET: "" });
+    LLV_STATE_DIR: path.join(config, "delegatus-lite/state"), LLV_STRUCTURED_HOST: state, LLV_SPAWN_CAPABILITY: "", LLV_VIEWER_DEPLOY_TARGET: "" });
   try {
     expect((await session.call(1, "initialize")).result.serverInfo.name).toBe(state);
     expect(fs.existsSync(config)).toBe(false);
@@ -314,7 +314,7 @@ test.each(["linux", "darwin"])("the %s sandbox launcher authenticates initialize
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "llv-authenticated-mcp-"));
   sandboxes.push(root);
   const realConfig = path.join(root, "operator", "config");
-  const realApp = path.join(realConfig, "agent-log-viewer");
+  const realApp = path.join(realConfig, "delegatus-lite");
   const state = path.join(realApp, "state");
   const sandboxConfig = path.join(root, layout === "darwin" ? "private/var/folders/example/T" : "tmp", "llv-spawn-sandbox/.claude/config");
   fs.mkdirSync(state, { recursive: true });
@@ -331,7 +331,7 @@ test.each(["linux", "darwin"])("the %s sandbox launcher authenticates initialize
       const request = JSON.parse(line);
       if (request.id === undefined) return;
       if (request.method === "initialize") {
-        const token = fs.readFileSync(path.join(process.env.XDG_CONFIG_HOME, "agent-log-viewer", "token"), "utf8");
+        const token = fs.readFileSync(path.join(process.env.XDG_CONFIG_HOME, "delegatus-lite", "token"), "utf8");
         const response = await fetch("http://127.0.0.1:${control.port}", { headers: { authorization: "Bearer " + token } });
         if (!response.ok) return console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, error: { code: -32002, message: "authenticated initialize refused" } }));
         return console.log(JSON.stringify({ jsonrpc: "2.0", id: request.id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "viewer", version: "1" } } }));
@@ -340,7 +340,7 @@ test.each(["linux", "darwin"])("the %s sandbox launcher authenticates initialize
     });
   `);
   const session = stdioSession(process.execPath, launcher, root, { HOME: root, XDG_CONFIG_HOME: sandboxConfig,
-    LLV_STATE_DIR: path.join(sandboxConfig, "agent-log-viewer", "state"), LLV_STRUCTURED_HOST: state,
+    LLV_STATE_DIR: path.join(sandboxConfig, "delegatus-lite", "state"), LLV_STRUCTURED_HOST: state,
     LLV_VIEWER_PORT: String(control.port), LLV_SPAWN_CAPABILITY: "", LLV_VIEWER_DEPLOY_TARGET: "" });
   try {
     expect((await session.call(1, "initialize")).result.serverInfo.name).toBe("viewer");

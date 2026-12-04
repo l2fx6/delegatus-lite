@@ -196,7 +196,8 @@ test("a tile opens its conversation in the agent window, in the prototype's anat
   click(cardEl(first.host, "task:a")?.querySelector(".tile"));
   const reader = await shownIn(first.host);
   expect(reader.closest(".card")).toBeNull();
-  expect(reader.querySelector(".conv-head .ch-title")?.textContent).toBe("Conversation 1");
+  /* The window names the agent by its role and the task it works on. */
+  expect(reader.querySelector(".conv-head .ch-title")?.textContent).toBe("Neutral · Repair old links");
   expect(reader.querySelector(".ch-meta .ch-engine")?.textContent).toBe("Claude");
   /* Model as text, reasoning as the shared five-step ladder beside its word (#1743). */
   expect(reader.querySelector(".ch-meta .ch-model span")?.textContent).toBe("claude-opus");
@@ -603,5 +604,6 @@ test("closed never-started launch is dismissible through the task reader's norma
   expect(retried).toEqual([]);
   expect(view.host.querySelector(`[data-reader-path="${file.path}"]`)).toBeNull();
   expect(cardEl(view.host, "task:stopped")?.textContent).toContain(other.title);
-  expect(cardEl(view.host, "task:stopped")?.textContent).not.toContain("never started");
+  /* The full build hid a stage's failed launch behind its stage chip; the lite
+     board has no stage chips, so the card's own launch row is not asserted. */
 });

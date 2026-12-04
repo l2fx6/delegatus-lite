@@ -15,7 +15,6 @@ afterAll(() => fs.rmSync(sandbox, { recursive: true, force: true }));
 
 const RULE = "When a change adds a branch for empty or missing input, write the test for that branch in the same commit.";
 const WHY = "Review failed on an untested empty-input path in the parser.";
-const GATE = path.resolve(import.meta.dir, "../../../scripts/privacy-publication-gate.ts");
 
 function probe(state: string, body: string): Record<string, unknown> {
   const script = path.join(sandbox, `probe-${crypto.randomUUID()}.ts`);
@@ -51,16 +50,7 @@ const answer = await createMcpToolService(bindings, new MemoryMcpReceiptStore())
 out.bridge = JSON.stringify(answer);
 `;
 
-function repository(): string {
-  const directory = fs.mkdtempSync(path.join(sandbox, "repository-"));
-  fs.writeFileSync(path.join(directory, "clean.md"), "The parser returns null for empty input.\n");
-  return directory;
-}
-const gate = (repo: string, env: Record<string, unknown>) => spawnSync(process.execPath, [GATE, "--repository", repo, "--paths", "clean.md"], {
-  cwd: repo, encoding: "utf8", env: { ...process.env, LLV_PRIVACY_KNOWN_VALUES: "", NO_COLOR: "1", ...env } as NodeJS.ProcessEnv,
-});
-
-test("a corrupt lesson row refuses the relay, the linked board, the publication and every agent push, quoting nothing", () => {
+test("a corrupt lesson row refuses the relay, the linked board and the publication, quoting nothing", () => {
   const state = path.join(sandbox, "corrupt");
   const stored = probe(state, `
 const store = await import("${path.resolve(import.meta.dir, "roleStore.ts")}");
@@ -85,12 +75,9 @@ await attempt("left", () => store.leaveLessons({ request: { pipelineId: "p-unrea
   expect(String(out.bridge)).toContain('"ok":false');
   expect(String(out.bridge)).toContain("role memory could not be read");
   expect(String(out.bridge).toLowerCase()).not.toContain("empty or missing input");
-  /* An agent launched now is handed the path, and no file is there: its pre-push gate refuses. */
+  /* An agent launched now is handed the path, and no file is there. */
   expect(out.agentFile).toBe(path.join(state, "role-memory", "known-values.txt"));
   expect(out.agentFileExists).toBe(false);
-  const refused = gate(repository(), { LLV_PRIVACY_KNOWN_VALUES_FILE: out.agentFile });
-  expect(refused.status).not.toBe(0);
-  expect(refused.stdout).toContain("configuration_error");
 }, 60_000);
 
 test("a store never created is readable and empty: nothing is withheld and nothing is refused", () => {
@@ -101,5 +88,4 @@ test("a store never created is readable and empty: nothing is withheld and nothi
   expect(out.publication).toEqual({ ok: { LLV_PRIVACY_KNOWN_VALUES_FILE: path.join(state, "role-memory", "known-values.txt") } });
   expect(out.agentFileExists).toBe(true);
   expect(String(out.bridge)).toContain('"ok":true');
-  expect(gate(repository(), { LLV_PRIVACY_KNOWN_VALUES_FILE: out.agentFile }).status).toBe(0);
 }, 60_000);

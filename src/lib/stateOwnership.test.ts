@@ -27,7 +27,7 @@ import {
 const PROBE = path.join("src", "lib", "state", "fixtures", "stateOwnershipProbe.ts");
 const sandbox = ownershipSandbox();
 const OPERATOR_HOME = sandbox.home;
-const STATE_DIRECTORY = path.join(OPERATOR_HOME, ".config", "agent-log-viewer", "state");
+const STATE_DIRECTORY = path.join(OPERATOR_HOME, ".config", "delegatus-lite", "state");
 const temporaryRoots: string[] = [];
 
 function temporaryRoot(): string {
@@ -184,25 +184,21 @@ describe("the operator's state directory", () => {
   test("an MCP registry reader leaves operator-owned legacy cleanup for the release fence", () => {
     const temporary = temporaryRoot();
     const registryDirectory = path.join(STATE_DIRECTORY);
+    /* The serving Viewer created the registry (its schema and indexes are the
+       Viewer's startup step); an MCP reader opens it afterwards. */
+    const created = runProbe("open-registry", { ...operatorEnvironment(temporary), [STATE_OWNER_ENV]: "viewer" });
+    expect(created.status, created.stderr).toBe(0);
     const mirror = path.join(registryDirectory, "agent-registry.json");
     const staleTemporary = path.join(registryDirectory, "agent-registry.json.4242.00000000-0000-0000-0000-000000000000.tmp");
-    const sqlite = path.join(registryDirectory, "agent-registry.sqlite");
     fs.writeFileSync(mirror, JSON.stringify({ version: 2, entries: {}, receipts: {}, conversations: {} }));
     fs.writeFileSync(staleTemporary, "stale");
-    fs.writeFileSync(sqlite, "");
-    fs.writeFileSync(path.join(registryDirectory, "agent-registry.backend.json"), JSON.stringify({
-      schemaVersion: 1,
-      mode: "sqlite",
-      sqliteFile: path.basename(sqlite),
-      publishedAt: "2026-09-20T00:00:00.000Z",
-    }));
 
     const probe = runProbe("open-registry", {
       ...operatorEnvironment(temporary),
       [STATE_OWNER_ENV]: "mcp",
     });
 
-    expect(probe.status).toBe(0);
+    expect(probe.status, probe.stderr).toBe(0);
     expect(fs.existsSync(mirror)).toBeTrue();
     expect(fs.existsSync(staleTemporary)).toBeTrue();
   });
@@ -245,8 +241,8 @@ describe("the operator's state directory", () => {
     });
     expect(probe.status).toBe(0);
     const resolved = JSON.parse(probe.stdout.trim()) as { stateDirectory: string; afterChdir: string };
-    /* A fresh config root is a new install: its app dir is `delegatus`. */
-    expect(resolved.stateDirectory).toBe(path.resolve(temporary, ".config", "delegatus", "state"));
+    /* The app dir is `delegatus-lite` (bin/appDir.mjs). */
+    expect(resolved.stateDirectory).toBe(path.resolve(temporary, ".config", "delegatus-lite", "state"));
     expect(resolved.afterChdir).toBe("refused: UnownedStateAccessError");
   });
 
@@ -282,7 +278,7 @@ describe("the operator's state directory", () => {
     expect(admitOperatorDirectory(chosen, "state", env())).toBe(chosen);
     /* A `$HOME` under the temp root is a sandbox, not the operator's home. */
     expect(isOperatorOwnedDirectory(
-      path.join(temporary, "home", ".config", "agent-log-viewer", "state"),
+      path.join(temporary, "home", ".config", "delegatus-lite", "state"),
       env({ HOME: path.join(temporary, "home") }),
     )).toBeFalse();
   });

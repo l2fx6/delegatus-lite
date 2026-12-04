@@ -327,10 +327,19 @@ test("the packaged stdio host publishes and invokes the expanded read surface", 
     ]));
     expect(retirement.inputSchema.required ?? []).not.toContain("callerLaunchId");
 
-    const first = await session.client.callTool({
+    /* A cold Viewer answers its first catalog read with a retryable
+       scan_incomplete refusal that names the same key as the next step. */
+    let first = await session.client.callTool({
       name: "board_snapshot",
       arguments: { clientRequestId: "stdio-board-snapshot", limit: 1 },
     });
+    for (let attempt = 0; attempt < 40 && (first.structuredContent as { code?: string } | undefined)?.code === "scan_incomplete"; attempt++) {
+      await Bun.sleep(250);
+      first = await session.client.callTool({
+        name: "board_snapshot",
+        arguments: { clientRequestId: "stdio-board-snapshot", limit: 1 },
+      });
+    }
     const replay = await session.client.callTool({
       name: "board_snapshot",
       arguments: { clientRequestId: "stdio-board-snapshot", limit: 1 },

@@ -175,11 +175,6 @@ export const FOCUS_TARGET_SHAPES: readonly FocusTargetShape[] = [
     example: '{"kind":"stage","pipelineId":"pipeline_9f2c","stageId":"review"}',
   },
   {
-    kind: "flowRound",
-    fields: "flowId (non-empty string) and round (integer, 0 or more)",
-    example: '{"kind":"flowRound","flowId":"flow_9f2c","round":2}',
-  },
-  {
     kind: "task",
     fields: "taskId (non-empty string)",
     example: '{"kind":"task","taskId":"task_9f2c"}',

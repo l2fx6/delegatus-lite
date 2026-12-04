@@ -115,16 +115,16 @@ describe("paths, entry and identity", () => {
       adopt: "/s/self-update/adopt-abc.json",
       readiness: "/s/self-update/readiness-abc.json",
       startupOutput: "/s/self-update/startup-output-abc.json",
-      releasesDir: "/c/delegatus/self-update/abc/releases",
+      releasesDir: "/c/delegatus-lite/self-update/abc/releases",
     });
   });
 
-  test("an existing install's cache keeps its agent-log-viewer spelling", () => {
+  test("an agent-log-viewer cache dir is never read (the lite app dir has no fallback)", () => {
     const cache = mkdtempSync(join(tmpdir(), "llv-self-update-cache-"));
     try {
       mkdirSync(join(cache, "agent-log-viewer"));
       expect(selfUpdatePaths({ stateDirectory: "/s", cacheDirectory: cache, installId: "abc" }).releasesDir)
-        .toBe(join(cache, "agent-log-viewer", "self-update", "abc", "releases"));
+        .toBe(join(cache, "delegatus-lite", "self-update", "abc", "releases"));
     } finally {
       rmSync(cache, { recursive: true, force: true });
     }

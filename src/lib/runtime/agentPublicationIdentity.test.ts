@@ -90,7 +90,7 @@ test.each([
 
 test.each([
   ["claude", false], ["codex", false], ["claude", true], ["codex", true],
-] as const)("%s agent commits override personal Git config and pass publication (configured: %s)", (engine, configured) => {
+] as const)("%s agent commits override personal Git config (configured: %s)", (engine, configured) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "agent-publication-"));
   try {
     const repo = path.join(root, "repo");
@@ -113,7 +113,6 @@ test.each([
     const personal = ["configured", "example.invalid"].join("@");
     run(["git", "config", "user.email", personal]);
     run(["git", "commit", "--allow-empty", "-m", "base"], { ...source, ...controllerCommitIdentityEnv() });
-    const base = run(["git", "rev-parse", "HEAD"]);
     const before = run(["git", "config", "--local", "--list"]);
     const accountHome = path.join(root, engine);
     const env = withAgentConfigSandbox({ ...source }, source, accountHome);
@@ -138,8 +137,6 @@ test.each([
       [identity.GIT_AUTHOR_NAME, identity.GIT_AUTHOR_EMAIL, identity.GIT_COMMITTER_NAME, identity.GIT_COMMITTER_EMAIL].join("\n"),
     );
     expect(run(["git", "config", "--local", "--list"])).toBe(before);
-    expect(run([process.execPath, path.resolve("scripts/privacy-publication-gate.ts"),
-      "--repository", repo, "--base", base, "--check-commits"], env)).toContain("PRIVACY GATE: PASS");
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

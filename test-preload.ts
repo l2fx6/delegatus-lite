@@ -43,8 +43,8 @@ if (process.env.LLV_TEST_STARTUP_HOME !== os.homedir()) {
   try {
     isolateHomes(startup.root, env);
     env.LLV_TEST_STARTUP_HOME = env[process.platform === "win32" ? "USERPROFILE" : "HOME"];
-    env.LLV_OWNED_RUN_PARENT_IDENTITY = JSON.stringify(captureProcessIdentity(process.pid));
-    const command = [process.execPath, path.resolve(import.meta.dir, "scripts/owned-runner.ts"), ...(process.platform === "linux" ? [] : ["--portable"]), ...testArguments()];
+    // delegatus-lite: re-run the same `bun test` command line with the private homes.
+    const command = testArguments();
     const runner = Bun.spawn(command, { env, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
     const terminate = () => runner.kill("SIGTERM");
     const interrupt = () => runner.kill("SIGINT");
@@ -54,23 +54,6 @@ if (process.env.LLV_TEST_STARTUP_HOME !== os.homedir()) {
     finally { process.off("SIGTERM", terminate); process.off("SIGINT", interrupt); }
   } finally { startup.release(); }
   process.exit(process.exitCode);
-}
-
-// Each Linux test runner enters its own service when a manager is available.
-// A nested runner cannot reuse its parent's admission. Without a manager the
-// owned runner binds portable admission to the command PID and warns about
-// polling limits. Re-enter before modules load, preserving Bun's command line.
-const admitted = process.platform !== "linux"
-  || Number(process.env.LLV_PORTABLE_TEST_RUNNER_PID) === process.pid
-  || (Number(process.env.LLV_OWNED_TEST_RUNNER_PID) === process.pid
-    && fs.readFileSync("/proc/self/cgroup", "utf8").split("\n").some(line => line === `0::${process.env.LLV_OWNED_TEST_RUN_CGROUP}`));
-if (!admitted) {
-  const runner = Bun.spawn([process.execPath, path.resolve(import.meta.dir, "scripts/owned-runner.ts"), ...testArguments()], {
-    env: { ...process.env, LLV_OWNED_RUN_PARENT_IDENTITY: JSON.stringify(captureProcessIdentity(process.pid)) }, stdin: "inherit", stdout: "inherit", stderr: "inherit",
-  });
-  process.on("SIGTERM", () => runner.kill("SIGTERM"));
-  process.on("SIGINT", () => runner.kill("SIGINT"));
-  process.exit(await runner.exited);
 }
 
 // Bun preserves an ambient NODE_ENV. Pin the test runtime before JSX modules load.

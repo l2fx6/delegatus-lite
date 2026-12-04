@@ -30,36 +30,37 @@ test("LLV_STATE_DIR overrides the state dir wholesale", () => {
   delete process.env.LLV_STATE_DIR;
 });
 
-test("state and inbox of an existing install live under the agent-log-viewer config dir", () => {
+test("state and inbox never resolve into a Delegatus or agent-log-viewer install beside it", () => {
   const xdg = path.join(SANDBOX, "xdg");
   process.env.XDG_CONFIG_HOME = xdg;
   delete process.env.LLV_STATE_DIR;
+  resetAppDirForTests();
   /* Pre-settled targets (sentinel planted): the resolution is under test
      here, and a settled dir keeps the migration from touching the machine's
      real legacy state. */
-  for (const name of ["state", "inbox"]) {
-    fs.mkdirSync(path.join(xdg, "agent-log-viewer", name), { recursive: true });
-    fs.writeFileSync(path.join(xdg, "agent-log-viewer", name, ".migrated-from-legacy"), "test\n");
+  for (const app of ["agent-log-viewer", "delegatus", "delegatus-lite"]) {
+    for (const name of ["state", "inbox"]) {
+      fs.mkdirSync(path.join(xdg, app, name), { recursive: true });
+      fs.writeFileSync(path.join(xdg, app, name, ".migrated-from-legacy"), "test\n");
+    }
   }
-  expect(stateDir()).toBe(path.join(xdg, "agent-log-viewer", "state"));
-  expect(inboxDir()).toBe(path.join(xdg, "agent-log-viewer", "inbox"));
+  expect(stateDir()).toBe(path.join(xdg, "delegatus-lite", "state"));
+  expect(inboxDir()).toBe(path.join(xdg, "delegatus-lite", "inbox"));
 });
 
-test("legacy config and cache paths remain active when the current entries are absent", () => {
+test("live-log-viewer and Delegatus config and cache entries are never read", () => {
   const configRoot = path.join(SANDBOX, "legacy-paths-config");
   const cacheRoot = path.join(SANDBOX, "legacy-paths-cache");
   process.env.XDG_CONFIG_HOME = configRoot;
   process.env.XDG_CACHE_HOME = cacheRoot;
-  const legacyConfig = path.join(configRoot, "live-log-viewer", "transcribe-backend");
-  const legacyCache = path.join(cacheRoot, "live-log-viewer", "whisper-venv");
-  fs.mkdirSync(path.dirname(legacyConfig), { recursive: true });
-  fs.mkdirSync(legacyCache, { recursive: true });
-  fs.writeFileSync(legacyConfig, "local\n");
+  for (const app of ["live-log-viewer", "delegatus"]) {
+    fs.mkdirSync(path.join(configRoot, app), { recursive: true });
+    fs.writeFileSync(path.join(configRoot, app, "openai-api-key"), "other\n");
+    fs.mkdirSync(path.join(cacheRoot, app, "scan-cache"), { recursive: true });
+  }
 
-  expect(configFilePath("transcribe-backend")).toBe(legacyConfig);
-  expect(cacheEntryPath("whisper-venv")).toBe(legacyCache);
-  fs.writeFileSync(configFilePath("transcribe-backend"), "chatgpt\n");
-  expect(fs.readFileSync(legacyConfig, "utf8")).toBe("chatgpt\n");
+  expect(configFilePath("openai-api-key")).toBe(path.join(configRoot, "delegatus-lite", "openai-api-key"));
+  expect(cacheEntryPath("scan-cache")).toBe(path.join(cacheRoot, "delegatus-lite", "scan-cache"));
 });
 
 test("migration copies the legacy tree once, marks completion, leaves the source in place", () => {
@@ -135,21 +136,7 @@ test("a completed migration never reruns even when new files land in legacy", ()
   expect(fs.existsSync(path.join(target, "late.json"))).toBe(false);
 });
 
-/* ── The Delegatus app dir (rename-delegatus.md §4.2) ─────────────────────── */
-
-/** A config root holding an install from before the rename: its state dir,
-    settled, and a transcript mirrored into `shared/` the way account homes
-    record it. */
-function existingInstall(name: string): { root: string; recorded: string } {
-  const root = path.join(SANDBOX, name);
-  const state = path.join(root, "agent-log-viewer", "state");
-  fs.mkdirSync(state, { recursive: true });
-  fs.writeFileSync(path.join(state, ".migrated-from-legacy"), "test\n");
-  const recorded = path.join(root, "agent-log-viewer", "shared", "claude", "projects", "widgets", "session.jsonl");
-  fs.mkdirSync(path.dirname(recorded), { recursive: true });
-  fs.writeFileSync(recorded, "{}\n");
-  return { root, recorded };
-}
+/* ── The app dir (bin/appDir.mjs): `delegatus-lite`, with no link step ─── */
 
 function useConfigRoot(root: string): void {
   process.env.XDG_CONFIG_HOME = root;
@@ -157,94 +144,48 @@ function useConfigRoot(root: string): void {
   resetAppDirForTests();
 }
 
-test("a fresh home resolves ~/.config/delegatus, and its first write makes it a real directory", () => {
+test("a fresh home resolves ~/.config/delegatus-lite, and its first write makes it a real directory", () => {
   const root = path.join(SANDBOX, "fresh-home-config");
   useConfigRoot(root);
-  expect(stateDir()).toBe(path.join(root, "delegatus", "state"));
-  expect(inboxDir()).toBe(path.join(root, "delegatus", "inbox"));
+  expect(stateDir()).toBe(path.join(root, "delegatus-lite", "state"));
+  expect(inboxDir()).toBe(path.join(root, "delegatus-lite", "inbox"));
   fs.mkdirSync(stateDir(), { recursive: true });
-  const stat = fs.lstatSync(path.join(root, "delegatus"));
+  const stat = fs.lstatSync(path.join(root, "delegatus-lite"));
   expect(stat.isDirectory() && !stat.isSymbolicLink()).toBe(true);
   expect(fs.existsSync(path.join(root, "agent-log-viewer"))).toBe(false);
+  expect(fs.existsSync(path.join(root, "delegatus"))).toBe(false);
 });
 
-test("an existing home keeps its spelling, gains the link, and a recorded transcript path still matches", () => {
-  const { root, recorded } = existingInstall("existing-home-config");
-  useConfigRoot(root);
-  openStateMutationActivation();
-  try {
-    /* The Viewer after its activation: the only process that makes the link. */
-    expect(stateDir()).toBe(path.join(root, "agent-log-viewer", "state"));
-  } finally {
-    closeStateMutationActivationForTests();
-  }
-  const link = path.join(root, "delegatus");
-  expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
-  expect(fs.readlinkSync(link)).toBe("agent-log-viewer");
-
-  /* Nothing moved: the recorded path is still what the resolver builds and
-     what realpath answers, including for the same file reached by the new
-     name. Registry lookups compare these strings. */
-  resetAppDirForTests();
-  expect(stateDir()).toBe(path.join(root, "agent-log-viewer", "state"));
-  const scanned = path.join(path.dirname(stateDir()), "shared", "claude", "projects", "widgets", "session.jsonl");
-  expect(scanned).toBe(recorded);
-  expect(fs.realpathSync(recorded)).toBe(fs.realpathSync(root) + recorded.slice(root.length));
-  expect(fs.realpathSync(path.join(link, "shared", "claude", "projects", "widgets", "session.jsonl"))).toBe(fs.realpathSync(recorded));
-});
-
-test("two real app dirs: delegatus wins, with one warning naming both", () => {
-  const root = path.join(SANDBOX, "two-installs-config");
-  fs.mkdirSync(path.join(root, "delegatus"), { recursive: true });
-  fs.mkdirSync(path.join(root, "agent-log-viewer"), { recursive: true });
+test("an activated Viewer beside an existing Delegatus install makes no link and touches nothing of it", () => {
+  const root = path.join(SANDBOX, "existing-home-config");
+  fs.mkdirSync(path.join(root, "agent-log-viewer", "state"), { recursive: true });
+  fs.mkdirSync(path.join(root, "delegatus", "state"), { recursive: true });
   useConfigRoot(root);
   resetAppDirWarningsForTests();
   const warn = console.warn;
   const warnings: string[] = [];
   console.warn = (...args: unknown[]) => { warnings.push(args.join(" ")); };
-  try {
-    expect(appDirIn(root)).toBe(path.join(root, "delegatus"));
-    expect(appDirIn(root)).toBe(path.join(root, "delegatus"));
-    expect(stateDir()).toBe(path.join(root, "delegatus", "state"));
-  } finally {
-    console.warn = warn;
-  }
-  expect(warnings).toHaveLength(1);
-  expect(warnings[0]).toContain(path.join(root, "delegatus"));
-  expect(warnings[0]).toContain(path.join(root, "agent-log-viewer"));
-});
-
-test("a temp-root XDG_CONFIG_HOME is left untouched by anything but the activated Viewer", () => {
-  const { root } = existingInstall("untouched-temp-config");
-  useConfigRoot(root);
-  expect(stateDir()).toBe(path.join(root, "agent-log-viewer", "state"));
-  statePath("tasks.json");
-  expect(fs.existsSync(path.join(root, "delegatus"))).toBe(false);
-});
-
-test("a next build phase is refused the link step", () => {
-  const { root } = existingInstall("build-phase-config");
-  useConfigRoot(root);
-  const phase = process.env.NEXT_PHASE;
-  process.env.NEXT_PHASE = "phase-production-build";
   openStateMutationActivation();
   try {
-    expect(stateDir()).toBe(path.join(root, "agent-log-viewer", "state"));
+    expect(appDirIn(root)).toBe(path.join(root, "delegatus-lite"));
+    expect(stateDir()).toBe(path.join(root, "delegatus-lite", "state"));
   } finally {
     closeStateMutationActivationForTests();
-    if (phase === undefined) delete process.env.NEXT_PHASE;
-    else process.env.NEXT_PHASE = phase;
+    console.warn = warn;
   }
-  expect(fs.existsSync(path.join(root, "delegatus"))).toBe(false);
+  expect(warnings).toEqual([]);
+  expect(fs.lstatSync(path.join(root, "delegatus")).isSymbolicLink()).toBe(false);
+  expect(fs.readdirSync(path.join(root, "delegatus"))).toEqual(["state"]);
+  expect(fs.readdirSync(path.join(root, "agent-log-viewer"))).toEqual(["state"]);
+  expect(fs.readdirSync(path.join(root, "delegatus", "state"))).toEqual([]);
 });
 
-test("a process that may not make the link pays no lstat per statePath() after the first (#1987)", () => {
-  /* An existing install with no link yet, read by a process the barrier
-     refuses (no Viewer activation): the link stays pending for it, so its
-     check must cost nothing on the hot path. */
-  const { root } = existingInstall("no-owner-hot-path-config");
+test("a statePath() after the first pays no lstat (#1987)", () => {
+  const root = path.join(SANDBOX, "no-owner-hot-path-config");
+  fs.mkdirSync(path.join(root, "delegatus-lite", "state"), { recursive: true });
+  fs.writeFileSync(path.join(root, "delegatus-lite", "state", ".migrated-from-legacy"), "test\n");
   useConfigRoot(root);
-  expect(stateDir()).toBe(path.join(root, "agent-log-viewer", "state"));
+  expect(stateDir()).toBe(path.join(root, "delegatus-lite", "state"));
   const lstat = spyOn(fsNamespace, "lstatSync");
   try {
     for (let call = 0; call < 5; call += 1) statePath("tasks.json");
@@ -252,5 +193,4 @@ test("a process that may not make the link pays no lstat per statePath() after t
   } finally {
     lstat.mockRestore();
   }
-  expect(fs.existsSync(path.join(root, "delegatus"))).toBe(false);
 });

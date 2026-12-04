@@ -15,7 +15,7 @@ test("an MCP reader leaves a missing controller index to its owner without losin
   // Only the classifier receives this synthetic path. All data stays in memory.
   process.env.XDG_CONFIG_HOME = "/state-owner-fixture/config";
   process.env.LLV_STATE_OWNER = "mcp";
-  const directory = "/state-owner-fixture/config/agent-log-viewer/state";
+  const directory = "/state-owner-fixture/config/delegatus-lite/state";
   expect(isOperatorOwnedDirectory(directory)).toBe(true);
   const db = new Database(":memory:");
   try {
@@ -42,7 +42,7 @@ test("an MCP reader does not finish a partially installed controller index", () 
   // Only the classifier receives this path; the database stays in memory.
   process.env.XDG_CONFIG_HOME = path.join(path.parse(process.cwd()).root, "state-owner-fixture", "config");
   process.env.LLV_STATE_OWNER = "mcp";
-  const directory = path.join(process.env.XDG_CONFIG_HOME, "agent-log-viewer", "state");
+  const directory = path.join(process.env.XDG_CONFIG_HOME, "delegatus-lite", "state");
   expect(isOperatorOwnedDirectory(directory)).toBe(true);
   const db = new Database(":memory:");
   try {

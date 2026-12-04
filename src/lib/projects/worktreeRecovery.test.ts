@@ -26,7 +26,7 @@ let serial = 0;
 const longRepositoryName = "automatic-worktree-project-recovery-for-legacy-transcripts-and-preserved-board-preference-regression";
 function fixture(defaultState = false, repositoryName = "widgets") {
   const disk = path.join(root, String(++serial));
-  const state = defaultState ? path.join(disk, "config", "delegatus", "state") : path.join(disk, "state");
+  const state = defaultState ? path.join(disk, "config", "delegatus-lite", "state") : path.join(disk, "state");
   const sessions = path.join(disk, "sessions");
   const repo = path.join(disk, repositoryName);
   const remote = `https://example.invalid/team/${repositoryName}.git`;
@@ -221,7 +221,7 @@ test.each([undefined, "tool", "mcp", "launcher", "deploy-adapter"])("automatic r
   process.env.HOME = "/srv/recovery-fence-fixture";
   process.env.XDG_CONFIG_HOME = "/srv/recovery-fence-fixture/config";
   Object.assign(process.env, { NODE_ENV: "production" });
-  process.env.LLV_STATE_DIR = path.join(process.env.XDG_CONFIG_HOME, "delegatus", "state");
+  process.env.LLV_STATE_DIR = path.join(process.env.XDG_CONFIG_HOME, "delegatus-lite", "state");
   if (owner) process.env.LLV_STATE_OWNER = owner; else delete process.env.LLV_STATE_OWNER;
   try { expect(() => recoverWorktreeProjects("startup")).toThrow('refusing to run the state startup step "worktree project recovery"'); }
   finally {
@@ -327,75 +327,6 @@ test("a complete request index refresh recovers projects and returns their canon
   expect(snapshot.files.every(file => file.project === f.identity.project)).toBe(true);
   expect(readLifecycleJournal().events[0]?.summary).toContain("rescan");
 });
-
-test("demotion preserves long-name recovery through a preceding-release catalog scan and journal append", async () => {
-  const f = fixture(false, longRepositoryName); const cwd = f.repo + "-review";
-  f.transcript(cwd, { repository_url: f.remote }); f.write();
-  const source = directoryProjectId(cwd);
-  const boardFile = path.join(f.state, "board.json");
-  expect(patchBoard(source, 0, { manual: ["conversation_old"] }, boardFile).ok).toBe(true);
-  await runWorktreeRecoveryAtStartup(message => { throw Error(String(message)); }, async () => { await f.scan(); });
-  const recovery = readLifecycleJournal().events[0]!;
-  expect(f.identity.displayName).toHaveLength(100);
-  expect(recovery.summary).toContain("sibling-name-and-repository-hint");
-  expect(recovery.summary).toContain(source);
-  expect(recovery.summary).toContain(f.identity.project);
-  expect(recovery.summary.length).toBeLessThanOrEqual(200);
-  // Preserve unrelated legacy entries as well as the newly committed rows.
-  const mapFile = path.join(f.state, "worktree-map.json");
-  fs.writeFileSync(mapFile, JSON.stringify({ unrelated: { repo: f.repo, worktree: "unrelated" } }));
-  await checkpointLegacyCollectionMirrorsForDemotion();
-  expect(JSON.parse(fs.readFileSync(mapFile, "utf8"))).toEqual({
-    unrelated: { repo: f.repo, worktree: "unrelated" }, [cwd]: { repo: f.repo, worktree: `${longRepositoryName}-review` },
-  });
-  const projected = bytes(f.state);
-  await checkpointWorktreeRecoveryForDemotion();
-  expect(bytes(f.state)).toEqual(projected);
-
-  // Run the retained release's actual readers, rather than a mock of their
-  // formats. Export only its runtime sources into this test's private root.
-  const retained = path.join(root, "retained-release");
-  fs.mkdirSync(retained);
-  const archive = Bun.spawnSync(["git", "archive", "39f654248666faa6e5deb01d59eeae305e64573f", "src", "bin", "tsconfig.json", "package.json"],
-    { cwd: process.cwd(), stdout: "pipe", stderr: "pipe" });
-  expect(archive.exitCode).toBe(0);
-  const extract = Bun.spawnSync(["tar", "-x", "-C", retained], { stdin: archive.stdout, stdout: "pipe", stderr: "pipe" });
-  expect(extract.exitCode).toBe(0);
-  fs.symlinkSync(path.resolve("node_modules"), path.join(retained, "node_modules"), "junction");
-  const child = Bun.spawnSync([process.execPath, "-e", `
-    const { discoverFilesWithProjectCatalog } = await import("./src/lib/scanner/discover.ts");
-    const { boardFor } = await import("./src/lib/board/store.ts");
-    const { appendLifecycleEvents, readLifecycleJournal } = await import("./src/lib/lifecycle/journal.ts");
-    const scan = await discoverFilesWithProjectCatalog([["codex-sessions", ${JSON.stringify(path.dirname(Object.keys(f.files)[0]!))}]]);
-    const before = readLifecycleJournal();
-    appendLifecycleEvents([{ key: "retained-release-event", type: "project_moved", at: new Date().toISOString(), summary: "Retained release event" }]);
-    console.log(JSON.stringify({ complete: scan.complete, projects: scan.projectCatalog.map(row => row.project),
-      sourceManual: boardFor(${JSON.stringify(source)}, ${JSON.stringify(boardFile)}).prefs.manual,
-      targetManual: boardFor(${JSON.stringify(f.identity.project)}, ${JSON.stringify(boardFile)}).prefs.manual,
-      before, after: readLifecycleJournal() }));
-  `], { cwd: retained, env: { ...process.env }, stdout: "pipe", stderr: "pipe" });
-  expect(child.stderr.toString()).toBe("");
-  expect(child.exitCode).toBe(0);
-  const old = JSON.parse(child.stdout.toString());
-  expect(old.complete).toBe(true);
-  expect(old.projects).toEqual([f.identity.project]);
-  expect(old.sourceManual).toEqual(["conversation_old"]);
-  expect(old.targetManual).toEqual(["conversation_old"]);
-  expect(old.before.lastSeq).toBe(recovery.seq);
-  expect(old.before.events).toEqual([recovery]);
-  expect(old.after.events.map((event: { seq: number }) => event.seq)).toEqual([recovery.seq, recovery.seq + 1]);
-
-  // Return to the candidate against the state the old release actually wrote.
-  await f.scan();
-  expect(canonicalProject(source)).toBe(f.identity.project);
-  expect(projectInfoFromCwd(path.join(cwd, "nested"))?.project).toBe(f.identity.project);
-  expect(boardFor(source, boardFile).prefs.manual).toEqual(["conversation_old"]);
-  expect(boardFor(f.identity.project, boardFile).prefs.manual).toEqual(["conversation_old"]);
-  expect(readLifecycleJournal()).toMatchObject(old.after);
-  const beforeRetry = bytes(f.state);
-  expect(recoverWorktreeProjects("startup").folded).toEqual([]);
-  expect(bytes(f.state)).toEqual(beforeRetry);
-}, 30_000);
 
 test.each(["worktree-map.json", "project-aliases.json", "lifecycle-journal.json"])("demotion refuses unreadable %s before publishing recovery, then retries", async filename => {
   const f = fixture(); const cwd = f.repo + "-review";

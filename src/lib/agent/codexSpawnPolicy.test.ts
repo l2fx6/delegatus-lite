@@ -206,9 +206,17 @@ test("native app-server threads deny hostile legacy aliases and never request a 
     const config = headlessCodexThreadConfig(configRead, false, [], [], "stdio", inventory);
     const started = await rpc("thread/start", { cwd: root, config, approvalPolicy: "never", approvalsReviewer: "user", sandbox: "read-only" }) as { thread: { id: string } };
     const threadId = started.thread.id;
-    const listed = await rpc("experimentalFeature/list", { threadId, limit: 200 }) as { data: Array<{ name: string; enabled: boolean }>; nextCursor: string | null };
-    expect(listed.nextCursor).toBeNull();
-    for (const name of ["memories", "chronicle", "apps"]) expect(listed.data.find((feature) => feature.name === name)?.enabled).toBe(false);
+    // Newer interpreters list more than one page of features; read them all.
+    const features: Array<{ name: string; enabled: boolean }> = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 20; page += 1) {
+      const listed = await rpc("experimentalFeature/list", { threadId, limit: 200, ...(cursor === null ? {} : { cursor }) }) as { data: Array<{ name: string; enabled: boolean }>; nextCursor: string | null };
+      features.push(...listed.data);
+      cursor = listed.nextCursor;
+      if (cursor === null) break;
+    }
+    expect(cursor).toBeNull();
+    for (const name of ["memories", "chronicle", "apps"]) expect(features.find((feature) => feature.name === name)?.enabled).toBe(false);
     await rpc("turn/start", { threadId, input: [{ type: "text", text: "Return fixture complete." }] });
     await turnDone;
     expect(subagentHeaders).toHaveLength(1);
@@ -253,7 +261,7 @@ test("host-namespace discovery keeps shim HOME and isolates config on the shared
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "codex-shim-policy-test-"));
   try {
     const binary = path.join(root, "fixture-cli");
-    fs.writeFileSync(binary, '#!/bin/sh\n[ "$PWD" = "$HOME" ] || exit 1\n[ -d "$CODEX_HOME" ] || exit 2\ncase "$CODEX_HOME" in "$HOME"/.cache/delegatus/codex-feature-probes/*) ;; *) exit 3 ;; esac\nprintf "multi_agent stable true\\n"\n', { mode: 0o700 });
+    fs.writeFileSync(binary, '#!/bin/sh\n[ "$PWD" = "$HOME" ] || exit 1\n[ -d "$CODEX_HOME" ] || exit 2\ncase "$CODEX_HOME" in "$HOME"/.cache/delegatus-lite/codex-feature-probes/*) ;; *) exit 3 ;; esac\nprintf "multi_agent stable true\\n"\n', { mode: 0o700 });
     expect(readCodexFeatures(binary, { ...process.env, HOME: root, LLV_DOCKER_NSENTER_SHIMS: "1" })).toEqual([{ name: "multi_agent", stage: "stable", enabled: true }]);
     expect(fs.readdirSync(path.join(root, ".cache", "delegatus-lite", "codex-feature-probes"))).toEqual([]);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }

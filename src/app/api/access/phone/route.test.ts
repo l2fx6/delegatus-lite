@@ -395,7 +395,7 @@ describe("POST /api/access/phone disable", () => {
  * launcher in front of it.
  */
 const CANDIDATE_PORT = 18_965;
-const STABLE_PORT = 8898;
+const STABLE_PORT = 8890;
 
 function dockerInstall(): void {
   setEnv("LLV_DOCKER_NSENTER_SHIMS", "1");
@@ -450,14 +450,14 @@ describe("on a Docker install the phone step drives the host's Tailscale (#2024)
     /* A release container is never told the stable port, and the gateway
        file can change after the host read it: the record is what listens. */
     dockerInstall();
-    recordViewerEntries(entriesFile(), { stablePort: 8890, stableEntry: "pipe", remoteEntryPort: null });
-    expect((await read()).phone?.viewerPort).toBe(8890);
+    recordViewerEntries(entriesFile(), { stablePort: 8891, stableEntry: "pipe", remoteEntryPort: null });
+    expect((await read()).phone?.viewerPort).toBe(8891);
 
     /* A remote entry named in the file after the host booted is not bound. */
     writeGateway({ remoteEntryPort: 8897, localEntry: "authenticated" });
-    expect((await read()).phone?.viewerPort).toBe(8890);
+    expect((await read()).phone?.viewerPort).toBe(8891);
 
-    recordViewerEntries(entriesFile(), { stablePort: 8890, stableEntry: "local-entry", remoteEntryPort: 8896 });
+    recordViewerEntries(entriesFile(), { stablePort: 8891, stableEntry: "local-entry", remoteEntryPort: 8896 });
     expect((await press("enable")).status).toBe(200);
     expect(stub.calls()).toContain("serve --bg 8896");
     expect(stub.calls().some((call) => call.includes("8897"))).toBe(false);

@@ -20,26 +20,16 @@ test("scanner adds every Claude account projects root once and preserves its roo
   expect(claudeProjectRootFor(pathA)).toBe(a.projectsDir);
 });
 
-test("relay sessions are refused beside a readable ordinary Claude project", () => {
-  const a = createManagedClaudeAccount("Relay fixture");
-  const hidden = path.join(a.projectsDir, "-tmp-llv-relay-conv-00000000-0000-0000-0000-000000000000", "session.jsonl");
-  const ordinary = path.join(a.projectsDir, "ordinary", "session.jsonl");
-  for (const file of [hidden, ordinary]) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, "{}"); }
-  expect(pathAllowed(hidden)).toBe(false); expect(pathAllowed(ordinary)).toBe(true);
-});
-
-
-test("album root snapshots keep realpath and relay refusals current within a read", async () => {
+test("album root snapshots keep realpath refusals current within a read", async () => {
   const { productionAlbumWorld } = await import("@/lib/taskAlbum/world");
   const account = createManagedClaudeAccount("Album fixture");
   const ordinary = path.join(account.projectsDir, "album", "ordinary.jsonl");
-  const hidden = path.join(account.projectsDir, "-tmp-llv-relay-conv-00000000-0000-0000-0000-000000000000", "album.jsonl");
   const outside = path.join(SANDBOX, "outside.jsonl");
   const link = path.join(account.projectsDir, "album", "link.jsonl");
-  for (const file of [ordinary, hidden, outside]) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, "{}"); }
+  for (const file of [ordinary, outside]) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, "{}"); }
   fs.symlinkSync(ordinary, link);
   const album = productionAlbumWorld();
-  for (const [file, allowed] of [[ordinary, true], [hidden, false], [outside, false], [link, true]] as const) {
+  for (const [file, allowed] of [[ordinary, true], [outside, false], [link, true]] as const) {
     expect(pathAllowed(file)).toBe(allowed);
     expect(album.transcriptAllowed(file)).toBe(allowed);
   }

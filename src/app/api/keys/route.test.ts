@@ -8,7 +8,6 @@ import { NextRequest } from "next/server";
 
 import { internalServiceHeaders, spawnCapabilityDigest } from "@/lib/agent/callerClaims";
 import { setCallerConversationResolverForTests } from "@/lib/agent/operatorAuthority";
-import { setTelegramConnectForTests } from "@/lib/keys/store";
 import type { ImportPreview, KeysAnswer } from "@/lib/keys/shared";
 import { claimInstall, createInvite, redeemJoin } from "@/lib/team/members";
 import { MEMBER_COOKIE } from "@/lib/team/sessions";
@@ -53,7 +52,7 @@ const value = {
 };
 const ALL_VALUES = Object.values(value);
 
-const configDir = () => path.join(root, "config", "delegatus");
+const configDir = () => path.join(root, "config", "delegatus-lite");
 const keyFile = (name: string) => path.join(configDir(), name);
 function saveFile(name: string, content: string): void {
   fs.mkdirSync(configDir(), { recursive: true });
@@ -71,16 +70,15 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  setTelegramConnectForTests(null);
   setCallerConversationResolverForTests(null);
   resetTeamStoreForTests();
   for (const name of SAVED) setEnv(name, saved[name]);
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-const ORIGIN = "http://127.0.0.1:8898";
+const ORIGIN = "http://127.0.0.1:8890";
 /** The headers a Delegatus page's own fetch carries. */
-const PAGE = { host: "127.0.0.1:8898", origin: ORIGIN, "sec-fetch-site": "same-origin" };
+const PAGE = { host: "127.0.0.1:8890", origin: ORIGIN, "sec-fetch-site": "same-origin" };
 
 function request(pathname: string, init: { method?: string; headers?: Record<string, string>; body?: unknown } = {}): NextRequest {
   return new NextRequest(`${ORIGIN}${pathname}`, {
@@ -112,8 +110,8 @@ function asAgent(): Record<string, string> {
 const REFUSED: [string, () => Record<string, string>][] = [
   ["an agent presenting its capability", asAgent],
   ["a caller presenting a capability no conversation owns", () => ({ ...PAGE, "x-llv-spawn-capability": "b".repeat(43) })],
-  ["a spawned process's plain request, with no browser stamp", () => ({ host: "127.0.0.1:8898" })],
-  ["a page on another site", () => ({ host: "127.0.0.1:8898", origin: "https://elsewhere.example", "sec-fetch-site": "cross-site" })],
+  ["a spawned process's plain request, with no browser stamp", () => ({ host: "127.0.0.1:8890" })],
+  ["a page on another site", () => ({ host: "127.0.0.1:8890", origin: "https://elsewhere.example", "sec-fetch-site": "cross-site" })],
   ["a Viewer service's own request", () => ({ ...PAGE, ...internalServiceHeaders("mcp") })],
 ];
 
@@ -289,7 +287,7 @@ describe("replacing a key", () => {
 });
 
 describe("export", () => {
-  test("is one NAME=value line per set key under a dated header, with the bot token under its own name", async () => {
+  test("is one NAME=value line per set key under a dated header", async () => {
     saveFile("openrouter-api-key", value.openrouter);
     setEnv("OPENAI_API_KEY", value.openai);
     const answer = await exportAll();
@@ -393,21 +391,5 @@ describe("import", () => {
     expect(outcome.saved).toEqual([]);
     expect(outcome.unconfirmed).toEqual(["openrouter", "soniox"]);
     expect(fs.readFileSync(keyFile("soniox-api-key"), "utf8")).toBe(`${"6".repeat(64)}\n`);
-  });
-
-  test("the bot token goes through the bot's own connect, and a refusal is reported without the token", async () => {
-    const connected: string[] = [];
-    setTelegramConnectForTests(async (token) => { connected.push(token); });
-    const text = `${envLine("DELEGATUS_TELEGRAM_BOT_TOKEN", value.telegram)}`;
-    const preview = await (await importKeys({ text })).json() as ImportPreview;
-    expect(preview.rows).toEqual([{ id: "telegram", kind: "new", masked: `${"9".repeat(9)}:••••••••6666` }]);
-    expect(await (await importKeys({ text, confirm: { telegram: { kind: "new" } } })).json()).toMatchObject({ saved: ["telegram"] });
-    expect(connected).toEqual([value.telegram]);
-
-    setTelegramConnectForTests(async () => { throw new Error(`refused ${value.telegram}`); });
-    const refused = await importKeys({ text, confirm: { telegram: { kind: "new" } } });
-    const body = await refused.text();
-    expect(body).not.toContain(value.telegram);
-    expect(JSON.parse(body)).toMatchObject({ saved: [], failed: [{ id: "telegram", reason: "telegram_refused" }] });
   });
 });

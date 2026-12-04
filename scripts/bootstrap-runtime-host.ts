@@ -64,7 +64,7 @@ const mirrorDir = path.join(deploymentDir, "canonical.git");
 const canonicalRemote = process.env.LLV_VIEWER_CANONICAL_REMOTE || "https://github.com/Latand/delegatus.git";
 const runtimeSocket = process.env.LLV_RUNTIME_HOST_SOCKET || path.join(stateDir, "runtime-host.sock");
 const runtimeHostImageTag = process.env.LLV_RUNTIME_HOST_IMAGE_TAG || runtimeHostServiceImageTag();
-const stableEndpoint = `http://127.0.0.1:${Number(process.env.LLV_VIEWER_PORT || 8898)}`;
+const stableEndpoint = `http://127.0.0.1:${Number(process.env.LLV_VIEWER_PORT || 8890)}`;
 const PREDECESSOR_STOP_GRACE_SECONDS = 40;
 
 export function parseArguments(argv: string[]): { revision: string; mode: RuntimeHostBootstrapMode } {

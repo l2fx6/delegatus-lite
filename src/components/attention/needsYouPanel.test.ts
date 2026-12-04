@@ -69,11 +69,12 @@ test("an orchestrator seat with several open questions is several rows, each car
   expect(asks.map((entry) => entry.kind === "conversation" ? entry.item.reason.report : null)).toEqual([{ seq: 21, body: "Keep 25 MB?" }, { seq: 22, body: "Weekends too?" }]);
 });
 
-test("the queue is grouped by project: the project on screen first, rows oldest wait first with lanes among the conversations", () => {
+test("the queue is grouped by project: the project on screen first, rows oldest wait first; lanes make no rows", () => {
+  /* The lite build has no pipelines: a lane waiting on a decision is not a row. */
+  expect(QUEUE.some((entry) => entry.kind === "pipeline")).toBe(false);
   const sections = needsYouSections(QUEUE, "alpha");
   expect(sections.map((section) => [section.project, section.entries.map((entry) => entry.id)])).toEqual([
-    /* The lane parked 900 s ago sits between the 2 000 s wait and the questions of 500 s and 400 s. */
-    ["alpha", ["/alpha-builder:waiting:" + (NOW - 2_000), "lane-alpha", "ask-1", "ask-2"]],
+    ["alpha", ["/alpha-builder:waiting:" + (NOW - 2_000), "ask-1", "ask-2"]],
     ["gamma", ["/gamma-old:waiting:" + (NOW - 3_000)]],
     ["beta", ["/beta:waiting:" + (NOW - 1_000)]],
   ]);
@@ -103,33 +104,31 @@ test("the sections after the project on screen follow the rail's order, crowned 
   expect(needsYouSections(QUEUE, null, ["beta"]).map((section) => section.project)).toEqual(["beta", "gamma", "alpha"]);
 });
 
-test("each row's role: the spawn role, the orchestrator for a question in the report log, the stage a lane stopped on", () => {
+test("each row's role: the spawn role, the orchestrator for a question in the report log", () => {
   const roles = Object.fromEntries(QUEUE.map((entry) => [entry.id, needsYouEntryRole(entry, PIPELINES)]));
   expect(roles[`/alpha-builder:waiting:${NOW - 2_000}`]).toBe("builder");
   expect(roles["ask-1"]).toBe("orchestrator");
-  expect(roles["lane-alpha"]).toBe("verifier");
   expect(roles[`/beta:waiting:${NOW - 1_000}`]).toBe("neutral");
 });
 
-test("«Dismiss» names exactly what the row drew: a report by seq, a conversation by its reason, a lane by its movement", () => {
+test("«Dismiss» names exactly what the row drew: a report by seq, a conversation by its reason", () => {
   const byId = new Map(QUEUE.map((entry) => [entry.id, entry] as const));
   expect(needsYouSubject(byId.get("ask-2")!)).toEqual({ kind: "report", seq: 22 });
   expect(needsYouSubject(byId.get(`/beta:waiting:${NOW - 1_000}`)!)).toEqual({
     kind: "conversation", conversationId: "conversation_beta", path: "/beta", reasonId: `/beta:waiting:${NOW - 1_000}`, reason: "permission",
   });
-  expect(needsYouSubject(byId.get("lane-alpha")!)).toMatchObject({ kind: "pipeline", pipelineId: "lane-alpha" });
   const all = needsYouDismissal(needsYouSections(QUEUE, "alpha")[0]!.entries);
   expect(all.target).toEqual({ kind: "subjects", subjects: all.subjects });
-  expect(all.subjects.map((subject) => subject.kind)).toEqual(["conversation", "pipeline", "report", "report"]);
+  expect(all.subjects.map((subject) => subject.kind)).toEqual(["conversation", "report", "report"]);
 });
 
-test("the rail's ⏸ reads the panel's grouping: one number per project, a dismissed lane counted nowhere", () => {
+test("the rail's ⏸ reads the panel's grouping: one number per project, lanes counted nowhere", () => {
   const counts = needsYouCounts(QUEUE);
-  expect(Object.fromEntries(counts)).toEqual({ gamma: 1, alpha: 4, beta: 1 });
+  expect(Object.fromEntries(counts)).toEqual({ gamma: 1, alpha: 3, beta: 1 });
   const summaries = Object.fromEntries(buildProjectSummaries(FILES, NOW, [], PIPELINES, {}, counts).map((summary) => [summary.project, summary.attentionCount]));
-  expect(summaries).toEqual({ gamma: 1, alpha: 4, beta: 1 });
-  /* Without the grouping the rail counted the dismissed lane and one row for
-     a seat with two questions. */
+  expect(summaries).toEqual({ gamma: 1, alpha: 3, beta: 1 });
+  /* Without the grouping the rail counted one row for a seat with two
+     questions. */
   const legacy = Object.fromEntries(buildProjectSummaries(FILES, NOW, [], PIPELINES, {}).map((summary) => [summary.project, summary.attentionCount]));
   expect(legacy).not.toEqual(summaries);
 });

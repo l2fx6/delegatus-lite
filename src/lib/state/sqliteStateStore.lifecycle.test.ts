@@ -10,8 +10,6 @@ import { initializeStateCollections, SqliteStateCollection, visitStateCollection
 test("publication readers leave an older schema to its startup owner", async () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "publication-state-reader-"));
   const filename = path.join(root, "state.sqlite");
-  const checkout = path.join(root, "checkout");
-  fs.mkdirSync(checkout);
   const env: NodeJS.ProcessEnv = { ...process.env, LLV_STATE_DIR: root, LLV_GATE_STATE_DIR: root,
     HOME: path.join(root, "home"), XDG_CONFIG_HOME: path.join(root, "config"), TMPDIR: root };
   delete env.LLV_STATE_OWNER;
@@ -42,12 +40,7 @@ test("publication readers leave an older schema to its startup owner", async () 
     const options = { ...seed, busyMessage: "busy", readOnlyOpen: false, decode: value => value, clone: structuredClone };
   `;
   try {
-    const git = spawnSync("git", ["init", "-q", checkout], { env, encoding: "utf8" });
-    expect(git.status, git.stderr).toBe(0);
-    run(setup + `
-      const { cloudCheckConfig } = await import("./scripts/cloud-check-config.ts");
-      if (await cloudCheckConfig(${JSON.stringify(checkout)}) !== null) throw new Error("unexpected Cloud setup");
-    `);
+    run(setup);
     // Any new derived index can make a compatible stored collection look old.
     // The authority index upgrade exposed this path in the pre-push hook.
     const db = new Database(filename);
@@ -56,10 +49,8 @@ test("publication readers leave an older schema to its startup owner", async () 
     const before = schema();
     try {
       for (const code of [
-        `await import("./scripts/local-gate.ts"); await import("./scripts/privacy-publication-gate.ts");`,
         `initializeStateCollections(filename, [seed]);`,
         `const store = new SqliteStateCollection(filename, options); try { if (store.get("kept")?.id !== "kept") throw new Error("lost row"); } finally { store.close(); }`,
-        `const { cloudCheckConfig } = await import("./scripts/cloud-check-config.ts"); if (await cloudCheckConfig(${JSON.stringify(checkout)}) !== null) throw new Error("unexpected Cloud setup");`,
         `try { new SqliteStateCollection(filename, { ...options, schemaVersion: 2 }); throw new Error("accepted incompatible collection"); } catch (error) { if (!String(error).includes("unsupported fixture SQLite schema")) throw error; }`,
         `try { initializeStateCollections(filename, [seed], { reimportExisting: true }); throw new Error("accepted reimport"); } catch (error) { if (!(error instanceof ownership.StateStartupMutationRefused) || !String(error).includes("state database schema")) throw error; }`,
         `try { initializeStateCollections(filename, [{ ...seed, collection: "missing" }]); throw new Error("accepted import"); } catch (error) { if (!(error instanceof ownership.StateStartupMutationRefused)) throw error; }`,

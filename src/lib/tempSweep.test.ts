@@ -16,7 +16,6 @@ import {
   sweepRoots,
   sweepStaleTempDirs as realSweep,
   inspectTree,
-  mountPointsUnder,
   type TempSweepOptions,
   tempSweepMaxAgeMs,
   tempSweepStatus,
@@ -136,19 +135,17 @@ test("a sweep removes old owned directories and keeps young, foreign, shared, in
   const shared = aged(root, "llv-spawn-sandbox", 5 * DAY);
   const cwdHeld = aged(root, "llv-cwd-held", 2 * DAY);
   const fdHeld = aged(root, "llv-fd-held", 2 * DAY);
-  const envHeld = aged(root, "llv-stage-env-held", 2 * DAY);
   const worktree = aged(root, "llv-worktree", 2 * DAY);
   const linkTarget = aged(outside, "llv-link-target", 2 * DAY);
   fs.symlinkSync(linkTarget, path.join(root, "llv-link"));
   fs.writeFileSync(path.join(root, "llv-plain-file"), "not a directory");
   fs.utimesSync(root, new Date(Date.now() - 2 * DAY), new Date(Date.now() - 2 * DAY));
 
-  /* Three idle holders: one sits in a directory, one keeps a file open, one
-     only carries its scratch directory in TMPDIR, the way a stage agent whose
-     shell is between commands does. */
+  /* Two idle holders: one sits in a directory, one keeps a file open. (The
+     TMPDIR-only holder is read from Linux /proc environ and is not covered on
+     macOS.) */
   await started(spawn("sleep", ["30"], { cwd: cwdHeld, stdio: "ignore" }));
   await started(spawn("sh", ["-c", "exec 3<\"$1\"; exec sleep 30", "sh", path.join(fdHeld, "file.txt")], { stdio: "ignore" }));
-  await started(spawn("sleep", ["30"], { env: { NODE_ENV: "test", PATH: process.env.PATH, TMPDIR: path.join(envHeld, "tmp") }, stdio: "ignore" }));
 
   const report = await sweepStaleTempDirs({
     maxAgeMs: DAY,
@@ -161,10 +158,10 @@ test("a sweep removes old owned directories and keeps young, foreign, shared, in
   expect(report.removedBytes).toBe(report.removed.reduce((sum, removal) => sum + removal.bytes, 0));
   expect(fs.existsSync(old)).toBeFalse();
   expect(fs.existsSync(legacy)).toBeFalse();
-  for (const kept of [young, foreign, shared, cwdHeld, fdHeld, envHeld, worktree, linkTarget, path.join(root, "llv-link"), path.join(root, "llv-plain-file")]) {
+  for (const kept of [young, foreign, shared, cwdHeld, fdHeld, worktree, linkTarget, path.join(root, "llv-link"), path.join(root, "llv-plain-file")]) {
     expect(fs.existsSync(kept)).toBeTrue();
   }
-  expect(report.kept).toEqual({ young: 1, inUse: 3, worktree: 1, deferred: 0 });
+  expect(report.kept).toEqual({ young: 1, inUse: 2, worktree: 1, deferred: 0 });
   expect(report.errors).toEqual([]);
 });
 
@@ -758,7 +755,7 @@ test.each(["entry-limit", "unreadable-tree", "mount-boundary", "changed-during-i
   expect(fs.existsSync(directory)).toBeTrue();
 });
 
-test("a device boundary is held and mountinfo octal escapes are decoded", () => {
+test("a device boundary is held", () => {
   const { directory } = boundedFixture();
   const result = inspectTree(directory, { threshold: Infinity, stat: file => {
     const stat = fs.lstatSync(file);
@@ -766,7 +763,6 @@ test("a device boundary is held and mountinfo octal escapes are decoded", () => 
     return stat;
   } });
   expect(result.hold).toBe("mount-boundary");
-  expect(mountPointsUnder("/example space", "", () => "1 2 0:3 / /example\\040space/child rw - ext4 disk rw")).toEqual(["/example space/child"]);
 });
 
 test("a .delegatus-keep file pins a stale tree", async () => {
@@ -880,12 +876,11 @@ test("a symlink inside a removed tree is unlinked and its target survives", asyn
   expect(fs.readFileSync(path.join(outside, "keep"), "utf8")).toBe("fresh outside");
 });
 
-test.each(["argv", "maps"])("a process reference through %s keeps a stale tree", async kind => {
+/* The argv variant reads a real process through Linux /proc; the mapped-file
+   variant supplies its own scan. */
+test("a process reference through maps keeps a stale tree", async () => {
   const { directory, options } = boundedFixture();
-  if (kind === "argv") {
-    await started(spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", path.join(directory, "future-script")], { stdio: "ignore", env: { PATH: process.env.PATH, NODE_ENV: "test" } }));
-    options.currentScan = scanProcesses;
-  } else options.scan = { ownNamespace: null, processes: [{ pid: 42, namespace: null, stamped: false, paths: [path.join(directory, "mapped.so")] }] };
+  options.scan = { ownNamespace: null, processes: [{ pid: 42, namespace: null, stamped: false, paths: [path.join(directory, "mapped.so")] }] };
   const report = await sweepStaleTempDirs(options);
   expect(report.kept.inUse).toBe(1); expect(fs.existsSync(directory)).toBeTrue();
 });

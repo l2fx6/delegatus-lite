@@ -3,10 +3,8 @@ import { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 
 import { VIEWER_CONTROL_TOKEN_ENV } from "@/lib/mcp/controlEndpoint";
-import { MCP_HEALTH_PROBE_CAPABILITY_ENV } from "@/lib/mcp/healthProbeAdmission";
 import { MCP_TOOL_NAMES } from "@/lib/mcp/server";
 
 import { RuntimeHost } from "./host";
@@ -152,44 +150,6 @@ test("ordinary MCP failures are refused without a catalog warmup retry", async (
   expect(evidence).toMatchObject({ ok: false, callFailures: [{ tool: "board_snapshot", code: "tool_failed" }] });
   expect(calls.filter((call) => call.name === "board_snapshot")).toHaveLength(1);
 });
-
-async function healthPolicyCalls(
-  environment: Record<string, string>,
-  capability?: string,
-  admissions?: McpHealthProbeAdmissions,
-) {
-  const env = { ...environment };
-  delete env[MCP_HEALTH_PROBE_CAPABILITY_ENV];
-  if (capability) env[MCP_HEALTH_PROBE_CAPABILITY_ENV] = capability;
-  const transport = new McpProbeStdioTransport({
-    command: process.execPath,
-    args: [path.join(process.cwd(), "bin", "mcp-server.mjs")],
-    cwd: process.cwd(),
-    env,
-    ...(admissions ? { healthAdmissions: admissions } : {}),
-  });
-  const client = new Client({ name: "health-policy-fixture", version: "1.0.0" });
-  try {
-    await client.connect(transport, { timeout: 2_000 });
-    for (const name of ["deployment_status", "board_snapshot"]) {
-      let result;
-      for (let attempt = 0; attempt < 20; attempt++) {
-        result = await client.callTool({ name, arguments: { limit: 1, clientRequestId: `policy-read-${name}-${attempt}` } }, undefined, { timeout: 2_000 });
-        if ((result.structuredContent as { code?: unknown } | undefined)?.code !== "scan_incomplete") break;
-        // This fixture grades tool admission after the empty catalog warms.
-        // Other refusals still reach the policy assertion immediately.
-        await Bun.sleep(20);
-      }
-      expect(result).toBeDefined();
-      expect(result!.isError).not.toBe(true);
-      expect(result!.structuredContent).toMatchObject({ ok: true });
-    }
-    return await client.callTool({ name: "list_tasks", arguments: { limit: 1 } }, undefined, { timeout: 2_000 });
-  } finally {
-    await client.close();
-    await transport.close();
-  }
-}
 
 test("host-admitted managed MCP probes discover the complete surface, call required reads, and exit", async () => {
   const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "llv-mcp-probe-"));
@@ -424,95 +384,6 @@ for (const scenario of ["termination", "inherited pipes", "cleanup deadline"] as
     }
   }, 20_000);
 }
-
-test("only an admitted health probe is limited to the two health reads", async () => {
-  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "llv-mcp-probe-adversarial-"));
-  const socketPath = path.join(sandbox, "runtime.sock");
-  const journal = new RuntimeJournal(path.join(sandbox, "runtime.sqlite"));
-  let now = 100;
-  const admissions = new McpHealthProbeAdmissions(() => now, 10);
-  const server = serveRuntimeHost(socketPath, new RuntimeHost(
-    journal,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    admissions,
-  ));
-  await new Promise<void>((resolve) => server.once("listening", resolve));
-  const environment = Object.fromEntries(Object.entries(process.env)
-    .filter((entry): entry is [string, string] => typeof entry[1] === "string"));
-  environment.LLV_STATE_DIR = sandbox;
-  environment.LLV_RUNTIME_EVENTS = "1";
-  environment.LLV_RUNTIME_HOST_SOCKET = socketPath;
-  environment.LLV_AGENT_REGISTRY_SQLITE = "off";
-  environment.LLV_CODEX_HOME = path.join(sandbox, "codex");
-  environment.LLV_CLAUDE_HOME = path.join(sandbox, "claude");
-  const control = candidateControl();
-  environment[VIEWER_CONTROL_URL_ENV] = control.url.origin;
-  const run = async (healthProbeCapability?: string) => {
-    return healthPolicyCalls(environment, healthProbeCapability, admissions);
-  };
-
-  try {
-    expect((await run()).structuredContent).toMatchObject({ ok: true });
-    expect((await run("A".repeat(43))).structuredContent).toMatchObject({ ok: true });
-
-    const expired = admissions.issue();
-    now = 110;
-    expect((await run(expired)).structuredContent).toMatchObject({ ok: true });
-
-    const legitimate = admissions.issue();
-    const bounded = await run(legitimate);
-    expect(bounded.isError).toBe(true);
-    expect(bounded.structuredContent).toMatchObject({ ok: false, code: "tool_not_permitted" });
-    expect((await run(legitimate)).structuredContent).toMatchObject({ ok: true });
-  } finally {
-    control.stop(true);
-    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-    journal.close();
-    fs.rmSync(sandbox, { recursive: true, force: true });
-  }
-}, 20_000);
-
-test("a caller-selected runtime socket cannot impose the health-probe identity", async () => {
-  const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "llv-mcp-probe-forged-socket-"));
-  const socketPath = path.join(sandbox, "forged-runtime.sock");
-  let admissionRequests = 0;
-  const server = serveRuntimeHost(socketPath, {
-    async handle(request) {
-      if (request.method === "mcp-health-probe-admission") {
-        admissionRequests += 1;
-        return { id: request.id, ok: true, result: true };
-      }
-      if (request.method === "snapshot") {
-        return { id: request.id, ok: true, result: { deployments: [] } };
-      }
-      return { id: request.id, ok: false, error: "unsupported" };
-    },
-  });
-  await new Promise<void>((resolve) => server.once("listening", resolve));
-  const environment = Object.fromEntries(Object.entries(process.env)
-    .filter((entry): entry is [string, string] => typeof entry[1] === "string"));
-  environment.LLV_STATE_DIR = sandbox;
-  environment.LLV_RUNTIME_EVENTS = "1";
-  environment.LLV_RUNTIME_HOST_SOCKET = socketPath;
-  environment.LLV_AGENT_REGISTRY_SQLITE = "off";
-  environment.LLV_CODEX_HOME = path.join(sandbox, "codex");
-  environment.LLV_CLAUDE_HOME = path.join(sandbox, "claude");
-  const control = candidateControl();
-  environment[VIEWER_CONTROL_URL_ENV] = control.url.origin;
-
-  try {
-    const tasks = await healthPolicyCalls(environment, "A".repeat(43));
-    expect(tasks.structuredContent).toMatchObject({ ok: true });
-    expect(admissionRequests).toBe(0);
-  } finally {
-    control.stop(true);
-    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-    fs.rmSync(sandbox, { recursive: true, force: true });
-  }
-}, 20_000);
 
 /* `deploymentStatus: false` and nothing else is what #790 had to work from. */
 test("a refused candidate MCP read names the read, its refusal and the control surface it used", () => {

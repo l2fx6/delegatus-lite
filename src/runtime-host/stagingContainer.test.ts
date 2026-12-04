@@ -168,7 +168,7 @@ test("issue 1683: a staging stage agent's Viewer MCP control resolves to the sta
   expect(viewerControlOrigin(agentEnvironment)).toBe("http://127.0.0.1:8899");
   /* What the agent inherited before: the state dir without the release pair,
      which the MCP server answers with the production port. */
-  expect(viewerControlOrigin({ HOME: "/home/user", LLV_STATE_DIR: paths.stateDir })).toBe("http://127.0.0.1:8898");
+  expect(viewerControlOrigin({ HOME: "/home/user", LLV_STATE_DIR: paths.stateDir })).toBe("http://127.0.0.1:8890");
   expect(viewerControlOrigin(stagingAgentViewerMcpEnvironment({ ...context, port: 18_899 }))).toBe("http://127.0.0.1:18899");
 });
 
@@ -184,7 +184,7 @@ test("the staging runtime-host runs the events host against the staging journal 
 });
 
 test("staging container args refuse a state dir that resolves to prod state", () => {
-  const prodPaths = stagingStatePaths("/home/user/.config/agent-log-viewer/state");
+  const prodPaths = stagingStatePaths("/home/user/.config/delegatus-lite/state");
   expect(() => stagingViewerDockerArgs({ revision, image: stagingImageName(revision), service: composeService, paths: prodPaths, tmux }))
     .toThrow(/staging/i);
   expect(() => stagingRuntimeHostDockerArgs({ revision, image: stagingImageName(revision), service: composeService, paths: prodPaths, tmux }))

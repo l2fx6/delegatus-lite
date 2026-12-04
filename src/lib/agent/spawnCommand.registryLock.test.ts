@@ -8,8 +8,7 @@ import { assertStateChildSuccess } from "@/lib/state/stateChildResult.fixture";
 const cases = ["direct", "relay"].flatMap(route => ["constructor", "writer"].flatMap(site => ["no", "yes"].map(revoked => ({ route, site, revoked }))))
   .concat(["validation", "refusal", "agent-refusal", "drain"].map(route => ({ route, site: "constructor", revoked: "no" })))
   .concat(["no", "yes"].map(revoked => ({ route: "drain-released", site: "constructor", revoked })))
-  .concat([{ route: "drain-started", site: "constructor", revoked: "no" }])
-  .concat(["no", "yes"].map(revoked => ({ route: "continuation", site: "constructor", revoked })));
+  .concat([{ route: "drain-started", site: "constructor", revoked: "no" }]);
 for (const { route, site, revoked } of cases) {
   test(`${route} launch waits for the registry ${site} and rechecks authorization (revoked=${revoked})`, async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "launch-registry-lock-"));
@@ -46,11 +45,6 @@ for (const { route, site, revoked } of cases) {
       } else if (revoked === "yes") {
         expect(result.status).toBeGreaterThanOrEqual(400);
         expect(result.error).toBe("fixture launch revoked");
-        expect(result.dispatches).toBe(0);
-        expect(result.receipt).toBe(false);
-      } else if (route === "continuation") {
-        expect(result.status).toBe(409);
-        expect(result.error).toBe("automatic continuation unavailable: the conversation cannot be resumed");
         expect(result.dispatches).toBe(0);
         expect(result.receipt).toBe(false);
       } else {

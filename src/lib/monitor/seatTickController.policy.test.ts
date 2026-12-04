@@ -1582,62 +1582,6 @@ test("a lane event still wakes the seat while GitHub is unreadable, and the wake
   expect(record!.reasons).not.toContain("unmerged-pr");
 });
 
-/* The acceptance case (#1298), end to end: a parked lane, a pull-request
-   source that cannot be read, and a seat that used to hear nothing at all. */
-test("a parked lane and an unreadable pull-request source produce a wake naming both", async () => {
-  const parked = [{ id: "pipeline_p1", state: "paused", createdAt: "2026-08-28T09:00:00.000Z", movedAt: "2026-08-28T09:30:00.000Z" }];
-  const first = harness({
-    pipelines: [...parked, ...FINISHED_LANE],
-    state: OVERDUE,
-    pullRequestsUnavailable: "command-failed",
-  });
-  /* The first check is the one that establishes the stall; a lane between two
-     attempts is never called stuck, so this one wakes on the interval instead
-     and the parked lane is remembered for the next. */
-  expect(await runSeatTickCheck(PROJECT, first.deps)).toMatchObject({ verdict: "wake" });
-  expect(first.written.at(-1)!.stalledSeen).toEqual(["pipeline_p1"]);
-
-  const rig = harness({
-    pipelines: [...parked, ...FINISHED_LANE],
-    state: { ...first.written.at(-1)!, ...OVERDUE },
-    pullRequestsUnavailable: "command-failed",
-  });
-  const record = await runSeatTickCheck(PROJECT, rig.deps);
-  expect(record).toMatchObject({ verdict: "wake", reasons: ["stalled"] });
-  expect(rig.sent[0]!.text).toContain("pipeline_p1");
-  expect(rig.sent[0]!.text).toContain("Evidence unavailable:");
-});
-
-/* The same case with the failure arriving the way production produced it: `gh`
-   itself throwing, through the real seam and the real parse, rather than a
-   classified result the test picked. Twenty-three checks reported `error` while
-   these two lanes stood parked; the wake below is what the seat should have
-   been getting all along. */
-test("a gh that throws beside a parked lane still wakes the seat, and names what it could not see", async () => {
-  const parked = [{ id: "pipeline_p1", state: "paused", createdAt: "2026-08-28T09:00:00.000Z", movedAt: "2026-08-28T09:30:00.000Z" }];
-  const run: GithubRunner = async () => { throw new Error("gh: could not authenticate"); };
-  const first = harness({ pipelines: [...parked, ...FINISHED_LANE], state: OVERDUE, githubRun: run });
-  await runSeatTickCheck(PROJECT, first.deps);
-  expect(first.written.at(-1)!.stalledSeen).toEqual(["pipeline_p1"]);
-
-  const rig = harness({
-    pipelines: [...parked, ...FINISHED_LANE],
-    state: { ...first.written.at(-1)!, ...OVERDUE },
-    githubRun: run,
-  });
-  const record = await runSeatTickCheck(PROJECT, rig.deps);
-  expect(record).toMatchObject({ verdict: "wake", reasons: ["stalled"] });
-  /* The reason that stands names the parked lane … */
-  expect(rig.sent[0]!.text).toContain("pipeline_p1");
-  /* … the wake says which evidence it could not read … */
-  expect(rig.sent[0]!.text).toContain("Evidence unavailable:");
-  expect(rig.sent[0]!.text).toContain("command-failed");
-  /* … and the reason that rested on the failed source is not among them. */
-  expect(record!.reasons).not.toContain("unmerged-pr");
-  /* Nothing about the failed read was recorded as quiet. */
-  expect(rig.written.at(-1)!.quietSince).toBeNull();
-});
-
 /* The three ways `gh` itself fails, each carried through the real seam and the
    real parse, each alongside a lane event that would otherwise have woken the
    seat. Each wakes on the reason that stands, names the gap it could not read,

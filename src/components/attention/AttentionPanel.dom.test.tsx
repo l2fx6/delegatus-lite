@@ -76,9 +76,9 @@ function lane(id: string, project: string, state: Pipeline["state"] = "needs_dec
 }
 
 /* alpha, the project on screen: a builder's question, a reviewer's
-   permission prompt, a parked lane whose review stage stopped on the
-   operator, and the orchestrator seat with two open questions in the report
-   log. beta: a planner's plan approval. */
+   permission prompt and the orchestrator seat with two open questions in the
+   report log. beta: a planner's plan approval. The parked lane is passed in
+   too: the lite build has no pipelines, so it never becomes a row. */
 function world() {
   const files: FileEntry[] = [
     conversation("/builder", ALPHA, { ...spawned("builder"), pendingQuestion: question("Base branch", 600) }),
@@ -174,8 +174,9 @@ test("the list is grouped by project, the project on screen first and open, the 
   const host = await mount();
   const sections = [...host.querySelectorAll("[data-needs-you-section]")];
   expect(sections.map((section) => section.getAttribute("data-needs-you-section"))).toEqual([ALPHA, BETA]);
-  expect(sections.map((section) => section.querySelector("[data-needs-you-section-count]")!.textContent)).toEqual(["5", "1"]);
-  expect(title(host)).toBe("Waiting for you · 6");
+  expect(sections.map((section) => section.querySelector("[data-needs-you-section-count]")!.textContent)).toEqual(["4", "1"]);
+  expect(title(host)).toBe("Waiting for you · 5");
+  expect(host.querySelector('[data-needs-you-row="lane-review"]')).toBeNull();
   /* beta is folded: its count shows, its row does not, until it is opened. */
   expect(sections[1]!.hasAttribute("data-folded")).toBe(true);
   expect(sections[1]!.querySelector("[data-needs-you-row]")).toBeNull();
@@ -191,7 +192,7 @@ test("the list is grouped by project, the project on screen first and open, the 
 test("on the Overview every project's section is open", async () => {
   const host = await mount(world(), null);
   expect([...host.querySelectorAll("[data-needs-you-section][data-folded]")]).toHaveLength(0);
-  expect(rowIds(host)).toHaveLength(6);
+  expect(rowIds(host)).toHaveLength(5);
 });
 
 test("every row carries the role of the agent behind it, in the role palette's own emblem and colour", async () => {
@@ -203,8 +204,6 @@ test("every row carries the role of the agent behind it, in the role palette's o
   };
   expect(roleOf('[data-needs-you-row="toolu-Base branch"]')).toEqual({ row: "builder", tag: "builder", word: "Builder", emblem: true });
   expect(roleOf('[data-needs-you-row="/reviewer:permission:request-1"]')).toEqual({ row: "reviewer", tag: "reviewer", word: "Reviewer", emblem: true });
-  /* The lane wears the role of the stage it stopped on. */
-  expect(roleOf('[data-needs-you-row="lane-review"]')).toEqual({ row: "reviewer", tag: "reviewer", word: "Reviewer", emblem: true });
   /* The orchestrator's questions are the seat's. */
   expect(roleOf('[data-needs-you-row="ask-limit"]')).toEqual({ row: "orchestrator", tag: "orchestrator", word: "Orchestrator", emblem: true });
   /* The colour is the palette's, keyed by `data-role`: the tag draws no colour of its own. */
@@ -224,7 +223,7 @@ test("each open question in the report log is its own row, the question its titl
   expect(posted).toEqual([{ target: { kind: "subjects", subjects: [{ kind: "report", seq: 11 }] }, undo: false, surface: "desktop" }]);
   expect(rowIds(host)).not.toContain("ask-limit");
   expect(rowIds(host)).toContain("ask-digest");
-  expect(title(host)).toBe("Waiting for you · 5");
+  expect(title(host)).toBe("Waiting for you · 4");
 });
 
 test("«Dismiss» takes the row out of the count at once, and Undo brings it back through the same record", async () => {
@@ -236,20 +235,20 @@ test("«Dismiss» takes the row out of the count at once, and Undo brings it bac
     surface: "desktop",
   });
   expect(rowIds(host)).not.toContain("toolu-Base branch");
-  expect(title(host)).toBe("Waiting for you · 5");
+  expect(title(host)).toBe("Waiting for you · 4");
 
   await click(host.querySelector("[data-needs-you-undo]")!);
   expect(posted[1]).toEqual({ ...posted[0]!, undo: true });
   expect(rowIds(host)).toContain("toolu-Base branch");
-  expect(title(host)).toBe("Waiting for you · 6");
+  expect(title(host)).toBe("Waiting for you · 5");
   expect(host.querySelector("[data-needs-you-undo]")).toBeNull();
 });
 
 test("«Dismiss all» on a section clears that project only; «Dismiss all» in the head clears everything, and Undo takes the whole batch back", async () => {
   const host = await mount();
   await click(host.querySelector(`[data-needs-you-dismiss-section="${ALPHA}"]`)!);
-  /* In the section's order: oldest wait first, the lane among the conversations. */
-  expect(posted[0]!.target.subjects!.map((subject) => subject.kind)).toEqual(["pipeline", "conversation", "conversation", "report", "report"]);
+  /* In the section's order: oldest wait first. */
+  expect(posted[0]!.target.subjects!.map((subject) => subject.kind)).toEqual(["conversation", "conversation", "report", "report"]);
   expect(host.querySelector(`[data-needs-you-section="${ALPHA}"]`)).toBeNull();
   expect(title(host)).toBe("Waiting for you · 1");
 
@@ -268,8 +267,8 @@ test("the head's «Dismiss all» and a section's read differently, each naming h
   const host = await mount();
   const head = host.querySelector("[data-needs-you-dismiss-all]")!;
   const section = host.querySelector(`[data-needs-you-dismiss-section="${ALPHA}"]`)!;
-  expect(head.textContent).toBe("Dismiss all 6");
-  expect(section.textContent).toBe("Dismiss 5");
+  expect(head.textContent).toBe("Dismiss all 5");
+  expect(section.textContent).toBe("Dismiss 4");
   expect(head.textContent).not.toBe(section.textContent);
   /* In Ukrainian too. */
   expect(translate("uk", "attention.dismissAll", { count: 6 })).not.toBe(translate("uk", "attention.dismissSection", { count: 5 }));
@@ -287,10 +286,10 @@ test("the head's «Dismiss all» and a section's read differently, each naming h
   expect(body.firstElementChild!.contains(firstRow())).toBe(true);
 });
 
-test("a row whose cause is gone leaves by itself: the question answered, the permission decided, the lane moved on, the report answered", async () => {
+test("a row whose cause is gone leaves by itself: the question answered, the permission decided, the report answered", async () => {
   const state = world();
   const host = await mount(state);
-  expect(rowIds(host)).toHaveLength(5);
+  expect(rowIds(host)).toHaveLength(4);
   const [builder, reviewer, seat, architect] = state.files;
   await rerender({
     files: [
@@ -329,7 +328,7 @@ test("an agent that asked the operator in prose is a row with its role, the agen
   expect([tag.getAttribute("data-role"), tag.textContent, Boolean(tag.querySelector(".role-tag-emblem svg"))]).toEqual(["architect", "Architect", true]);
   expect(row.querySelector("[data-needs-you-title-line]")!.textContent).toBe("Export formats");
   expect(row.querySelector("[data-attention-decision]")!.textContent).toBe("The agent asks «Keep the per-format presets, or fold them into one «Export» button?»; reply in its conversation and it continues with your answer.");
-  expect(title(host)).toBe("Waiting for you · 7");
+  expect(title(host)).toBe("Waiting for you · 6");
   await click(host.querySelector(`[data-needs-you-dismiss="${askId}"]`)!);
   expect(posted).toEqual([{
     target: { kind: "subjects", subjects: [{ kind: "conversation", conversationId: "conversation_explore", path: "/explore", reasonId: askId, reason: "ask" }] },
@@ -337,7 +336,7 @@ test("an agent that asked the operator in prose is a row with its role, the agen
     surface: "desktop",
   }]);
   expect(rowIds(host)).not.toContain(askId);
-  expect(title(host)).toBe("Waiting for you · 6");
+  expect(title(host)).toBe("Waiting for you · 5");
 });
 
 test("the update decision is a counted Needs-you row with named blockers and both choices", async () => {
@@ -482,11 +481,11 @@ test("«Готово» is pinned above the decisions, newest first, and the pane
   expect(section.nextElementSibling).toBe(body);
   expect(section.getAttribute("data-done-place")).toBe("needs-you");
   expect(section.querySelector("[data-done-list]")!.className).toContain("overflow-y-auto");
-  expect(title(host)).toBe("Waiting for you · 12");
+  expect(title(host)).toBe("Waiting for you · 11");
   expect(section.querySelector("[data-done-count]")!.textContent).toBe("6");
   expect(section.querySelector("[data-done-accept-all]")!.textContent).toBe("Seen all");
   /* «Dismiss all» still counts the decisions it clears. */
-  expect(host.querySelector("[data-needs-you-dismiss-all]")!.textContent).toBe("Dismiss all 6");
+  expect(host.querySelector("[data-needs-you-dismiss-all]")!.textContent).toBe("Dismiss all 5");
   /* Newest first: a row at its own time, a group at its newest member's. */
   expect([...section.querySelectorAll("[data-done-row], [data-done-group]")].map((row) => row.getAttribute("data-done-row") ?? row.getAttribute("data-done-group")))
     .toEqual(["deploy:d1", "closed", "technical", "pr:acme/widgets#2691", "limit:codex:acct-b:session:1"]);
@@ -512,7 +511,7 @@ test("«Accept» takes a row out of every count at once and leaves «… · acce
   const host = await mountDone();
   await click(host.querySelector('[data-done-accept="deploy:d1"]')!);
   expect(acknowledged).toEqual([{ keys: ["deploy:d1"], undo: false, surface: "desktop" }]);
-  expect(title(host)).toBe("Waiting for you · 11");
+  expect(title(host)).toBe("Waiting for you · 10");
   expect(host.querySelector("[data-done-count]")!.textContent).toBe("5");
   const receipt = host.querySelector('[data-done-receipt="deploy:d1"]')!;
   expect(receipt.textContent!.replace(/\u00a0/g, " ")).toContain("Delegatus was updated · accepted");
@@ -524,7 +523,7 @@ test("«Accept» takes a row out of every count at once and leaves «… · acce
   expect(doneRows(host)).toEqual(["receipt:deploy:d1", "group:closed", "group:technical", "pr:acme/widgets#2691", "limit:codex:acct-b:session:1"]);
   await click(receipt.querySelector("[data-done-undo]")!);
   expect(acknowledged[1]).toEqual({ keys: ["deploy:d1"], undo: true, surface: "desktop" });
-  expect(title(host)).toBe("Waiting for you · 12");
+  expect(title(host)).toBe("Waiting for you · 11");
   expect(host.querySelector('[data-done-row="deploy:d1"]')).not.toBeNull();
 });
 
@@ -550,7 +549,7 @@ test("a group accepts whole with one button, opens to its members, and a member 
   await click(group().querySelector('[data-done-accept-group="technical"]')!);
   expect(acknowledged[1]).toEqual({ keys: ["pr:acme/widgets#2699"], undo: false, surface: "desktop" });
   expect(host.querySelector('[data-done-group-receipt="technical"]')!.textContent!.replace(/\u00a0/g, " ")).toContain("Technical fixes: 2 accepted");
-  expect(title(host)).toBe("Waiting for you · 10");
+  expect(title(host)).toBe("Waiting for you · 9");
 });
 
 test("a collapsed group lists short topics while they fit and ends in «and N more», never a cut word", async () => {
@@ -611,7 +610,7 @@ test("the head folds the list to «Done · N» and remembers it; «Seen all» st
   expect(fold().getAttribute("data-done-fold")).toBe("folded");
   await click(host.querySelector("[data-done-accept-all]")!);
   expect(acknowledged[0]!.keys).toHaveLength(6);
-  expect(title(host)).toBe("Waiting for you · 6");
+  expect(title(host)).toBe("Waiting for you · 5");
   await click(fold());
   expect(host.querySelector("[data-done-all-accepted]")).not.toBeNull();
 });
@@ -621,13 +620,13 @@ test("«Accept all» leaves only the decisions in the count, and one receipt tak
   const host = await mountDone();
   await click(host.querySelector("[data-done-accept-all]")!);
   expect(acknowledged[0]!.keys.sort()).toEqual(doneWorld().map((item) => item.key).sort());
-  expect(title(host)).toBe("Waiting for you · 6");
+  expect(title(host)).toBe("Waiting for you · 5");
   expect(host.querySelector("[data-done-accept-all]")).toBeNull();
   const all = host.querySelector("[data-done-all-accepted]")!;
   expect(all.textContent).toContain("All accepted · 6 items");
   await click(all.querySelector("[data-done-undo]")!);
   expect(acknowledged[1]!.undo).toBe(true);
-  expect(title(host)).toBe("Waiting for you · 12");
+  expect(title(host)).toBe("Waiting for you · 11");
 });
 
 test("a thumbnail opens the image viewer with the before and after of its frame", async () => {

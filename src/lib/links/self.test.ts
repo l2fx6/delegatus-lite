@@ -219,7 +219,7 @@ test("boot restores the public host and the saved address's key", async () => {
   const token = "a".repeat(32);
   fs.mkdirSync(path.dirname(selfFile()), { recursive: true });
   fs.writeFileSync(selfFile(), JSON.stringify({ v: 1, installId: "install-a", label: "box", publicUrl: "https://board.example.test", check: null }));
-  const configDir = path.join(root, "config", "delegatus");
+  const configDir = path.join(root, "config", "delegatus-lite");
   fs.mkdirSync(configDir, { recursive: true });
   fs.writeFileSync(path.join(configDir, "token"), token);
   expect(viewerBootGateKey({ XDG_CONFIG_HOME: path.join(root, "config"), LLV_STATE_DIR: statePath() })).toBe(token);
@@ -231,7 +231,7 @@ test("boot restores the public host and the saved address's key", async () => {
 test("boot refuses a saved public address when no access key can be installed", async () => {
   fs.mkdirSync(path.dirname(selfFile()), { recursive: true });
   fs.writeFileSync(selfFile(), JSON.stringify({ v: 1, installId: "install-a", label: "box", publicUrl: "https://board.example.test", check: null }));
-  const configDir = path.join(root, "config", "delegatus");
+  const configDir = path.join(root, "config", "delegatus-lite");
   fs.mkdirSync(path.join(configDir, "token"), { recursive: true });
   await expect(restoreLinksGate()).rejects.toBeInstanceOf(PhoneGateRefusal);
   expect(process.env.LLV_TOKEN).toBeUndefined();

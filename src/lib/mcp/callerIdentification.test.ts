@@ -25,10 +25,8 @@ const conversationId = "conversation_legacy";
 
 function fixture(receiptsReady = true) {
   const sandbox = ownershipSandbox();
-  const directory = path.join(sandbox.home, ".config", "agent-log-viewer", "state");
+  const directory = path.join(sandbox.home, ".config", "delegatus-lite", "state");
   fs.mkdirSync(directory, { recursive: true });
-  fs.symlinkSync(path.join(sandbox.home, ".config", "agent-log-viewer"), path.join(sandbox.home, ".config", "delegatus"),
-    process.platform === "win32" ? "junction" : "dir");
   const filename = path.join(directory, "agent-registry.json");
   // The version-2 JSON shape used by the July registry and the JSON-only
   // migration tests. The current launch adds its digest to the old registry.
@@ -70,7 +68,7 @@ async function worker(f: ReturnType<typeof fixture>, request: Record<string, unk
 } = {}) {
   const child = ownFixtureChild(Bun.spawn([process.execPath, "--preload", OWNERSHIP_PRELOAD, "src/lib/mcpTask.worker.ts"], {
     env: { ...f.environment(), LLV_STATE_OWNER: "mcp", LLV_TOKEN: "",
-      LLV_STATE_DIR: path.join(f.sandbox.home, ".config", "delegatus", "state") },
+      LLV_STATE_DIR: path.join(f.sandbox.home, ".config", "delegatus-lite", "state") },
     stdin: "pipe", stdout: "pipe", stderr: "pipe",
   }));
   let stderr = "";

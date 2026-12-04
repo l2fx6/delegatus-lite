@@ -39,6 +39,8 @@ const { viewerMcpBindings } = await import("./bindings");
 const { createMcpToolService, createViewerMcpServer, SqliteMcpReceiptStore } = await import("./server");
 const { TASKS_FILE, loadTasks } = await import("@/lib/tasks/store");
 const { taskRevision } = await import("@/lib/tasks/revision");
+/* Tool answers carry the short form of a revision (src/lib/shortIds.ts); update_task accepts it back. */
+const { shortId } = await import("@/lib/shortIds");
 const { TASK_DETAILS_LIMIT } = await import("@/lib/tasks/types");
 const { NextRequest } = await import("next/server");
 const { PATCH } = await import("@/app/api/tasks/[id]/route");
@@ -88,7 +90,7 @@ test("update_task edits one line of details, keeps the rest and the text, and an
     const expected = CARD.replace("Lane b2: review round 2 of 4", "Lane b2: review passed, merging");
     expect(stored(id).details).toBe(expected);
     expect(stored(id).text).toBe(HUMAN);
-    expect(replaced.answer).toMatchObject({ taskId: id, revision: taskRevision(stored(id)), detailsLength: expected.length, changedFields: expect.arrayContaining(["details"]) });
+    expect(replaced.answer).toMatchObject({ taskId: id, revision: shortId(taskRevision(stored(id))), detailsLength: expected.length, changedFields: expect.arrayContaining(["details"]) });
     /* The field does not travel back: not the edited line, not the lines around it. */
     expect(replaced.raw).not.toContain("merging");
     expect(replaced.raw).not.toContain("Lane a1");
@@ -100,7 +102,7 @@ test("update_task edits one line of details, keeps the rest and the text, and an
     expect(appended.isError).toBe(false);
     const final = expected.split("\n").filter((line) => !line.startsWith("Lane c3")).concat("Lane d4: builder queued").join("\n");
     expect(stored(id).details).toBe(final);
-    expect(appended.answer).toMatchObject({ detailsLength: final.length, revision: taskRevision(stored(id)) });
+    expect(appended.answer).toMatchObject({ detailsLength: final.length, revision: shortId(taskRevision(stored(id))) });
 
     /* By index, with a prefix that must agree with the line at that index. */
     const byIndex = await p.call("update_task", { taskId: id, replaceLine: { index: 0, prefix: "Lane a1", text: "Lane a1: PR opened" } });

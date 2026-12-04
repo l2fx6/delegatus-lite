@@ -44,12 +44,12 @@ afterEach(() => {
 function seededRoot(): { root: string; state: string } {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "llv-build-phase-"));
   roots.push(root);
-  const state = path.join(root, "agent-log-viewer", "state");
+  const state = path.join(root, "delegatus-lite", "state");
   fs.mkdirSync(state, { recursive: true });
   const write = (name: string, body: unknown) =>
     fs.writeFileSync(path.join(state, name), `${JSON.stringify(body, null, 2)}\n`);
   write("viewer-release.json", {
-    endpoint: "http://127.0.0.1:8898",
+    endpoint: "http://127.0.0.1:8890",
     revision: RELEASE_REVISION,
     hotStateBackend: "sqlite-v1",
   });
@@ -236,7 +236,7 @@ describe("a process that owns the release fence without serving traffic", () => 
 
 describe("the barrier's own rules", () => {
   const configRoot = "/home/user/.config";
-  const stateDirectory = path.join(configRoot, "agent-log-viewer", "state");
+  const stateDirectory = path.join(configRoot, "delegatus-lite", "state");
   const env = (extra: Record<string, string | undefined> = {}) => ({ XDG_CONFIG_HOME: configRoot, ...extra });
 
   test("a build phase is refused whatever else is true", () => {
@@ -267,10 +267,8 @@ describe("the barrier's own rules", () => {
     const sandbox = path.join(configRoot, "state");
     expect(stateMutationRefusal(sandbox, env())).toBeNull();
     expect(stateMutationRefusal(sandbox, env({ LLV_STATE_DIR: "/tmp/llv-second-sandbox" }))).toBeNull();
-    /* The incident's own directory, and the dir name it used before the
-       rename, stay refused. */
+    /* The incident's own directory stays refused. */
     expect(stateMutationRefusal(stateDirectory, env())).toContain("serving Viewer");
-    expect(stateMutationRefusal(path.join(configRoot, "live-log-viewer", "state"), env())).toContain("serving Viewer");
   });
 
   test("the legacy viewer-state directory counts as a default root", () => {

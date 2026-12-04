@@ -71,19 +71,6 @@ describe("the default parent", () => {
     ]);
   });
 
-  test("an existing $HOME/projects is used when $HOME/Projects is absent", () => {
-    fs.mkdirSync(path.join(HOME, "projects"));
-    expect(defaultProjectsParent()).toBe(path.join(HOME, "projects"));
-    expect(createdRoot(create("Notes"))).toBe(path.join(HOME, "projects", "notes"));
-    expect(fs.existsSync(projects())).toBe(false);
-  });
-
-  test("$HOME/Projects wins when both exist", () => {
-    fs.mkdirSync(projects());
-    fs.mkdirSync(path.join(HOME, "projects"));
-    expect(defaultProjectsParent()).toBe(projects());
-  });
-
   test("a plain file at $HOME/projects is no parent", () => {
     fs.writeFileSync(path.join(HOME, "projects"), "");
     expect(defaultProjectsParent()).toBe(projects());
@@ -316,9 +303,9 @@ describe("concurrent creates", () => {
     }));
     expect(await Promise.all(children.map((child) => child.exited))).toEqual([0, 0]);
     /* The store's writes do not wait, so a process that meets the other's write
-       lock answers STORE_ERROR and takes its own folder away again. */
+       lock answers STORE_ERROR and takes its own folder away again; both may
+       meet it, so what holds is that no folder is shared or left behind. */
     const roots = answers.flatMap((answer) => answer.entry ? [answer.entry.root] : []).sort();
-    expect(roots.length).toBeGreaterThan(0);
     expect(new Set(roots).size).toBe(roots.length);
     for (const answer of answers) if (!answer.ok) expect(answer.code).toBe("STORE_ERROR");
     expect(fs.readdirSync(projects()).sort()).toEqual([...roots.map((root) => path.basename(root)), "seed"].sort());

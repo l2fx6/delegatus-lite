@@ -50,12 +50,13 @@ test("nothing renders while no summary was written", () => {
   expect(host.innerHTML).toBe("");
 });
 
+/* The lite build has no pipeline stage names: a stage writer reads as its stage id. */
 test("a stage's summary names the stage and its time, the headline, the text and what is left", () => {
   setLocale("uk");
   const host = render(<TaskSummaryPanel summary={summary({ left: "нічого обов’язкового" })} pipelines={[deployLane]} nowMs={NOW} />);
   expect(host.querySelector("section[data-task-summary]")?.getAttribute("aria-label")).toBe("Підсумок");
   expect(text(host, ".chronology-head")).toBe("Підсумок");
-  expect(text(host, "[data-task-summary-by]")).toMatch(/^від Deploy · \d{2}:\d{2}$/);
+  expect(text(host, "[data-task-summary-by]")).toMatch(/^від deploy · \d{2}:\d{2}$/);
   expect(text(host, "[data-task-summary-headline]")).toBe("Експорт CSV витримує великі проєкти");
   expect(text(host, "[data-task-summary-text]")).toBe("Файл пишеться потоком частинами по 5 000 рядків. 80 тис. рядків проходять за 6 с.");
   expect(text(host, "[data-task-summary-left]")).toBe("Лишилось нічого обов’язкового");
@@ -77,8 +78,8 @@ test("without «left» there is no left line; a lane off the board, the orchestr
 
 test("a summary from an earlier day carries its date as well as its time", () => {
   const host = render(<TaskSummaryPanel summary={summary({ updatedAt: "2026-10-20T09:00:00Z" })} pipelines={[deployLane]} nowMs={NOW} />);
-  expect(text(host, "[data-task-summary-by]")).not.toMatch(/^by Deploy · \d{2}:\d{2}$/);
-  expect(text(host, "[data-task-summary-by]")).toMatch(/^by Deploy · /);
+  expect(text(host, "[data-task-summary-by]")).not.toMatch(/^by deploy · \d{2}:\d{2}$/);
+  expect(text(host, "[data-task-summary-by]")).toMatch(/^by deploy · /);
 });
 
 test("an agent note older than the summary steps aside; a newer one, or one with no summary, still shows", () => {

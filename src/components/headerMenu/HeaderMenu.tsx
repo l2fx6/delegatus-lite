@@ -2,11 +2,10 @@
 
 import {
   Bell, Brain, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, CircleArrowUp, Compass, KeyRound, Languages, LifeBuoy, Link2,
-  LogOut, Power, QrCode, Route, Settings, ShieldCheck, SlidersHorizontal, Users, type LucideIcon,
+  LogOut, Power, Route, Settings, ShieldCheck, SlidersHorizontal, Users, type LucideIcon,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { AccessQrButton } from "@/components/AccessQrButton";
 import { ClientNavLink } from "@/fork/addresses/clientNav";
 import { FORK_HELP_ROW_COUNT, ForkKeysHelpRow, openForkKeysHelp } from "@/fork/keys/ForkKeysHost";
 import { EnterNewlineRow, FORK_SETTINGS_ROW_COUNT } from "@/fork/prefs/EnterNewlineRow";
@@ -286,11 +285,6 @@ export function HeaderMenuPanel({ project, onClose }: { project: string | null; 
               <ClientNavLink href="/team" data-rail-menu-team="" title={t("team.menu")} className={CELL}><Users className="h-4 w-4 shrink-0" aria-hidden /><span className="max-w-full truncate">{t("headerMenu.cell.team")}</span></ClientNavLink>
               {/* #2007: how this install updates itself. */}
               <button type="button" data-rail-menu-update="" title={t("selfUpdate.menu")} className={CELL} onClick={act(openSelfUpdate)}><CircleArrowUp className="h-4 w-4 shrink-0" aria-hidden /><span className="max-w-full truncate">{t("headerMenu.cell.update")}</span></button>
-            </div>
-            <div data-header-menu-qr="" className={STILL}>
-              <Icon icon={QrCode} />
-              <Title>{t("headerMenu.openOnPhone")}</Title>
-              <AccessQrButton />
             </div>
             <button type="button" data-rail-menu-settings="" className={`${ROW} ${project ? "py-1" : ""}`} onClick={() => open("settings")}>
               <Icon icon={Settings} />

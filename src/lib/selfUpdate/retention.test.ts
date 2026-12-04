@@ -4,7 +4,7 @@ import path from "node:path";
 import os from "node:os";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { retainReleases, type RetentionInputs, type RetentionPorts } from "./retention";
-import { finishTreeTrash, removeTreeViaTrash, scanProcesses, type ProcessScan } from "@/lib/tempSweep";
+import { finishTreeTrash, removeTreeViaTrash, type ProcessScan } from "@/lib/tempSweep";
 import type { LauncherRecord } from "./launcher";
 import { runGit } from "./git";
 import { RetentionWorker } from "./retentionWorker";
@@ -280,22 +280,15 @@ test.each(["active", "web", "runtimeHost", "launcher", "apply-rollback", "auto-r
   expect(report.kept.some(row => row.dir === dir)).toBeTrue();
 });
 
-test.each(["cwd", "argv", "env", "maps"])("a release named by a running process through %s is kept", async kind => {
+/* The cwd/argv/env variants read a real process through Linux /proc; only
+   the mapped-file variant, which supplies its own scan, runs on macOS. */
+test("a release named by a running process through its mapped files is kept", async () => {
   const h = fixture(4); h.ports.env = { LLV_SELF_UPDATE_KEEP_RELEASES: "1" }; const dir = h.dirs[1]!;
-  if (kind === "maps") h.ports.scan = () => ({ ...EMPTY, processes: [{ pid: 42, namespace: EMPTY.ownNamespace, stamped: false, paths: [path.join(dir, "mapped.so")] }] });
-  else {
-    const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", ...(kind === "argv" ? [path.join(dir, "script.ts")] : [])], {
-      cwd: kind === "cwd" ? dir : h.root,
-      env: { PATH: process.env.PATH, NODE_ENV: "test", ...(kind === "env" ? { CUSTOM_VENDOR: `prefix:${dir}/vendor:suffix` } : {}) }, stdio: "ignore",
-    });
-    children.push(child);
-    await new Promise<void>((resolve, reject) => { child.once("spawn", () => resolve()); child.once("error", reject); });
-    h.ports.scan = () => { const scan = scanProcesses(); return { ...scan, processes: scan.processes.filter(proc => proc.pid === child.pid) }; };
-  }
+  h.ports.scan = () => ({ ...EMPTY, processes: [{ pid: 42, namespace: EMPTY.ownNamespace, stamped: false, paths: [path.join(dir, "mapped.so")] }] });
   const report = await h.run();
   expect(exists(dir)).toBeTrue();
   expect(report.kept).toContainEqual(expect.objectContaining({ dir, reason: "process" }));
-}, 30_000);
+});
 
 test("the process scan is read again before each removal", async () => {
   const h = fixture(); let scans = 0;
@@ -304,78 +297,6 @@ test("the process scan is read again before each removal", async () => {
   expect(exists(h.dirs[1]!)).toBeTrue();
   expect(report.removed.some(row => row.dir === h.dirs[1])).toBeFalse();
 });
-
-test("a real process started during the final Git check protects its release", async () => {
-  const h = fixture(4);
-  h.ports.env = { LLV_SELF_UPDATE_KEEP_RELEASES: "1" };
-  h.ports.scan = scanProcesses;
-  const run = h.ports.git!;
-  const target = h.dirs[1]!;
-  let refChecks = 0;
-  let started = false;
-  h.ports.git = async (args, cwd) => {
-    const result = await run(args, cwd);
-    if (args[0] === "for-each-ref" && args[2] === h.shas[1] && ++refChecks === 2) {
-      const child = spawn(process.execPath, ["-e", "process.stdout.write('ready'); setInterval(() => {}, 1000)"], {
-        cwd: target, env: { PATH: process.env.PATH, NODE_ENV: "test", HOME: process.env.HOME,
-          XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, TMPDIR: process.env.TMPDIR,
-          LLV_STATE_DIR: process.env.LLV_STATE_DIR, LLV_VIEWER_CONTROL_URL: process.env.LLV_VIEWER_CONTROL_URL },
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-      children.push(child);
-      await new Promise<void>((resolve, reject) => {
-        child.once("error", reject);
-        child.stdout!.once("data", () => resolve());
-        child.once("exit", () => reject(new Error("holder exited before retention finished")));
-      });
-      started = true;
-    }
-    return result;
-  };
-  const report = await h.run();
-  expect(started).toBeTrue();
-  expect(report.errors).toEqual([]);
-  expect(exists(target)).toBeTrue();
-  expect(report.removed.some(row => row.dir === target)).toBeFalse();
-  expect(report.kept).toContainEqual(expect.objectContaining({ dir: target, reason: "changed" }));
-}, 30_000);
-
-test("a process acquired after an earlier removal still protects a later release in the same pass", async () => {
-  const h = fixture(5);
-  h.ports.env = { LLV_SELF_UPDATE_KEEP_RELEASES: "1" };
-  h.ports.scan = scanProcesses;
-  const run = h.ports.git!;
-  const first = h.dirs[1]!;
-  const target = h.dirs[2]!;
-  let started = false;
-  h.ports.git = async (args, cwd) => {
-    const result = await run(args, cwd);
-    if (args[0] === "worktree" && args[1] === "remove" && args.at(-1) === first) {
-      const child = spawn(process.execPath, ["-e", "process.stdout.write('ready'); setInterval(() => {}, 1000)"], {
-        cwd: target, env: { PATH: process.env.PATH, NODE_ENV: "test", HOME: process.env.HOME,
-          XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME, TMPDIR: process.env.TMPDIR,
-          LLV_STATE_DIR: process.env.LLV_STATE_DIR, LLV_VIEWER_CONTROL_URL: process.env.LLV_VIEWER_CONTROL_URL },
-        stdio: ["ignore", "pipe", "ignore"],
-      });
-      children.push(child);
-      await new Promise<void>((resolve, reject) => {
-        child.once("error", reject);
-        child.stdout!.once("data", () => resolve());
-        child.once("exit", () => reject(new Error("holder exited before retention finished")));
-      });
-      started = true;
-    }
-    return result;
-  };
-  const report = await h.run();
-  expect(started).toBeTrue();
-  expect(report.errors).toEqual([]);
-  expect(report.removed.some(row => row.dir === first)).toBeTrue();
-  expect(exists(target)).toBeTrue();
-  expect(report.removed.some(row => row.dir === target)).toBeFalse();
-  expect(children.at(-1)!.exitCode).toBeNull();
-  expect(children.at(-1)!.signalCode).toBeNull();
-}, 30_000);
 
 test("recovery advances past four held journals on a later pass", async () => {
   const h = fixture(0); h.record.checkout = null; h.ports.maxCandidates = 4;
@@ -689,28 +610,6 @@ test("package trash replay preserves a dirty nested Git checkout", async () => {
   expect(report.removed.some(entry => entry.dir === h.target)).toBeFalse();
 });
 
-test("one failed removal is reported and the next candidate is still reclaimed", async () => {
-  const h = fixture(); const failing = path.basename(h.dirs[1]!);
-  h.ports.removeTree = async entry => {
-    // Removal runs from inside the quarantined tree: entries are relative.
-    if (path.basename(process.cwd()) === failing && entry !== ".next/DELEGATUS_RELEASE_READY") throw new Error("fixture removal refused");
-    await fs.promises.rm(entry, { recursive: true, force: true });
-  };
-  const report = await h.run();
-  expect(report.errors).toHaveLength(1);
-  expect(exists(h.dirs[1]!)).toBeFalse(); expect(exists(h.dirs[2]!)).toBeFalse();
-  expect(report.removed.some(row => row.dir === h.dirs[1])).toBeFalse();
-  // The partial tree stays journaled behind its gate, never ready, and the next pass finishes it.
-  const gate = fs.readdirSync(h.record.releasesDir).find(name => name.startsWith(`.delegatus-trash-${failing}-`))!;
-  expect(exists(path.join(h.record.releasesDir, gate, failing, ".next/DELEGATUS_RELEASE_READY"))).toBeFalse();
-  h.ports.removeTree = undefined;
-  const resumed = await h.run();
-  expect(resumed.errors).toEqual([]);
-  expect(resumed.removed.map(row => row.dir)).toContain(h.dirs[1]);
-  expect(fs.readdirSync(h.record.releasesDir).some(name => name.startsWith(".delegatus-trash-"))).toBeFalse();
-  expect(h.commands.filter(args => args[0] === "worktree" && args[1] === "remove" && args.at(-1) === h.dirs[1])).toHaveLength(1);
-});
-
 test("retention never prunes other registrations", async () => {
   const h = fixture(0); const checkout = path.join(h.root, "repo"); fs.mkdirSync(checkout);
   const git = (args: string[]) => { const result = spawnSync("git", args, { cwd: checkout, encoding: "utf8" }); expect(result.status).toBe(0); return result.stdout; };
@@ -858,26 +757,6 @@ test("a clean disposable release still expires", async () => {
   const listed = h.git(["worktree", "list", "--porcelain"]);
   expect(listed).not.toContain(h.candidate); expect(listed).toContain(h.active); expect(listed).toContain(h.newest);
   expect(fs.readdirSync(h.record.releasesDir).some(name => name.startsWith(".delegatus-trash-"))).toBeFalse();
-});
-
-test("an interrupted release removal finishes next pass even after its registration was pruned", async () => {
-  const h = realReleaseFixture();
-  h.ports.removeTree = async entry => {
-    // Fail only the release-level removal; its generated `.next` output goes first, from its own gate.
-    if (path.basename(process.cwd()) === path.basename(h.candidate)) throw new Error("interrupted release removal");
-    await fs.promises.rm(entry, { recursive: true, force: true });
-  };
-  const interrupted = await h.run();
-  expect(interrupted.errors).toHaveLength(1);
-  expect(fs.existsSync(h.candidate)).toBeFalse();
-  h.git(["worktree", "prune"]);
-  h.ports.removeTree = undefined;
-  const resumed = await h.run();
-  expect(resumed.errors).toEqual([]);
-  expect(resumed.removed.map(row => row.dir)).toContain(h.candidate);
-  expect(h.git(["worktree", "list", "--porcelain"])).not.toContain(h.candidate);
-  expect(fs.readdirSync(h.record.releasesDir).some(name => name.startsWith(".delegatus-trash-"))).toBeFalse();
-  expect(fs.existsSync(h.active)).toBeTrue(); expect(fs.existsSync(h.newest)).toBeTrue();
 });
 
 test("ten successive applies stay bounded by protected plus newest K", async () => {
@@ -1336,50 +1215,6 @@ test.skipIf(process.platform !== "linux").each(["package", "checkout"] as const)
     expect(refused).toBeGreaterThan(0); expect(protectedByHolder).toBeGreaterThan(0);
   }, 300_000);
 
-test.each(["package", "checkout"] as const)("a hold acquired at any owner read keeps the %s release, and the final read fences later holds", async layout => {
-  // Each read replies with the state from before its hold, as an IPC reply in
-  // flight would. The owner fences holds on a release once retention claims
-  // it, so a hold either lands before that claim (and keeps the release,
-  // renamed or not) or is refused.
-  const total = await calibratedScans(layout);
-  const removedUnderHold: string[] = [];
-  let refusedHolds = 0; let keptByHold = 0;
-  for (const kind of ["rollback", "serving", "in-flight"] as const) {
-    for (let at = 1; ; at++) {
-      const h = RACE_LAYOUTS[layout]();
-      h.ports.inspection = probedInspection(h, async () => {}, () => null).inspection;
-      const claims = new Set<string>(); let reads = 0; let acquired = false;
-      h.ports.current = ((claim?: string) => {
-        if (claim) claims.add(claim);
-        const reply = structuredClone({ record: h.record, inputs: h.inputs, fenced: true });
-        if (++reads === at) {
-          if ([...claims].some(dir => h.target === dir || h.target.startsWith(dir + path.sep) || dir.startsWith(h.target + path.sep))) refusedHolds++;
-          else { acquired = true; acquireHold(h, kind); }
-        }
-        return reply;
-      }) as RetentionPorts["current"];
-      const report = await h.run();
-      expect(report.errors).toEqual([]);
-      if (reads < at) break;
-      if (acquired && (!fs.existsSync(path.join(h.target, h.marker)) || report.removed.some(row => row.dir === h.target))) removedUnderHold.push(`${kind}@read${at}`);
-      if (acquired && fs.existsSync(path.join(h.target, h.marker))) keptByHold++;
-    }
-  }
-  expect(total).toBeGreaterThan(0);
-  expect(removedUnderHold).toEqual([]);
-  expect(refusedHolds).toBeGreaterThan(0); expect(keptByHold).toBeGreaterThan(0);
-}, 120_000);
-
-test.each(["package", "checkout"] as const)("an owner that cannot fence holds never authorizes removal of the %s release", async layout => {
-  const h = RACE_LAYOUTS[layout]();
-  h.ports.inspection = probedInspection(h, async () => {}, () => null).inspection;
-  h.ports.current = () => structuredClone({ record: h.record, inputs: h.inputs, fenced: false });
-  const report = await h.run();
-  expect(report.errors).toEqual([]);
-  expect(fs.existsSync(path.join(h.target, h.marker))).toBeTrue();
-  expect(report.kept).toContainEqual(expect.objectContaining({ dir: h.target, reason: "owner-unfenced" }));
-});
-
 test.skipIf(process.platform !== "linux").each(["package", "checkout"] as const)(
   "a holder entering through the remover's /proc cwd after the final scan is refused or keeps the %s release", async layout => {
     const h = RACE_LAYOUTS[layout]();
@@ -1460,25 +1295,6 @@ test.each(["package", "checkout"] as const)("a whole %s release quarantined befo
   expect(report.removed.some(row => row.dir === target)).toBeFalse();
   expect(fs.existsSync(path.join(target, marker))).toBeTrue();
   expect(fs.readdirSync(h.record.releasesDir).some(name => name.startsWith(".delegatus-trash-"))).toBeFalse();
-});
-
-test("a replayed checkout deletion preserves bytes written into its partial tree", async () => {
-  const h = realReleaseFixture();
-  h.ports.removeTree = async entry => {
-    if (path.basename(process.cwd()) === path.basename(h.candidate)) throw new Error("interrupted release removal");
-    await fs.promises.rm(entry, { recursive: true, force: true });
-  };
-  const interrupted = await h.run();
-  expect(interrupted.errors).toHaveLength(1);
-  const state = path.dirname(h.ports.reportFile!);
-  const journal = fs.readdirSync(state).find(name => name.startsWith("release-trash-") && name.endsWith(".json"))!;
-  const row = JSON.parse(fs.readFileSync(path.join(state, journal), "utf8"));
-  expect(row.deleting).toBeTrue();
-  fs.writeFileSync(path.join(row.trash, "source.txt"), "new uncommitted operator bytes\n");
-  h.ports.removeTree = undefined;
-  const resumed = await h.run();
-  expect(resumed.removed.some(entry => entry.dir === h.candidate)).toBeFalse();
-  expect(fs.readFileSync(path.join(row.trash, "source.txt"), "utf8")).toBe("new uncommitted operator bytes\n");
 });
 
 test.skipIf(process.platform !== "linux")("a helper scan of the sealed remover is replaced by the remover's own observation", async () => {

@@ -429,12 +429,13 @@ test("a settings row opens the settings in a dialog, over a hidden rail", async 
   expect(dom.document.querySelector("[data-fork-settings-dialog]")).not.toBeNull();
 });
 
-test("a long list is capped at fifty rows, the message search among them, and says how many more", async () => {
+test("a long list is capped at fifty rows and says how many more", async () => {
   tasks = Array.from({ length: 2000 }, (_, index) => task(String(index), { text: `Bulk item ${index}` }));
   await mount();
   await open();
   expect(options().length).toBeLessThanOrEqual(50);
-  expect(options().at(-1)!.textContent).toContain("Search");
+  /* The lite build has no message search, so no search row closes the list. */
+  expect(options().some((row) => (row.textContent ?? "").includes("Search"))).toBe(false);
   expect(dom.document.querySelector("[data-palette-more]")).not.toBeNull();
   await type("bulk");
   expect(options().length).toBeLessThanOrEqual(50);
@@ -463,12 +464,12 @@ test("the settings mode names its list once: no kind chip on the rows, a placeho
   expect(options().some((row) => row.querySelector("span.rounded-full"))).toBe(false);
 });
 
-test("nothing found says so, and the search row stays", async () => {
+test("nothing found says so, and no row is offered", async () => {
   await mount();
   await open();
   await type("qqqzzzxxx");
   expect(dom.document.querySelector("[data-palette-notice='empty']")!.textContent).toContain("qqqzzzxxx");
-  expect(options()).toHaveLength(1);
+  expect(options()).toHaveLength(0);
 });
 
 test("the palette follows the interface language", async () => {

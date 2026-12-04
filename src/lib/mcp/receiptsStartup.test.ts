@@ -11,7 +11,7 @@ afterAll(reapFixtureChildren);
 
 function fixture() {
   const sandbox = ownershipSandbox();
-  const directory = path.join(sandbox.home, ".config", "delegatus", "state");
+  const directory = path.join(sandbox.home, ".config", "delegatus-lite", "state");
   const filename = path.join(directory, "mcp-receipts.sqlite");
   fs.mkdirSync(directory, { recursive: true });
   const env: Record<string, string> = { ...sandbox.environment(), LLV_STATE_DIR: directory };

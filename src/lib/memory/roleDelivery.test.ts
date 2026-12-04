@@ -285,6 +285,8 @@ test("all production host start sites go through the declared option builders", 
   expect(callers.sort((a, b) => a.file.localeCompare(b.file))).toEqual([
     { file: "accounts/migration/provider.ts", count: 2 },
     { file: "runtime/registry.ts", count: 4 },
+    /* Reconnects a host that is already running (adopt): nothing new starts, so no rules are delivered. */
+    { file: "runtime/structuredRecovery.ts", count: 1 },
     { file: "runtime/structuredSpawn.ts", count: 4 },
   ]);
 });

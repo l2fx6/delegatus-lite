@@ -170,7 +170,7 @@ test("the audit rules are the same in both dark scopes and never reach the light
   expect(RULES.match(/--dc-hover:/g)?.length).toBe(6);
   expect(system.match(/--dc-hover:/g)?.length).toBe(3);
   expect(TOKENS).not.toContain("--dc-hover");
-  for (const sheet of ["../components/kanban/kanbanBoard.css", "../components/pipelines/pipelineBlock.css"]) {
+  for (const sheet of ["../components/kanban/kanbanBoard.css"]) {
     const uses = fs.readFileSync(path.join(import.meta.dir, sheet), "utf8").match(/var\(--dc-hover[^;]*;/g) ?? [];
     expect(uses.length).toBeGreaterThan(0);
     for (const use of uses) expect(use).toMatch(/^var\(--dc-hover, var\(--surface-(well|sunken)/);
@@ -224,7 +224,7 @@ const asSelector = (utility: string): string => `.${utility.replace(/[:/]/g, (ch
 test("no focus-visible or focus-within ring below 100 % alpha is left unmapped in either dark scope", () => {
   const rings = translucentFocusRings();
   expect(rings.size).toBeGreaterThan(10);
-  for (const utility of ["focus-visible:ring-danger/30", "focus-visible:ring-danger/50", "focus-visible:ring-warning/40", "focus-visible:ring-warning/50", "focus-within:ring-info/40"]) expect(rings.has(utility)).toBe(true);
+  for (const utility of ["focus-visible:ring-danger/30", "focus-visible:ring-danger/50", "focus-visible:ring-warning/40", "focus-within:ring-info/40"]) expect(rings.has(utility)).toBe(true);
   for (const scope of RULES.split(/(?=^\/\* `data-theme="dark"` pins)/m)) {
     for (const utility of rings) expect(scope).toContain(asSelector(utility));
   }
@@ -278,14 +278,14 @@ function translucentFocusRules(): Set<string> {
   return found;
 }
 
-test("the stage-lesson outline was 2:1 and a translucent authored focus rule is left in neither dark scope", () => {
+test("a 40 % accent outline was 2:1 and a translucent authored focus rule is left in neither dark scope", () => {
   /* 40 % accent over the dark surfaces, as the rule is drawn. */
   for (const ground of [card, canvas, raised]) {
     expect(contrast(over(accent, 0.4, ground), ground)).toBeLessThan(2.1);
     expect(contrast(accent, ground)).toBeGreaterThanOrEqual(5.3);
   }
   const rules = translucentFocusRules();
-  for (const selector of [".pblock .stage-lesson:focus-visible", ".kb .pane:focus-visible", ".kb .reader.conv:focus-visible"]) expect(rules.has(selector)).toBe(true);
+  for (const selector of [".kb .pane:focus-visible", ".kb .reader.conv:focus-visible"]) expect(rules.has(selector)).toBe(true);
   for (const scope of RULES.split(/(?=^\/\* `data-theme="dark"` pins)/m)) {
     const lines = scope.replace(/^ +/gm, "");
     for (const selector of rules) {

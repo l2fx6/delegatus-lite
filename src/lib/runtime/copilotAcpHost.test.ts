@@ -408,7 +408,7 @@ describe("CopilotAcpHost", () => {
     const viewer = await writtenViewerConfig({ ...dockerShape(), env: { LLV_MCP_TRANSPORT: "" } });
     expect(viewer).toEqual({
       type: "http",
-      url: "http://127.0.0.1:8898/api/mcp",
+      url: "http://127.0.0.1:8890/api/mcp",
       headers: { [VIEWER_SPAWN_CAPABILITY_HEADER]: "c".repeat(43) },
       tools: ["*"],
     });

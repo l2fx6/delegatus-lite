@@ -153,7 +153,8 @@ async function fixture(native = false, passBudgetMs = STRUCTURED_DELIVERY_TIMING
     setSystemTime();
   };
   try {
-    await new Promise<void>((resolve, reject) => { server.once("listening", resolve); server.once("error", reject); });
+    // The fixture awaits engine health after serving, so listening may already have fired.
+    if (!server.listening) await new Promise<void>((resolve, reject) => { server.once("listening", resolve); server.once("error", reject); });
     await bindStructuredDeliveryQueue([{ key, host }], { registry, client, progress,
       watchdogIntervalMs: 0, settlementSweepMs: 0, hostlessSettleIntervalMs: 0,
       queueTiming: { ...STRUCTURED_DELIVERY_TIMING, passBudgetMs, now: () => now } });

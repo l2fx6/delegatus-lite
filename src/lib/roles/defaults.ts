@@ -146,7 +146,7 @@ export const BUILDER_WORK_RULES = [TESTS_RULES, COMMAND_RULES, SHARED_PATHS_RULE
    the tools behind working rules 3, 4, 7 and 16. The stage wrapper carries
    all of it; the spawn line carries the earlier-answers sentence, since a
    spawned agent asks through its Verdict line and has no stage scratch. */
-export const EARLIER_ANSWERS_MECHANICS = "Earlier answers (rule 3): run a few search_transcripts and search_memory queries in different phrasings, project-scoped first, then unscoped; open transcript hits with conversation_messages at their transcript path and memory hits with search_memory by id. Build, test and probe under $TMPDIR. Keep prototype and report screenshots, frames and videos under $LLV_EVIDENCE_DIR; that folder survives retention.";
+export const EARLIER_ANSWERS_MECHANICS = "Earlier answers (rule 3): run a few search_memory queries in different phrasings, project-scoped first, then unscoped, and open hits with search_memory by id; read earlier conversations of this project with list_conversations and conversation_messages. Build, test and probe under $TMPDIR. Keep prototype and report screenshots, frames and videos under $LLV_EVIDENCE_DIR; that folder survives retention.";
 export const DELEGATUS_MECHANICS = `Delegatus mechanics. ${EARLIER_ANSWERS_MECHANICS} Asking (rules 4 and 7): your way to ask is the verdict needs_decision. Scratch: $TMPDIR is this stage's own scratch directory and is removed when the stage settles; export, build, test and probe there, never in the live worktree, never against the operator's running Delegatus, never in a directory you name under /tmp or /var/tmp.`;
 
 /** What an orchestrator launched without the mandate (a child spawn, a

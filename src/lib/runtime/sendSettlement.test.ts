@@ -2739,15 +2739,6 @@ test("retained cold uncertain sends still mirror late delivered receipts", async
       phaseHistory: [...before.phaseHistory!.slice(1), { phase: "delivered", reason: null, at: new Date(clock).toISOString() }],
       phaseHistoryDropped: before.phaseHistoryDropped! + 1 });
     expect(record.phaseHistory).toHaveLength(DELIVERY_PHASE_HISTORY_LIMIT);
-    const report = spawnSync(process.execPath, ["scripts/delivery-phase-report.ts",
-      "--since", new Date(Date.parse(before.ingressAt!) - 1).toISOString(),
-      "--until", new Date(clock + 1).toISOString()], {
-      cwd: process.cwd(), env: { ...process.env, LLV_STATE_DIR: path.dirname(filename), LLV_STATE_OWNER: "" },
-      encoding: "utf8", timeout: 10_000,
-    });
-    expect(report.status).toBe(0);
-    const echoToConfirmation = (clock - Date.parse(before.engineEchoAt!)).toFixed(1);
-    expect(report.stdout).toContain(`total:echo-to-confirmation\t-\t1\t${echoToConfirmation}\t${echoToConfirmation}`);
     expect(active.journal.effectBatch(100)).toEqual(effectsBefore);
     expect(active.journal.operationResult(operationId)?.receipt.status).toBe("uncertain");
     // A second sweep must neither repeat the terminal phase nor schedule a send.

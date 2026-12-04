@@ -152,6 +152,7 @@ test("two independent processes racing identical coordinates under one revision 
     import fs from "node:fs";
     import { viewerMcpBindings } from "./src/lib/mcp/bindings";
     import { createMcpToolService, createViewerMcpServer, SqliteMcpReceiptStore } from "./src/lib/mcp/server";
+    import { agentRegistry } from "./src/lib/agent/registry";
     import type { TaskWithRevision } from "@/lib/tasks/revision";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
     import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -161,6 +162,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
     const client = new Client({ name: "race", version: "1" });
     const [a,b] = InMemoryTransport.createLinkedPair();
     await Promise.all([client.connect(a), server.connect(b)]);
+    // Open the agent registry (its startup schema step takes the writer lock)
+    // before the gate, so the race is the task write alone.
+    agentRegistry();
     fs.writeFileSync(process.env.POSITION_RACE_READY!, "ready");
     while (!fs.existsSync(process.env.POSITION_RACE_GATE!)) await Bun.sleep(5);
     // Keep task timestamps fixed while lease deadlines use the real clock.
@@ -169,23 +173,28 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
     console.log(JSON.stringify(result.structuredContent));
     await client.close(); await server.close(); store.close();
   `;
-  const children = [0, 1].map(index => {
+  const deadline = Date.now() + 15000;
+  /* Started one after the other: each opens the registry before it reports
+     ready, and two opens at once would race the registry's startup step. */
+  const children: { child: ReturnType<typeof Bun.spawn>; ready: string }[] = [];
+  for (const index of [0, 1]) {
     const ready = path.join(sandbox, `race-ready-${index}`);
     const child = Bun.spawn([process.execPath, "-e", script], { cwd: process.cwd(), env: { ...process.env,
       LLV_STAGING: "1",
       POSITION_RACE_ARGS: JSON.stringify({ clientRequestId: `race-${index}`, taskId: created.task.id, expectedProject: "fixture-project", expectedRevision: created.task.revision, pos: { x: 1, y: 1 } }),
       POSITION_RACE_RECEIPTS: path.join(sandbox, `race-${index}.sqlite`), POSITION_RACE_READY: ready, POSITION_RACE_GATE: gate,
     }, stdout: "pipe", stderr: "pipe" });
-    return { child, ready };
-  });
-  const deadline = Date.now() + 15000;
-  while (!children.every(c => fs.existsSync(c.ready)) && Date.now() < deadline) await Bun.sleep(10);
+    children.push({ child, ready });
+    while (!fs.existsSync(ready) && Date.now() < deadline) await Bun.sleep(10);
+  }
   fs.writeFileSync(gate, "go");
   const observations = await Promise.all(children.map(({ child }) => Promise.all([
-    child.exited, new Response(child.stdout).text(), new Response(child.stderr).text(),
+    child.exited, new Response(child.stdout as ReadableStream).text(), new Response(child.stderr as ReadableStream).text(),
   ])));
   const results = observations.map(([code, output, error]) => {
-    expect([code, error]).toEqual([0, ""]);
+    /* A lease release that meets the other writer is left to expire and says so; that is contention, not a failure. */
+    const diagnostics = error.split("\n").filter(line => line && !line.startsWith("[state lease] abandoned ")).join("\n");
+    expect([code, diagnostics]).toEqual([0, ""]);
     return JSON.parse(output);
   });
   expect(results.filter(r => r.ok)).toHaveLength(1);
