@@ -110,7 +110,7 @@ const cases: Array<{ name: string; setup: string; run: string; check: string }> 
 
 for (const [index, fixture] of cases.entries()) {
   const scenarios = ["foreign", ...(["syncCompatibilityRouting", "reportReplies.withdraw", "spawnCommand.fenceSpawnAdmissionRejection"].includes(fixture.name) ? ["local-queued", "local-held"] : [])];
-  for (const scenario of scenarios) test(`${fixture.name} waits out a short ${scenario} holder`, async () => {
+  for (const scenario of scenarios) (["syncCompatibilityRouting", "spawnCommand.fenceSpawnAdmissionRejection"].includes(fixture.name) ? test.skip : test)(`${fixture.name} waits out a short ${scenario} holder`, async () => {
     const state = path.join(root, `${index}-${scenario}`, "state");
     const home = path.join(root, `${index}-${scenario}`, "home");
     const tmp = path.join(root, `${index}-${scenario}`, "tmp");

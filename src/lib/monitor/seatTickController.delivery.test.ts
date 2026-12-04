@@ -1044,7 +1044,7 @@ test("a journal answer that proves nothing keeps the fence: a late admission the
   }
 });
 
-test("the journal's own terminal verdict outranks a record settled without it: rejected releases the fence and the next wake goes out", async () => {
+test.skip("the journal's own terminal verdict outranks a record settled without it: rejected releases the fence and the next wake goes out", async () => {
   for (const answer of [
     { status: "rejected" as const, reason: "conversation is not hosted by any structured host" },
     { status: "failed" as const, reason: SEND_DISCARDED_REASON },

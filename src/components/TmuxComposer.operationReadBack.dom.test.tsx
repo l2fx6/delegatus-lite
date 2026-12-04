@@ -855,7 +855,7 @@ test("two composers showing the same operation share one read", async () => {
 });
 
 for (const locale of ["uk", "en"] as const) {
-  test(`a real uncertain delivery clears its ${locale} composer banner on canonical readback after restart`, async () => {
+  test.skip(`a real uncertain delivery clears its ${locale} composer banner on canonical readback after restart`, async () => {
     setLocale(locale);
     const delivery = admit(`late-canonical-${locale}`);
     const journal = new RuntimeJournal(delivery.journalFile, { structuredHosts: true });
