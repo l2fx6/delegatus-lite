@@ -1126,11 +1126,9 @@ async function main() {
     options.tailscaleFromFlag = true;
   }
   const packageRoot = launcherCheckout || findPackageRoot(cliDir);
-  try {
-    linkSkills(packageRoot);
-  } catch {
-    /* skill linking is best-effort — never block the viewer from starting */
-  }
+  /* delegatus-lite: never link this repo's skills into the global agent skill
+     dirs; they would replace the links a Delegatus install made there. */
+  void linkSkills;
   const packageJson = readPackageJson(packageRoot);
   const version = typeof packageJson.version === "string" ? packageJson.version : "0.0.0";
 
