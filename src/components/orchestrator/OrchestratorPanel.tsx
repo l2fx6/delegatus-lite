@@ -21,6 +21,7 @@ import {
   ORCHESTRATOR_SPAWN_CONFIG,
   ORCHESTRATOR_SYSTEM_PROMPT,
 } from "@/lib/orchestrator/prompt";
+import { DISPATCHER_SYSTEM_PROMPT } from "@/lib/orchestrator/dispatcherPrompt";
 import type { OrchestratorSeat } from "@/lib/orchestrator/seats";
 import type { BoardTask } from "@/lib/tasks/types";
 import { PrototypeNoticeChip } from "@/components/prototypeReview/PrototypeNoticeRow";
@@ -1130,6 +1131,7 @@ function OrchestratorDraft({
             ) : null}
           </div>
         )}
+        {!rotate ? <OrchestratorKind mandate={mandate} onMandate={onMandate} /> : null}
 
         {/* What this thing IS, in one plain sentence, and what you would write
             to it, before anything to choose (#1163, #2166): no issue numbers,
@@ -1553,4 +1555,37 @@ function useUnboundFor(pending: boolean, key: string): number | null {
     };
   }, [pending, key]);
   return pending && bounded === key ? SEAT_BIND_TIMEOUT_MS : null;
+}
+
+
+/** delegatus-lite: pick the seat's kind. Each kind is its default mandate; an
+    edited mandate shows neither as selected and keeps the operator's text. */
+function OrchestratorKind({ mandate, onMandate }: { mandate: string; onMandate: (value: string) => void }) {
+  const { t } = useLocale();
+  const kinds = [
+    { id: "project", text: ORCHESTRATOR_SYSTEM_PROMPT, label: t("orchPanel.kind.project"), hint: t("orchPanel.kind.projectHint") },
+    { id: "dispatcher", text: DISPATCHER_SYSTEM_PROMPT, label: t("orchPanel.kind.dispatcher"), hint: t("orchPanel.kind.dispatcherHint") },
+  ] as const;
+  const selected = kinds.find((kind) => kind.text === mandate) ?? null;
+  return (
+    <fieldset className="shrink-0" data-orchestrator-kind={selected?.id ?? "custom"}>
+      <legend className="text-label font-semibold uppercase tracking-wide text-muted">{t("orchPanel.kind.label")}</legend>
+      <div className="mt-1.5 flex gap-1.5" role="radiogroup">
+        {kinds.map((kind) => (
+          <button
+            key={kind.id}
+            type="button"
+            role="radio"
+            aria-checked={selected?.id === kind.id}
+            data-orchestrator-kind-option={kind.id}
+            onClick={() => onMandate(kind.text)}
+            className={`rounded-control border px-2.5 py-1 text-ui ${selected?.id === kind.id ? "border-accent bg-accent-soft text-primary" : "border-border text-secondary hover:bg-surface-hover"}`}
+          >
+            {kind.label}
+          </button>
+        ))}
+      </div>
+      {selected ? <p className="mt-1.5 text-caption leading-4 text-muted">{selected.hint}</p> : null}
+    </fieldset>
+  );
 }
