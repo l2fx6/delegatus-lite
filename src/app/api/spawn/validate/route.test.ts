@@ -10,7 +10,7 @@ import { AgentRegistry } from "@/lib/agent/registry";
 import { ensureOperatorSpawnCapability } from "@/lib/agent/operatorCapability";
 import { FENCES_SOURCE } from "@/lib/accounts/accountsStore";
 import { seedAccountSource } from "@/lib/accounts/accountsStoreFixture";
-import { readSpawnAdmissionFence } from "@/lib/agent/spawnAdmission";
+import { readSpawnAdmissionFence, SPAWN_RECOVERY_CLOSE_HEADER, SPAWN_RECOVERY_CLOSED_REASON } from "@/lib/agent/spawnAdmission";
 import { VIEWER_SPAWN_CAPABILITY_HEADER } from "@/lib/agent/spawnPolicy";
 import type { RuntimeHostClient } from "@/lib/runtime/client";
 
@@ -165,6 +165,41 @@ test("an admissible validation result leaves the key unfenced", async () => {
 
   expect(await response.json()).toEqual({ admissible: true, fenced: false });
   expect(readSpawnAdmissionFence(clientAttemptId)).toBeNull();
+});
+
+test("a recovery probe closes an admissible key that no launch reserved, and never one a launch owns", async () => {
+  const cwd = path.join(sandbox, "recovery-close-dir");
+  fs.mkdirSync(cwd, { recursive: true });
+  const store = new AgentRegistry(path.join(sandbox, `registry-${crypto.randomUUID()}.json`), undefined, undefined, { sqliteMode: "off" });
+  const body = (clientAttemptId: string) => ({
+    title: "Confirmed deployer",
+    role: "deployer",
+    roleParams: { sha: "e".repeat(40), pr: "26" },
+    confirm: "deploy",
+    cwd,
+    ["prompt"]: "launch the dev deployer",
+    clientAttemptId,
+  });
+  const recovery = { [SPAWN_RECOVERY_CLOSE_HEADER]: "1" };
+
+  const closed = await POST.withDependencies(request(body("spawn_recovery_close_1"), recovery), { registry: () => store });
+  expect(await closed.json()).toEqual({ admissible: false, fenced: true, reason: SPAWN_RECOVERY_CLOSED_REASON, status: 409 });
+  expect(readSpawnAdmissionFence("spawn_recovery_close_1")).toMatchObject({ status: 409, error: SPAWN_RECOVERY_CLOSED_REASON });
+
+  const owned = "spawn_recovery_close_owned_1";
+  const begun = store.beginSpawnRequest({
+    engine: "codex",
+    cwd,
+    clientAttemptId: owned,
+    requestDigest: "f".repeat(64),
+    launchProfile: { title: "Owned launch" },
+    origin: { kind: "operator" },
+  });
+  if (begun.kind !== "created") throw new Error("expected an owned-launch fixture");
+  const kept = await POST.withDependencies(request(body(owned), recovery), { registry: () => store });
+  expect(await kept.json()).toMatchObject({ admissible: false, fenced: false, status: 409 });
+  expect(readSpawnAdmissionFence(owned)).toBeNull();
+  expect(store.spawnReceiptForClientAttempt(owned)?.launchId).toBe(begun.receipt.launchId);
 });
 
 test("an unauthenticated agent refusal does not burn its downstream key", async () => {

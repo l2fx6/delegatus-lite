@@ -14,7 +14,7 @@ import {
 import { resolveSpawnRole } from "@/lib/roles/registry";
 import { spawnSizingRefusal, type Briefer } from "@/lib/roles/sizing";
 import { conversationRuntime } from "@/lib/agent/conversationRuntime";
-import { spawnTaskProjectError } from "@/lib/agent/spawnAdmission";
+import { SPAWN_RECOVERY_CLOSE_HEADER, SPAWN_RECOVERY_CLOSED_REASON, spawnTaskProjectError } from "@/lib/agent/spawnAdmission";
 import { rejectCrossOrigin } from "@/lib/sameOrigin";
 import { prepareAgentRegistry } from "./registry";
 
@@ -35,15 +35,17 @@ async function refusal(
   body: Record<string, unknown>,
   reason: string,
   dependencies: SpawnValidationDependencies,
+  status = 400,
 ): Promise<NextResponse> {
-  const fence = await fenceSpawnAdmissionRejection(body, 400, reason, dependencies);
+  const fence = await fenceSpawnAdmissionRejection(body, status, reason, dependencies);
   return NextResponse.json({
     admissible: false,
     fenced: fence?.kind === "fenced",
     reason,
-    status: 400,
+    status,
   });
 }
+
 
 /** Validate the role admission that can strand an MCP spawn claim. A refusal
     is useful to recovery only after the shared downstream fence is written. */
@@ -105,6 +107,16 @@ export async function executeSpawnAdmissionValidation(
 
   const taskError = spawnTaskProjectError(body.taskId, typeof body.cwd === "string" ? body.cwd.trim() : "");
   if (taskError) return NextResponse.json({ admissible: false, fenced: false, reason: taskError, status: 400 });
+
+  /* Original-key recovery of an attempt whose dispatch failed before it
+     reserved anything (a credential store that could not be read, an account
+     refusal) finds no receipt and no fence, and an admissible request writes
+     neither, so the key stayed unknown for ever. Recovery closes it with the
+     same compare-and-set fence: it lands only while no receipt owns the key,
+     and a late reservation of this key is refused under the same lock. */
+  if (req.headers.get(SPAWN_RECOVERY_CLOSE_HEADER) === "1") {
+    return refusal(body, SPAWN_RECOVERY_CLOSED_REASON, dependencies, 409);
+  }
 
   return NextResponse.json({ admissible: true, fenced: false });
 }
