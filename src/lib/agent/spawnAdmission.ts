@@ -71,6 +71,11 @@ export interface SpawnRejection {
     fence is deliberately separate from SpawnReceipt: it prevents a late
     reservation for the same downstream key while keeping launch-receipt counts
     truthful at zero. */
+/** Sent by original-key recovery only: an admissible attempt that reserved no
+    launch is closed with its request-bound fence instead of staying unknown. */
+export const SPAWN_RECOVERY_CLOSE_HEADER = "x-llv-spawn-recovery-close";
+export const SPAWN_RECOVERY_CLOSED_REASON = "original-key recovery closed this attempt: no launch was reserved under its key, so it never ran; start the work again under a new clientRequestId";
+
 export interface SpawnAdmissionFence {
   version: 1;
   clientAttemptId: string;

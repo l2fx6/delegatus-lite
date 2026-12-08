@@ -196,7 +196,7 @@ import { FileTransactionBusyError } from "@/lib/state/fileTransaction";
 import { changeRoleMapping, loadRoleRegistrySnapshotOrDefaults, parseRoleMappingPatch, RoleStoreError, type RoleMappingChange } from "@/lib/roles/store";
 import { conversationRuntime } from "@/lib/agent/conversationRuntime";
 import type { RoleDefinition, RoleParameter } from "@/lib/roles/types";
-import { conversationAgentRole, isSpawnDeniedRole, readSpawnAdmissionFence, reviewerOriginSpawnGuidance, spawnTaskProjectError, type SpawnAdmissionFence } from "@/lib/agent/spawnAdmission";
+import { conversationAgentRole, isSpawnDeniedRole, readSpawnAdmissionFence, reviewerOriginSpawnGuidance, SPAWN_RECOVERY_CLOSE_HEADER, spawnTaskProjectError, type SpawnAdmissionFence } from "@/lib/agent/spawnAdmission";
 import type { RuntimeHostRequestHealth } from "@/lib/runtime/client";
 import type { ViewerDeploymentStatus, ViewerDeploymentSummary } from "@/lib/runtime/contracts";
 import { messageOriginRole, type MessageOrigin } from "@/lib/runtime/messageOrigin";
@@ -1425,10 +1425,12 @@ export const productionDomainDependencies: ViewerMcpDomainDependencies = {
     return curatorRecoveryGuard(conversationId ?? "");
   },
   readSpawnAdmissionFence,
+  /* Its one caller is original-key recovery, which asks the validator to
+     close an admissible attempt that reserved no launch (see recoverSpawn). */
   validateSpawnAdmission: (body, context) => productionViewerControlDependencies().post(
     "/api/spawn/validate",
     body,
-    spawnControlHeaders(),
+    { ...spawnControlHeaders(), [SPAWN_RECOVERY_CLOSE_HEADER]: "1" },
     context,
   ),
   recoveryPredecessors: productionRecoveryPredecessors,

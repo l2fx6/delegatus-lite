@@ -9,7 +9,8 @@ import { isAgentInitiatedSpawn, spawnLineageSelectorForCaller } from "@/app/api/
 import { POST as spawnAdmissionPost } from "@/app/api/spawn/validate/route";
 import { executeSpawnAdmissionValidation } from "@/lib/agent/spawnAdmissionValidation";
 import { AgentRegistry } from "@/lib/agent/registry";
-import { readSpawnAdmissionFence } from "@/lib/agent/spawnAdmission";
+import { readSpawnAdmissionFence, SPAWN_RECOVERY_CLOSE_HEADER, SPAWN_RECOVERY_CLOSED_REASON } from "@/lib/agent/spawnAdmission";
+import { ClaudeCredentialUnavailableError } from "@/lib/accounts/spawnHealth";
 import { VIEWER_SPAWN_CAPABILITY_HEADER } from "@/lib/agent/spawnPolicy";
 import { executeSpawnRequest, type SpawnCommandDependencies } from "@/lib/agent/spawnCommand";
 import { resolveSpawnLineage } from "@/lib/agent/spawnParent";
@@ -397,7 +398,7 @@ test("production recovery probes the exported validate route over HTTP with the 
   const cwd = path.join(sandbox, "http-probe-dir");
   fs.mkdirSync(cwd, { recursive: true });
   const registry = new AgentRegistry(path.join(sandbox, `registry-${crypto.randomUUID()}.json`), undefined, undefined, { sqliteMode: "off" });
-  const requests: { pathname: string; capability: string | null }[] = [];
+  const requests: { pathname: string; capability: string | null; recoveryClose: string | null }[] = [];
   const viewer = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -405,6 +406,7 @@ test("production recovery probes the exported validate route over HTTP with the 
       requests.push({
         pathname: new URL(request.url).pathname,
         capability: request.headers.get(VIEWER_SPAWN_CAPABILITY_HEADER),
+        recoveryClose: request.headers.get(SPAWN_RECOVERY_CLOSE_HEADER),
       });
       return spawnAdmissionPost.withDependencies(
         new NextRequest(request),
@@ -435,7 +437,7 @@ test("production recovery probes the exported validate route over HTTP with the 
     const recovered = await tools.spawn_agent!.recover(binding, { legacy: false, args });
     expect(recovered).toMatchObject({ outcome: "not-executed", evidence: "spawn-admission-fence" });
     expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({ pathname: "/api/spawn/validate", capability: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/) });
+    expect(requests[0]).toMatchObject({ pathname: "/api/spawn/validate", capability: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/), recoveryClose: "1" });
     expect(readSpawnAdmissionFence(binding.downstreamKey)).toMatchObject({ status: 400 });
   } finally {
     viewer.stop(true);
@@ -665,4 +667,110 @@ test.each(["owner", "cwd", "prompt", "authority"])("spawn recovery identifies a 
   } finally {
     registry.close();
   }
+});
+
+/* A dispatch that fails before /api/spawn reserves anything (here the Claude
+   credential store could not be read) leaves no launch receipt and no fence,
+   and the request itself is admissible. Recovery used to answer `unknown` for
+   that key for ever, so the caller could neither retry it nor start again.
+   The recovery probe now closes the key with its request-bound fence. */
+function closingDomainDependencies(registry: AgentRegistry): ViewerMcpDomainDependencies {
+  return {
+    ...domainDependencies(registry, false),
+    validateSpawnAdmission: async (body: Record<string, unknown>) => {
+      const response = await executeSpawnAdmissionValidation(
+        routeRequest("/api/spawn/validate", body, { [SPAWN_RECOVERY_CLOSE_HEADER]: "1" }),
+        { registry: () => registry },
+      );
+      return await response.json() as Record<string, unknown>;
+    },
+  } as ViewerMcpDomainDependencies;
+}
+
+function admissibleArgs(clientRequestId: string, cwd: string): Record<string, unknown> {
+  return { ...spawnArgs(clientRequestId, cwd), confirm: "deploy", title: "Admissible deployer integration" };
+}
+
+test("a launch refused before reservation recovers to NOT_EXECUTED and its key stays closed", async () => {
+  const cwd = path.join(sandbox, "credential-refusal-dir");
+  fs.mkdirSync(cwd, { recursive: true });
+  const registry = new AgentRegistry(path.join(sandbox, `registry-${crypto.randomUUID()}.json`), undefined, undefined, { sqliteMode: "off" });
+  const unreadable: SpawnCommandDependencies = {
+    ...spawnDependencies(registry, cwd),
+    resolveHealthySpawnAccount: async () => { throw new ClaudeCredentialUnavailableError(); },
+  };
+  const dispatched: Record<string, unknown>[] = [];
+  const control = routeControl(unreadable, { count: 0 });
+  const recording: ViewerControlDependencies = {
+    ...control,
+    dispatch: async (pathname, body, headers, context) => {
+      dispatched.push(body);
+      return control.dispatch!(pathname, body, headers, context);
+    },
+  };
+  const store = new MemoryMcpReceiptStore();
+  const live = service(registry, store, recording, closingDomainDependencies(registry));
+  const args = admissibleArgs("spawn_credential_refusal_1", cwd);
+
+  const answer = await live.callTool("spawn_agent", args);
+  expect(answer).toMatchObject({
+    ok: false,
+    code: "not_executed",
+    details: { outcome: "not-executed", evidence: "spawn-admission-fence", nextAction: "new-request-permitted" },
+  });
+  expect(dispatched).toHaveLength(1);
+  expect(registry.readOnlySnapshot().receipts).toEqual({});
+  const downstreamKey = "mcp_spawn_" + crypto.createHash("sha256").update(String(args.clientRequestId)).digest("hex");
+  expect(readSpawnAdmissionFence(downstreamKey)).toMatchObject({ status: 409, error: SPAWN_RECOVERY_CLOSED_REASON });
+
+  /* The same key replays its closed answer without dispatching again. */
+  expect(await live.callTool("spawn_agent", args)).toMatchObject({ ok: false, code: "not_executed", replayed: true });
+  expect(dispatched).toHaveLength(1);
+
+  /* A late copy of the original dispatch, now with healthy credentials, is
+     refused at reservation: the closed key can never start an agent. */
+  const late = await executeSpawnRequest(routeRequest("/api/spawn", dispatched[0]!), spawnDependencies(registry, cwd));
+  expect({ status: late.status, code: (await late.json() as Record<string, unknown>).code }).toEqual({ status: 409, code: "spawn_admission_refused" });
+  expect(registry.readOnlySnapshot().receipts).toEqual({});
+});
+
+test("recovery closes a stranded admissible claim, and a reserved launch wins over the closing probe", async () => {
+  const cwd = path.join(sandbox, "stranded-admissible-dir");
+  fs.mkdirSync(cwd, { recursive: true });
+  const registry = new AgentRegistry(path.join(sandbox, `registry-${crypto.randomUUID()}.json`), undefined, undefined, { sqliteMode: "off" });
+  const tools = viewerMcpRecoverableTools(closingDomainDependencies(registry));
+  const bindingFor = async (args: Record<string, unknown>): Promise<McpRequestBinding> => ({
+    ...await tools.spawn_agent!.bind(args),
+    version: 1,
+    toolName: "spawn_agent",
+    clientRequestId: String(args.clientRequestId),
+    owner: { pid: process.pid, startIdentity: null },
+    claimedAt: new Date().toISOString(),
+  });
+
+  const stranded = admissibleArgs("spawn_stranded_admissible_1", cwd);
+  const strandedBinding = await bindingFor(stranded);
+  expect(await tools.spawn_agent!.recover(strandedBinding, { legacy: false, args: stranded })).toMatchObject({
+    outcome: "not-executed",
+    evidence: "spawn-admission-fence",
+    reason: SPAWN_RECOVERY_CLOSED_REASON,
+  });
+  expect(readSpawnAdmissionFence(strandedBinding.downstreamKey)).toMatchObject({ status: 409 });
+
+  /* A key that a launch receipt already owns is never fenced by recovery. */
+  const reserved = admissibleArgs("spawn_reserved_admissible_1", cwd);
+  const reservedBinding = await bindingFor(reserved);
+  const begun = registry.beginSpawnRequest({
+    engine: "codex",
+    cwd,
+    clientAttemptId: reservedBinding.downstreamKey,
+    requestDigest: "d".repeat(64),
+    launchProfile: { title: "Reserved launch" },
+    origin: { kind: "operator" },
+  });
+  if (begun.kind !== "created") throw new Error("expected a reserved-launch fixture");
+  const read = await tools.spawn_agent!.recover(reservedBinding, { legacy: false, args: reserved });
+  expect(read.outcome).not.toBe("not-executed");
+  expect(readSpawnAdmissionFence(reservedBinding.downstreamKey)).toBeNull();
+  expect(registry.spawnReceiptForClientAttempt(reservedBinding.downstreamKey)?.launchId).toBe(begun.receipt.launchId);
 });
