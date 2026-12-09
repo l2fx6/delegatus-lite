@@ -73,16 +73,17 @@ test("startup retirement waits for every pending mutation, including a failed on
   expect((await results).map(result => result.status)).toEqual(["rejected", "rejected"]);
 });
 
-test("the release owner starts auto-update and the «Готово» sweep with the other controllers", async () => {
+test("the release owner starts spawn notices independently of account migration and pipelines", async () => {
   const started: string[] = [];
   await startCurrentReleaseControllers({ LLV_ACCOUNT_CONTROLLER_DISABLED: "1" }, {
     loadAccountMigrationController: async () => ({ startAccountMigrationController: async () => {} }),
     loadSelfUpdateAuto: async () => ({ startSelfUpdateAuto: () => { started.push("auto"); } }),
     loadCloudEnvironmentController: async () => ({ startCloudEnvironmentController: () => { started.push("cloud"); } }),
+    loadSpawnNoticeController: async () => ({ startSpawnNoticeController: () => { started.push("notices"); } }),
     loadLinkedBoardSync: async () => ({ startLinkedBoardSync: () => { started.push("boards"); } }),
     loadDoneSweep: async () => ({ startDoneSweep: () => { started.push("done"); } }),
   });
-  expect(started).toEqual(["auto", "cloud", "boards", "done"]);
+  expect(started).toEqual(["auto", "cloud", "notices", "boards", "done"]);
 });
 
 test.each([true, false])("pressure observation starts independently of cleanup with cleanup loader succeeds=%s", async succeeds => {
@@ -93,6 +94,20 @@ test.each([true, false])("pressure observation starts independently of cleanup w
     loadTempSweep: async () => { if (!succeeds) throw new Error("cleanup unavailable"); return { startTempSweep: () => { started.push("temp"); } }; },
   });
   expect(started).toEqual(succeeds ? ["pressure", "temp"] : ["pressure"]);
+});
+
+test("a failed notice controller import is reported and leaves other controllers available", async () => {
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  let started = false;
+  try {
+    await startCurrentReleaseControllers({ LLV_ACCOUNT_CONTROLLER_DISABLED: "1" }, {
+      loadAccountMigrationController: async () => ({ startAccountMigrationController: async () => {} }),
+      loadSpawnNoticeController: async () => { throw new Error("unavailable"); },
+      loadDoneSweep: async () => ({ startDoneSweep: () => { started = true; } }),
+    });
+    expect(started).toBe(true);
+    expect(errors).toHaveBeenCalledWith("[spawn notice] controller start failed", "Error");
+  } finally { errors.mockRestore(); }
 });
 
 test("an auto-update loader failure leaves the other controllers running", async () => {

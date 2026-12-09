@@ -92,6 +92,7 @@ interface CurrentReleaseControllerLoaders {
   loadStructuredHostRetirement?: () => Promise<{ startStructuredHostRetirement: () => void }>;
   /** Optional for the same reason. */
   loadSeatTick?: () => Promise<{ startSeatTick: () => boolean }>;
+  loadSpawnNoticeController?: () => Promise<{ startSpawnNoticeController: () => void }>;
   /** Optional for the same reason. */
   loadDeputySweep?: () => Promise<{ startDeputySweep: () => void }>;
   /** Optional for the same reason. */
@@ -324,6 +325,7 @@ export async function startCurrentReleaseControllers(
     loadAccountMigrationController: () => import("@/lib/accounts/migration/controller"),
     loadStructuredHostRetirement: () => import("@/lib/runtime/structuredHostRetirement"),
     loadSeatTick: () => import("@/lib/monitor/seatTickController"),
+    loadSpawnNoticeController: () => import("@/lib/spawnNotice/controller"),
     loadTempSweep: () => import("@/lib/tempSweep"),
     loadDiskPressureWatch: () => import("@/lib/state/diskPressureWatch"),
     loadTurboSweep: () => import("@/lib/monitor/turboRuntime"),
@@ -363,6 +365,12 @@ export async function startCurrentReleaseControllers(
   }
   try { (await loaders.loadCloudEnvironmentController?.())?.startCloudEnvironmentController(); }
   catch { console.error("[cloud environments] preparation controller unavailable"); }
+  // Completion notices belong to ordinary spawns, including installs without pipelines.
+  try {
+    (await loaders.loadSpawnNoticeController?.())?.startSpawnNoticeController();
+  } catch (error) {
+    console.error("[spawn notice] controller start failed", error instanceof Error ? error.name : "unknown");
+  }
   /* Automatic structured host retirement (#747). It belongs to the release
      that owns traffic for a stronger reason than the others: ownership of a
      host and its live transports are process-scoped state of the process that

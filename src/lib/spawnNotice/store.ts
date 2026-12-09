@@ -69,6 +69,9 @@ export interface SpawnNoticeAttempt {
   turnIds: string[];
   attempts: number;
   firstAttemptAt: string;
+  /** Earliest retry of this exact saved send. Absent in legacy records,
+      whose first attempt time supplies the initial retry deadline. */
+  nextAttemptAt?: string;
 }
 
 export interface SpawnNoticeChild {

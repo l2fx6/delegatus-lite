@@ -1,6 +1,8 @@
 import { currentSeat } from "@/lib/orchestrator/seatChannel";
 import { lookupOriginalSend, resolveSendReceipt, SEND_SEAT_REVOKED_REASON } from "@/lib/runtime/sendSettlement";
 import fs from "node:fs";
+import { viewerReleaseOwnsTraffic } from "@/lib/viewerReleaseTraffic";
+import { withViewerOperation } from "@/lib/viewerLoopMonitor";
 
 import type { ViewerConversationId } from "@/lib/accounts/migration/contracts";
 import { conversationProjectKey } from "@/lib/accounts/conversationProject";
@@ -202,6 +204,7 @@ function productionPorts(): SpawnNoticeSweepPorts {
         if (receipt?.state === "delivered") return { ok: true, operationId: receipt.operationId };
         if (!receipt || receipt.state === "in-flight") return { ok: false, error: "notice awaits its delivery receipt", uncertain: true };
       }
+      assertNoticeAuthority();
       const outcome = await deliverConversationMessage(request);
       if (outcome.ok) {
         if (!outcome.operationId) return { ok: true, operationId: null };
@@ -224,13 +227,25 @@ const scheduleHost = globalThis as typeof globalThis & {
   __llvSpawnNoticePrunedAt?: number;
 };
 
-/** Fire-and-forget, one pass at a time: the pipeline controller calls it on
-    every cycle, which the runtime host's `turn-ended` signal and the 30 s
-    watchdog both start. */
-export function scheduleSpawnNoticeSweep(ports: SpawnNoticeSweepPorts = productionPorts()): void {
-  if (scheduleHost.__llvSpawnNoticeRunning) return;
-  const run = sweepSpawnNotices(ports)
+function assertNoticeAuthority(current = viewerReleaseOwnsTraffic): void {
+  if (!current()) throw new Error("spawn notice lost release authority");
+}
+
+/** One pass at a time, shared by all bundles. Check authority again at each
+    write/send: a child or receipt read can outlive the serving release. */
+export function scheduleSpawnNoticeSweep(ports: SpawnNoticeSweepPorts = productionPorts(), current = viewerReleaseOwnsTraffic): Promise<void> {
+  if (scheduleHost.__llvSpawnNoticeRunning) return scheduleHost.__llvSpawnNoticeRunning;
+  const guard = <T>(action: () => T): T => { assertNoticeAuthority(current); return action(); };
+  const run = withViewerOperation("spawn-notice.sweep", () => sweepSpawnNotices({
+    ...ports,
+    pending: () => guard(() => ports.pending()),
+    recordAttempt: (...args) => guard(() => ports.recordAttempt(...args)),
+    settle: (...args) => guard(() => ports.settle(...args)),
+    clearAttempt: child => guard(() => ports.clearAttempt?.(child)),
+    deliver: request => guard(() => ports.deliver(request)),
+  }))
     .then(() => {
+      assertNoticeAuthority(current);
       const now = ports.now();
       if (now - (scheduleHost.__llvSpawnNoticePrunedAt ?? 0) < PRUNE_INTERVAL_MS) return;
       scheduleHost.__llvSpawnNoticePrunedAt = now;
@@ -239,4 +254,5 @@ export function scheduleSpawnNoticeSweep(ports: SpawnNoticeSweepPorts = producti
     .catch((error) => ports.log?.("[spawn notice] sweep failed", error))
     .finally(() => { scheduleHost.__llvSpawnNoticeRunning = null; });
   scheduleHost.__llvSpawnNoticeRunning = run;
+  return run;
 }
