@@ -149,9 +149,12 @@ export function readChildLedger(filename: string, previous: LedgerCursor, byteLi
       if (!length) break;
       bytes += length;
       position += length;
+      // A short read leaves allocator bytes after `length` untouched. They
+      // cannot terminate a record or advance the persisted file cursor.
+      const read = chunk.subarray(0, length);
       let start = 0;
       while (start < length) {
-        const newline = chunk.indexOf(NEWLINE, start);
+        const newline = read.indexOf(NEWLINE, start);
         if (newline < 0) {
           const rest = chunk.subarray(start, length);
           if (!oversized) {

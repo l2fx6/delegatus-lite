@@ -14,10 +14,10 @@ fs.mkdirSync(process.env.LLV_STATE_DIR, { recursive: true });
 const store = await import("./store");
 const {
   composeSpawnNotice, cutUtf8, detectedVerdict, spawnNoticeMessageId, sweepSpawnNotices,
-  SPAWN_NOTICE_COALESCE_MS, SPAWN_NOTICE_FINAL_MESSAGE_BYTES, SPAWN_NOTICE_MAX_ATTEMPTS,
+  SPAWN_NOTICE_COALESCE_MS, SPAWN_NOTICE_FINAL_MESSAGE_BYTES, SPAWN_NOTICE_MAX_ATTEMPTS, SPAWN_NOTICE_RETRY_MS,
 } = await import("./sweep");
 const { recordSpawnTurnEnded } = await import("@/lib/runtime/serverConsumers");
-const { spawnLossRelevant, spawnNoticeRecipient, transcriptErrorFromRecords } = await import("./production");
+const { scheduleSpawnNoticeSweep, spawnLossRelevant, spawnNoticeRecipient, transcriptErrorFromRecords } = await import("./production");
 type Ports = import("./sweep").SpawnNoticeSweepPorts;
 type Request = import("./sweep").SpawnNoticeDeliveryRequest;
 type Answer = import("./sweep").SpawnNoticeDeliveryAnswer;
@@ -112,6 +112,34 @@ test("a settled turn sends one steer-first notice, attributed to the child, unde
   expect(sent).toHaveLength(1);
 });
 
+test.each(["child", "receipt", "delivery"])("a notice pass demoted during %s leaves its obligation pending", async phase => {
+  const child = nextChild();
+  obligation(child, "authority");
+  let current = true;
+  const h = harness([child]);
+  if (phase === "child") h.ports.child = async () => { current = false; return { title: "Child", busy: false }; };
+  if (phase === "receipt") {
+    store.recordSpawnNoticeAttempt(child, {
+      clientMessageId: spawnNoticeMessageId(child, "authority"), recipientConversationId: LAUNCHER,
+      recipientPath: `/sessions/${LAUNCHER}.jsonl`, text: "Persisted notice", turnIds: ["authority"],
+      attempts: 1, firstAttemptAt: new Date(T0).toISOString(),
+    });
+    h.ports.revokedAttempt = async () => { current = false; return false; };
+  }
+  if (phase === "delivery") h.ports.deliver = async request => {
+    h.sent.push(request); current = false; return { ok: true, operationId: "accepted-before-demotion" };
+  };
+  h.ports.log = () => {};
+  await scheduleSpawnNoticeSweep(h.ports, () => current);
+  expect(store.readSpawnNoticeTurn(child, "authority")?.state).toBe("pending");
+  expect(h.sent).toHaveLength(phase === "delivery" ? 1 : 0);
+  // The successor reuses the persisted key if delivery was already accepted.
+  const successor = harness([child]);
+  successor.clock.now += SPAWN_NOTICE_RETRY_MS;
+  await scheduleSpawnNoticeSweep(successor.ports, () => true);
+  expect(store.readSpawnNoticeTurn(child, "authority")?.state).toBe("sent");
+});
+
 test("an error or an interrupted turn notifies with its reason", async () => {
   const child = nextChild();
   obligation(child, "turn-err", { outcome: "error", startedAt: new Date(T0 - 40_000).toISOString() });
@@ -188,6 +216,7 @@ test("restart replay: a replayed event writes nothing, and a crash between deliv
      change what that attempt was. */
   obligation(child, "turn-later", { endedAt: new Date(T0 + 500).toISOString() });
   const second = harness([child], { finalMessage: () => ({ text: "a different, later message", error: null }) });
+  second.clock.now += SPAWN_NOTICE_RETRY_MS;
   await sweepSpawnNotices(second.ports);
   expect(second.sent).toHaveLength(1);
   expect(second.sent[0]!.clientMessageId).toBe(first.sent[0]!.clientMessageId);
@@ -199,10 +228,13 @@ test("restart replay: a replayed event writes nothing, and a crash between deliv
 test("an uncertain answer retries under the same key and fails only after the bound", async () => {
   const child = nextChild();
   obligation(child, "turn-u");
-  const { ports, sent, answers } = harness([child]);
+  const { ports, sent, answers, clock } = harness([child]);
   answers.push({ ok: false, error: "runtime host is unavailable", uncertain: true });
   await sweepSpawnNotices(ports);
   expect(store.readSpawnNoticeTurn(child, "turn-u")?.state).toBe("pending");
+  await sweepSpawnNotices(ports);
+  expect(sent).toHaveLength(1);
+  clock.now += SPAWN_NOTICE_RETRY_MS;
   await sweepSpawnNotices(ports);
   expect(sent.map((request) => request.clientMessageId)).toEqual([spawnNoticeMessageId(child, "turn-u"), spawnNoticeMessageId(child, "turn-u")]);
   expect(store.readSpawnNoticeTurn(child, "turn-u")).toMatchObject({ state: "sent" });
@@ -210,7 +242,10 @@ test("an uncertain answer retries under the same key and fails only after the bo
   const stuck = nextChild();
   obligation(stuck, "turn-s");
   const always = harness([stuck], { deliver: async () => ({ ok: false, error: "still unavailable", uncertain: true }) });
-  for (let pass = 0; pass < SPAWN_NOTICE_MAX_ATTEMPTS; pass += 1) await sweepSpawnNotices(always.ports);
+  for (let pass = 0; pass < SPAWN_NOTICE_MAX_ATTEMPTS; pass += 1) {
+    await sweepSpawnNotices(always.ports);
+    always.clock.now += SPAWN_NOTICE_RETRY_MS;
+  }
   expect(store.readSpawnNoticeTurn(stuck, "turn-s")).toMatchObject({ state: "failed", reason: "still unavailable" });
 
   const refused = nextChild();
@@ -218,6 +253,27 @@ test("an uncertain answer retries under the same key and fails only after the bo
   const once = harness([refused], { deliver: async () => ({ ok: false, error: "superseded", uncertain: false }) });
   await sweepSpawnNotices(once.ports);
   expect(store.readSpawnNoticeTurn(refused, "turn-r")).toMatchObject({ state: "failed", reason: "superseded" });
+});
+
+test("legacy attempts without a retry timestamp retain their saved send and use the first-attempt deadline", async () => {
+  const child = nextChild();
+  obligation(child, "legacy");
+  const attempt = {
+    clientMessageId: spawnNoticeMessageId(child, "legacy"), recipientConversationId: LAUNCHER,
+    recipientPath: `/sessions/${LAUNCHER}.jsonl`, text: "Persisted legacy notice", turnIds: ["legacy"],
+    attempts: 1, firstAttemptAt: new Date(T0).toISOString(),
+  };
+  store.recordSpawnNoticeAttempt(child, attempt);
+  const h = harness([child]);
+  h.clock.now = T0 + SPAWN_NOTICE_RETRY_MS - 1;
+  await sweepSpawnNotices(h.ports);
+  expect(h.sent).toEqual([]);
+  expect(store.readSpawnNoticeChild(child)?.attempt).toEqual(attempt);
+  h.clock.now++;
+  h.answers.push({ ok: false, error: "still unavailable", uncertain: true });
+  await sweepSpawnNotices(h.ports);
+  expect(h.sent[0]).toMatchObject({ clientMessageId: attempt.clientMessageId, text: attempt.text });
+  expect(store.readSpawnNoticeChild(child)?.attempt).toEqual({ ...attempt, attempts: 2, nextAttemptAt: new Date(T0 + 2 * SPAWN_NOTICE_RETRY_MS).toISOString() });
 });
 
 test("opt-out, no launcher and a contained child owe nothing", () => {
@@ -431,7 +487,7 @@ test("a lost launch sends its reason and task moves once even with a busy child 
     launchId: "lost-fixture", title: "Restore lost work", reason: "no rollout found for thread id",
     tasks: [{ taskId: "task-loss", from: "assigned", to: "assigned" }],
   } });
-  const { ports, sent, busy, answers } = harness([child], {
+  const { ports, sent, busy, answers, clock } = harness([child], {
     finalMessage: () => { throw new Error("a lost launch has no final message to read"); },
     recipient: () => ({ kind: "deliver", conversationId: LAUNCHER, path: `/sessions/${LAUNCHER}.jsonl` }),
   });
@@ -444,6 +500,7 @@ test("a lost launch sends its reason and task moves once even with a busy child 
   expect(sent[0]!.text).toContain("Task task-loss: launch row failed, assigned → assigned");
   expect(sent[0]!.text).toContain("original key replays this failure");
   expect(sent[0]!.conversationId).toBe(LAUNCHER);
+  clock.now += SPAWN_NOTICE_RETRY_MS;
   await sweepSpawnNotices(ports);
   expect(sent).toHaveLength(2);
   expect(sent[1]).toEqual(sent[0]);

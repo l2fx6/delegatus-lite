@@ -26,6 +26,8 @@ import type {
 
 /** At most one notice per child per this window; turns in between fold in. */
 export const SPAWN_NOTICE_COALESCE_MS = 30_000;
+/** Retained sends spend retry budget only after their own durable deadline. */
+export const SPAWN_NOTICE_RETRY_MS = 30_000;
 /** The final message's share of a notice. */
 export const SPAWN_NOTICE_FINAL_MESSAGE_BYTES = 4_096;
 /** Uncertain or transient answers retried before the rows are failed: about
@@ -248,7 +250,13 @@ async function sweepChild(child: string, rows: SpawnNoticeTurn[], ports: SpawnNo
     record = { ...record, attempt: null };
   }
   if (record?.attempt) {
-    const attempt = { ...record.attempt, attempts: record.attempt.attempts + 1 };
+    const now = ports.now();
+    const savedDeadline = Date.parse(record.attempt.nextAttemptAt ?? "");
+    const nextAttemptAt = Number.isFinite(savedDeadline) ? savedDeadline
+      : Date.parse(record.attempt.firstAttemptAt) + SPAWN_NOTICE_RETRY_MS;
+    if (now < nextAttemptAt) return;
+    const attempt = { ...record.attempt, attempts: record.attempt.attempts + 1,
+      nextAttemptAt: iso(now + SPAWN_NOTICE_RETRY_MS) };
     ports.recordAttempt(child, attempt);
     await deliverAttempt(child, attempt, ports);
     return;
@@ -281,6 +289,7 @@ async function sweepChild(child: string, rows: SpawnNoticeTurn[], ports: SpawnNo
     turnIds,
     attempts: 1,
     firstAttemptAt: iso(now),
+    nextAttemptAt: iso(now + SPAWN_NOTICE_RETRY_MS),
   };
   ports.recordAttempt(child, attempt);
   await deliverAttempt(child, attempt, ports);

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test, spyOn } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -126,6 +126,33 @@ test("a record longer than the budget is still read whole when it opens a visit,
     expect(cursor.gap).toBeNull();
     expect(visits).toBeLessThanOrEqual(6);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("unread buffer bytes cannot end a torn record or advance its durable cursor", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "seat-ledger-unread-"));
+  // Make the allocator's unread tail hostile and deterministic. The real file
+  // read overwrites only the bytes it returned, as after a short read/rehost.
+  const allocation = spyOn(Buffer, "allocUnsafe").mockImplementation(size => Buffer.alloc(size, 0x0a));
+  try {
+    const file = path.join(dir, "events.jsonl");
+    const start = JSON.stringify({ kind: "turn-started", turnId: "open", seq: 1 }) + "\n";
+    const end = JSON.stringify({ kind: "turn-ended", turnId: "open", status: "completed", seq: 2 });
+    fs.writeFileSync(file, start + end.slice(0, 20));
+    const first = readChildLedger(file, emptyLedgerCursor(), 4096);
+    expect(first.outcomes).toEqual([]);
+    expect(first.cursor).toMatchObject({ offset: Buffer.byteLength(start), seq: 1, activeTurn: "open", atEnd: false, gap: null });
+    // Persist/reload the real reader output; another read of the same partial
+    // tail must neither invent a replacement nor lose the open turn.
+    const persisted = JSON.parse(JSON.stringify(first.cursor));
+    const again = readChildLedger(file, persisted, 4096);
+    expect(again.cursor).toEqual(first.cursor);
+    expect(again.outcomes).toEqual([]);
+    fs.appendFileSync(file, end.slice(20) + "\n");
+    const completed = readChildLedger(file, again.cursor, 4096);
+    expect(completed.cursor).toMatchObject({ seq: 2, activeTurn: null, atEnd: true, gap: null });
+    expect(completed.outcomes.map(item => item.turnId)).toEqual(["open"]);
+    expect(readChildLedger(file, completed.cursor, 4096).outcomes).toEqual([]);
+  } finally { allocation.mockRestore(); fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
 test("partial tails, malformed records, missing sequences and replacement keep explicit evidence gaps", () => {
