@@ -376,10 +376,32 @@ function operatorDependencies(
   extra: Omit<OperatorMcpServerRegistry, "names"> & { deputySeatFor?: (id: string) => string | null } = {},
 ): SpawnRouteTestDependencies {
   const { deputySeatFor, ...registry } = extra;
-  return { ...dependencies(cwd), operatorMcpServers: () => ({ names: servers, ...registry }), ...(deputySeatFor ? { deputySeatFor } : {}) };
+  /* No designation is injected: admission asks the real seat store. */
+  return { ...dependencies(cwd), operatorMcpServers: () => ({ names: servers, ...registry }),
+    ...(deputySeatFor ? { deputySeatFor } : {}) };
 }
 
-function seedSeat(mcpServers: string[]): { capability: string; conversationId: ViewerConversationId; path: string } {
+let designations = 0;
+
+/** Designate a settled orchestrator the way the seat designation does: the
+    seat store records it as its project's seat (replacing any seat before it,
+    which a rotation revokes), and the registry stamps it, naming the seat it
+    took over from. Every seat here works in /repo, so they share a project. */
+async function designate(conversationId: ViewerConversationId, predecessor: ViewerConversationId | null = null): Promise<void> {
+  const { beginOrchestratorSeatIntent, completeOrchestratorSeatIntent, orchestratorSeatIdentityForConversation } = await import("@/lib/orchestrator/seats");
+  /* A fixture conversation records no project; the seat store keys this one. */
+  const project = agentRegistry().conversationAuthorityFacts(conversationId)?.project ?? "repo-seat-test";
+  const clientRequestId = `designation-${++designations}`;
+  const at = new Date().toISOString();
+  beginOrchestratorSeatIntent({ project, conversationId, mandate: "Own this board", clientRequestId, mode: "existing", now: at });
+  const done = completeOrchestratorSeatIntent({ project, conversationId, clientRequestId, path: null, preparedAuthCredentialBaseline: null, now: at });
+  if (done.kind !== "activated") throw new Error(`designation: ${done.kind}`);
+  const seatEpoch = orchestratorSeatIdentityForConversation(conversationId)!.seatEpoch;
+  agentRegistry().stampOrchestratorSeatIdentity({ project, seatEpoch, conversationId,
+    predecessorConversationId: predecessor, designatedAt: at, activatedAt: at });
+}
+
+async function seedSeat(mcpServers: string[], options: { predecessor?: ViewerConversationId; designated?: boolean } = {}): Promise<{ capability: string; conversationId: ViewerConversationId; path: string }> {
   const store = agentRegistry();
   const capability = crypto.randomBytes(32).toString("base64url");
   const begun = beginLegacySpawnFixture(store, {
@@ -393,7 +415,9 @@ function seedSeat(mcpServers: string[]): { capability: string; conversationId: V
     spawnCapabilityDigest: crypto.createHash("sha256").update(capability).digest("hex"),
   });
   if (begun.kind !== "created") throw new Error("expected create");
-  return { capability, ...settleCaller(store, begun.receipt.launchId) };
+  const settled = settleCaller(store, begun.receipt.launchId);
+  if (options.designated !== false) await designate(settled.conversationId, options.predecessor ?? null);
+  return { capability, ...settled };
 }
 
 function seatChild(seat: { capability: string; conversationId: ViewerConversationId; path: string }, body: Record<string, unknown>): Promise<{ launchId?: string; conversationId?: string; error?: string; status: number }> {
@@ -429,7 +453,7 @@ test("a seat launch whose server was removed from the operator's config no longe
 });
 
 test("a seat's worker holds only viewer unless the seat names a server", async () => {
-  const seat = seedSeat(["viewer", "trello", "github"]);
+  const seat = await seedSeat(["viewer", "trello", "github"]);
   const plain = await seatChild(seat, { mcpServers: ["viewer"] });
   expect(plain.status).toBe(202);
   expect(agentRegistry().snapshot().receipts[plain.launchId!]!.launchProfile.mcpServers).toEqual(["viewer"]);
@@ -443,8 +467,10 @@ test("a seat's worker holds only viewer unless the seat names a server", async (
 });
 
 test("a seat cannot grant a server it does not hold, an unknown name, or one to a Codex child", async () => {
-  const seat = seedSeat(["viewer", "trello"]);
-  expect(await seatChild(seat, { mcpServers: ["github"] })).toMatchObject({ status: 400, error: "the orchestrator seat does not hold MCP servers github" });
+  const seat = await seedSeat(["viewer", "trello"]);
+  const notHeld = await seatChild(seat, { mcpServers: ["github"] });
+  expect(notHeld.status).toBe(400);
+  expect(notHeld.error).toStartWith("the orchestrator seat does not hold MCP servers github:");
   const unknown = await seatChild(seat, { mcpServers: ["jira"] });
   expect(unknown.status).toBe(400);
   expect(unknown.error).toContain("rejected: jira");
@@ -454,7 +480,7 @@ test("a seat cannot grant a server it does not hold, an unknown name, or one to 
 });
 
 test("a worker cannot grant an operator server to its own child", async () => {
-  const seat = seedSeat(["viewer", "trello"]);
+  const seat = await seedSeat(["viewer", "trello"]);
   const worker = await seatChild(seat, { mcpServers: ["trello"] });
   expect(worker.status).toBe(202);
   const workerCapability = crypto.randomBytes(32).toString("base64url");
@@ -480,13 +506,13 @@ test("a worker cannot grant an operator server to its own child", async () => {
   }), operatorDependencies(cwd));
   expect(response.status).toBe(400);
   expect((await response.json() as { error: string }).error)
-    .toBe("MCP servers trello can be granted only by an operator-owned orchestrator seat to its own child");
+    .toBe("MCP servers trello can be granted only by the project's designated orchestrator seat to its own child");
 });
 
 /* The MCP server's lane (DLG-10 review): `spawn_agent` reaches the route on
    the operator capability with the `mcp` service tag, and the server's own
    attribution of the calling conversation as `launcherConversationId`. */
-async function seatWithTranscript(mcpServers: string[]): Promise<{ conversationId: ViewerConversationId; path: string }> {
+async function seatWithTranscript(mcpServers: string[], predecessor: ViewerConversationId | null = null): Promise<{ conversationId: ViewerConversationId; path: string }> {
   const store = agentRegistry();
   const begun = beginLegacySpawnFixture(store, {
     engine: "codex", cwd: "/repo", role: "orchestrator", origin: { kind: "operator" }, launchProfile: { mcpServers },
@@ -502,6 +528,7 @@ async function seatWithTranscript(mcpServers: string[]): Promise<{ conversationI
   const settled = store.settleSpawn(begun.receipt.launchId, { key: { engine: "codex", sessionId }, artifactPath: transcript,
     cwd: "/repo", accountId: "terra", status: "live", host: null, claimEpoch: 0, claimOwner: null, pendingAction: null });
   if (settled.kind !== "settled") throw new Error(`settlement conflict: ${settled.code}`);
+  await designate(settled.conversation.id, predecessor);
   return { conversationId: settled.conversation.id, path: transcript };
 }
 
@@ -574,7 +601,7 @@ test("MCP lane: an agent's orchestrator or root launch gets no operator root gra
   const seat = await seatWithTranscript(["viewer"]);
   const worker = workerOf(seat.conversationId);
   expect(await mcpLaneSpawn(worker, { role: "orchestrator", engine: "claude", model: "opus", mcpServers: ["github", "trello"] }))
-    .toMatchObject({ status: 400, error: "MCP servers github, trello can be granted only by an operator-owned orchestrator seat to its own child" });
+    .toMatchObject({ status: 400, error: "MCP servers github, trello can be granted only by the project's designated orchestrator seat to its own child" });
   const unnamed = await mcpLaneSpawn(worker, { role: "orchestrator", engine: "claude", model: "opus" });
   expect(unnamed.status).toBe(202);
   expect(agentRegistry().snapshot().receipts[unnamed.launchId!]!.launchProfile.mcpServers).toEqual(["viewer"]);
@@ -595,7 +622,7 @@ test("a server withheld for an inline secret is named: in the seat's answer and 
     "MCP server keyed is not passed to agents: env API_KEY holds a literal value",
     "a Claude config could not be read, so its MCP servers are not passed on: Claude settings are invalid JSON: account-b/.claude.json",
   ]);
-  const seat = seedSeat(["viewer", "trello"]);
+  const seat = await seedSeat(["viewer", "trello"]);
   const cwdChild = fs.mkdtempSync(path.join(sandbox, "seat-child-withheld-"));
   const refused = await POST.withDependencies(agentRequest(seat.capability, {
     cwd: cwdChild, ["prompt"]: "delegate", src: seat.path, ...CLAUDE_BUILDER, mcpServers: ["keyed"],
@@ -616,4 +643,68 @@ test("a retry of an admitted attempt after its server was removed replays the re
   expect(retry.launchId).toBe(first.launchId);
   /* A fresh attempt naming the removed server is refused. */
   expect((await mcpLaneSpawn(seat.conversationId, { ...args, clientAttemptId: "removed_server_fresh_01" }, {}, [])).status).toBe(400);
+});
+
+/* Designated seats (DLG-10 follow-up): "the seat" is the project's seat now,
+   however it was launched. A rotation designates a fresh seat and records the
+   seat it took over from as its lineage parent. */
+test("a rotated seat holds the operator's servers and grants them to its child", async () => {
+  const previous = await seatWithTranscript(["viewer", "trello"]);
+  const rotated = await seatWithTranscript(["viewer", "trello"], previous.conversationId);
+  /* A restart resumes the seat: the resume takes its parent from the lineage
+     the designation recorded, so the seat's own profile names its predecessor —
+     the shape a live rotated seat has. */
+  const store = agentRegistry();
+  const seatGeneration = store.snapshot().conversations[rotated.conversationId]!.generations.at(-1)!;
+  const resumed = beginLegacySpawnFixture(store, {
+    engine: "codex", cwd: "/repo", conversationId: rotated.conversationId, purpose: "resume-successor",
+    launchProfile: { mcpServers: ["viewer", "trello"] },
+  });
+  if (resumed.kind !== "created") throw new Error("expected resume");
+  const settled = store.settleSpawn(resumed.receipt.launchId, { key: { engine: "codex", sessionId: seatGeneration.id },
+    artifactPath: rotated.path, cwd: "/repo", accountId: "terra", status: "live", host: null, claimEpoch: 0, claimOwner: null, pendingAction: null });
+  if (settled.kind !== "settled") throw new Error(`resume settlement: ${settled.code}`);
+  const snapshot = agentRegistry().snapshot();
+  expect(snapshot.lineageEdges[rotated.conversationId]?.parentConversationId).toBe(previous.conversationId);
+  expect(snapshot.conversations[rotated.conversationId]!.generations.at(-1)!.launchProfile.parentConversationId).toBe(previous.conversationId);
+  expect(snapshot.conversations[rotated.conversationId]!.generations.at(-1)!.launchProfile.mcpServers).toEqual(["viewer", "trello"]);
+
+  const granted = await mcpLaneSpawn(rotated.conversationId, { ...CLAUDE_BUILDER, src: rotated.path, mcpServers: ["trello"] });
+  expect(granted.status).toBe(202);
+  const after = agentRegistry().snapshot();
+  expect(after.receipts[granted.launchId!]!.launchProfile.mcpServers).toEqual(["viewer", "trello"]);
+  expect(after.receipts[granted.launchId!]!.seatMcpServers).toEqual(["trello"]);
+  expect(after.conversations[rotated.conversationId]!.generations.at(-1)!.launchProfile.mcpServers).toEqual(["viewer", "trello"]);
+});
+
+test("an orchestrator that is not the designated seat cannot grant: the replaced seat, or an agent's orchestrator", async () => {
+  const previous = await seatWithTranscript(["viewer", "trello"]);
+  await seatWithTranscript(["viewer", "trello"], previous.conversationId);
+  expect(await mcpLaneSpawn(previous.conversationId, { ...CLAUDE_BUILDER, src: previous.path, mcpServers: ["trello"] }))
+    .toMatchObject({ status: 400, error: "MCP servers trello can be granted only by the project's designated orchestrator seat to its own child" });
+  /* An orchestrator-role conversation nobody designated, holding the server. */
+  const undesignated = await seedSeat(["viewer", "trello"], { designated: false });
+  const refused = await seatChild(undesignated, { mcpServers: ["trello"] });
+  expect(refused).toMatchObject({ status: 400, error: "MCP servers trello can be granted only by the project's designated orchestrator seat to its own child" });
+});
+
+test("a seat launched without the server is refused plainly, with the remedy", async () => {
+  const seat = await seatWithTranscript(["viewer"]);
+  const refused = await mcpLaneSpawn(seat.conversationId, { ...CLAUDE_BUILDER, src: seat.path, mcpServers: ["trello"] });
+  expect(refused.status).toBe(400);
+  expect(refused.error).toContain("the orchestrator seat does not hold MCP servers trello:");
+  expect(refused.error).toContain("Rotate the seat (rotate_orchestrator) so a freshly launched seat holds them");
+});
+
+test("the seat designation's own launch lane gives a seat the operator's servers", async () => {
+  const cwd = fs.mkdtempSync(path.join(sandbox, "seat-designation-lane-"));
+  const request = new NextRequest("http://127.0.0.1:8898/api/spawn", { method: "POST", headers: {
+    host: "127.0.0.1:8898", "content-type": "application/json",
+    "x-llv-spawn-capability": rotateOperatorSpawnCapability(), ...internalServiceHeaders("orchestrator"),
+  }, body: JSON.stringify({ title: "Rotated seat", cwd, ["prompt"]: "seat", role: "orchestrator", engine: "claude", model: "opus",
+    clientAttemptId: "designation_lane_seat_01" }) });
+  const response = await POST.withDependencies(request, operatorDependencies(cwd));
+  const body = await response.json() as { launchId: string };
+  expect(response.status).toBe(202);
+  expect(agentRegistry().snapshot().receipts[body.launchId]!.launchProfile.mcpServers).toEqual(["viewer", "github", "trello"]);
 });

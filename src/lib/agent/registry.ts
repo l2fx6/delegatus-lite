@@ -78,7 +78,7 @@ import {
   type IdentityWaveMigrationResult,
   type IdentityWaveSeat,
 } from "./identityWaveMigration";
-import { isOperatorMcpServerName, mcpServersForStoredSession, reboundAssembledMcpGrants, reboundEntryMcpGrant, reboundStoredMcpGrants, storedSeatMcpServersFor, storedTelegramSeatGrantFor, type McpGrantPolicy } from "./mcpAllowlist";
+import { isOperatorMcpServerName, mcpServersForStoredSession, storedDesignatedSeat, reboundAssembledMcpGrants, reboundEntryMcpGrant, reboundStoredMcpGrants, storedSeatMcpServersFor, storedTelegramSeatGrantFor, type McpGrantPolicy } from "./mcpAllowlist";
 import { accountHasLiveSessions, liveAccountConversationIds, staleUndeliverableHeldDeliveryIds, type AccountLivenessOptions } from "./accountLiveness";
 import { loadSpawnNestingPolicy } from "./nestingPolicy";
 import {
@@ -746,6 +746,10 @@ export interface RegistryConversation {
       (memory-source-switch.md §3.3). Absent on external, delegated, scanner and
       legacy conversations, and never copied from another record. */
   operatorOrigin?: true;
+  /** Stamped by the seat designation (`stampOrchestratorLineage`) on the
+      conversation it designates, so a seat is known as one from its own row,
+      whatever launched it and whichever seat it took over from (DLG-10). */
+  designatedSeat?: true;
   turn: TurnState & { observedAt: string | null };
   /**
    * THIS CONVERSATION'S DELIVERY EVIDENCE HAS BEEN COMPLETE SINCE IT BEGAN.
@@ -2564,6 +2568,7 @@ function normalizeConversation(value: RegistryConversation, policy?: McpGrantPol
     delegationDepth: normalizeDelegationDepth((value as Partial<RegistryConversation>).delegationDepth),
     launcher: normalizeSpawnLauncher((value as Partial<RegistryConversation>).launcher),
     ...((value as Partial<RegistryConversation>).operatorOrigin === true ? { operatorOrigin: true as const } : {}),
+    ...((value as Partial<RegistryConversation>).designatedSeat === true ? { designatedSeat: true as const } : {}),
     turn: value.turn && typeof value.turn === "object"
       ? { state: value.turn.state, source: value.turn.source, terminalAt: value.turn.terminalAt ?? null, observedAt: value.turn.observedAt ?? null }
       : { state: "unknown", source: "empty", terminalAt: null, observedAt: null },
@@ -7065,13 +7070,16 @@ export class AgentRegistry {
       const telegramSeatGrant = (input.telegramSeatGrant === true || inheritedTelegramSeatGrant)
         && operatorSeatParent
         && seatParentProfile?.mcpServers.includes("telegram") === true;
+      /* A designated seat grants operator servers whichever seat it took over
+         from: designation records that predecessor as its lineage parent. */
+      const operatorServerSeatParent = operatorSeatParent || storedDesignatedSeat(file, parentConversationId, this.mcpGrantPolicy);
       /* DLG-10: the operator servers the seat named, bounded by what the seat
          itself holds. A successor inherits only what its own edge and receipt
          attested for the conversation. */
       const namedSeatServers = successorIdentity && existingConversation
         ? storedSeatMcpServersFor(file, existingConversation.id, this.mcpGrantPolicy)
         : input.seatMcpServers ?? [];
-      const seatMcpServers = operatorSeatParent
+      const seatMcpServers = operatorServerSeatParent
         ? [...new Set(namedSeatServers)].filter((name) => isOperatorMcpServerName(name, this.mcpGrantPolicy)
           && seatParentProfile?.mcpServers.includes(name) === true)
         : [];
@@ -7083,6 +7091,8 @@ export class AgentRegistry {
         requested: profile.mcpServers,
         telegramSeatGrant,
         seatMcpServers,
+        /* A seat's own resume keeps what it holds, its predecessor link aside. */
+        designatedSeat: successorIdentity && existingConversation ? storedDesignatedSeat(file, existingConversation.id, this.mcpGrantPolicy) : false,
       }, this.mcpGrantPolicy);
       let rejection: SpawnRejection | null = null;
       if (resolvedOrigin) {

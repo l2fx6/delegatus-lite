@@ -375,6 +375,10 @@ export function stampOrchestratorLineage(
     conversation.delegationDepth = 0;
     changed = true;
   }
+  if (conversation.designatedSeat !== true) {
+    conversation.designatedSeat = true;
+    changed = true;
+  }
   if (lineagePredecessor && !file.lineageEdges[conversationId]) {
     const generation = conversation.generations.at(-1);
     const parentGeneration = lineagePredecessor.generations.at(-1);
