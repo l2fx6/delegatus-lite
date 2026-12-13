@@ -19,7 +19,7 @@ import {
   VIEWER_SPAWN_CAPABILITY_HEADER,
   type ViewerMcpServerEntry,
 } from "@/lib/agent/spawnPolicy";
-import { grantedMcpServers } from "@/lib/agent/mcpAllowlist";
+import { grantedMcpServers, VIEWER_OWNED_MCP_GRANT_POLICY } from "@/lib/agent/mcpAllowlist";
 import { mcpHttpAccessToken, MCP_HTTP_ACCESS_HEADER } from "@/lib/mcp/httpAccess";
 import { procBackend } from "@/lib/proc";
 import { signalDetachedProcessGroup, type ProcessSignal } from "@/lib/processGroup";
@@ -209,7 +209,7 @@ export function copilotMcpConfig(
   registered: Record<string, unknown> = {},
   allowlist: readonly string[] = ["viewer"],
 ): { mcpServers: Record<string, JsonObject> } {
-  const granted = new Set(grantedMcpServers(allowlist));
+  const granted = new Set(grantedMcpServers(allowlist, VIEWER_OWNED_MCP_GRANT_POLICY));
   const mcpServers: Record<string, JsonObject> = {};
   for (const [name, raw] of Object.entries(registered)) {
     if (!granted.has(name) || name === "viewer") continue;

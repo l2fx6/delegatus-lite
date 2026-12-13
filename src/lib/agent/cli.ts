@@ -21,7 +21,7 @@ import { isUnderClaudeSubagentsDir } from "@/lib/scanner/claudeNative";
 
 import { claudeTranscriptPath, headCwd } from "./transcript";
 import { normalizedClaudePermissionMode, readClaudePermissionModeSync } from "./claudePermissionMode";
-import { grantedMcpServers } from "./mcpAllowlist";
+import { grantedMcpServers, VIEWER_OWNED_MCP_GRANT_POLICY } from "./mcpAllowlist";
 import { grantedPlugins } from "./pluginAllowlist";
 import { normalizeClaudeLaunchModel } from "./models";
 import {
@@ -380,7 +380,9 @@ function codexViewerMcpArgs(transport: "stdio" | "http", source: NodeJS.ProcessE
 }
 
 function codexMcpRuntimeOverrides(home: string, cwd: string, allowlist: readonly string[]): { overrides: string[]; viewerMcpArgs: string } {
-  const enabled = new Set(allowlist);
+  /* The operator's Claude user-level servers (DLG-10) are not Codex's: a name
+     only Claude's config defines enables nothing in config.toml. */
+  const enabled = new Set(grantedMcpServers(allowlist, VIEWER_OWNED_MCP_GRANT_POLICY));
   const configured = configuredCodexMcpServers(home, cwd);
   const overrides = [
     /* Plugin-contributed servers (computer-use, github, …) carry no

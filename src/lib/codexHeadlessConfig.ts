@@ -7,7 +7,7 @@ import {
   VIEWER_SPAWN_CAPABILITY_ENV,
   type ViewerMcpTransport,
 } from "@/lib/agent/spawnPolicy";
-import { grantedMcpServers } from "@/lib/agent/mcpAllowlist";
+import { grantedMcpServers, VIEWER_OWNED_MCP_GRANT_POLICY } from "@/lib/agent/mcpAllowlist";
 import { grantedPlugins } from "@/lib/agent/pluginAllowlist";
 import { codexSubagentConfig, type CodexFeature } from "@/lib/agent/codexSpawnPolicy";
 
@@ -83,7 +83,7 @@ export function headlessCodexThreadConfig(
   /* The grant bound is enforced again here (issue #739): the thread's enable
      table is materialized from the re-validated list, so a launch profile
      edited by hand cannot turn a server on for this thread. */
-  const enabled = new Set(grantedMcpServers(mcpServers));
+  const enabled = new Set(grantedMcpServers(mcpServers, VIEWER_OWNED_MCP_GRANT_POLICY));
   /* Telegram is not part of this build: a recorded grant enables nothing. */
   enabled.delete("telegram");
   const configuredViewer = record(servers.viewer);

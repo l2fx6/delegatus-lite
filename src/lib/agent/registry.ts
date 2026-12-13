@@ -78,7 +78,7 @@ import {
   type IdentityWaveMigrationResult,
   type IdentityWaveSeat,
 } from "./identityWaveMigration";
-import { mcpServersForStoredSession, reboundAssembledMcpGrants, reboundEntryMcpGrant, reboundStoredMcpGrants, storedTelegramSeatGrantFor, type McpGrantPolicy } from "./mcpAllowlist";
+import { isOperatorMcpServerName, mcpServersForStoredSession, reboundAssembledMcpGrants, reboundEntryMcpGrant, reboundStoredMcpGrants, storedSeatMcpServersFor, storedTelegramSeatGrantFor, type McpGrantPolicy } from "./mcpAllowlist";
 import { accountHasLiveSessions, liveAccountConversationIds, staleUndeliverableHeldDeliveryIds, type AccountLivenessOptions } from "./accountLiveness";
 import { loadSpawnNestingPolicy } from "./nestingPolicy";
 import {
@@ -346,6 +346,9 @@ export interface SpawnReceipt {
   parentSource: "explicit" | "inferred-caller" | null;
   /** Admission-attested explicit Telegram grant from an operator seat. */
   telegramSeatGrant?: boolean;
+  /** Operator user-level servers an operator seat named for this child
+      (DLG-10), attested like {@link telegramSeatGrant}. */
+  seatMcpServers?: string[];
   createdAt: string;
   /** Runtime admission acknowledged; the host's setup ceiling starts here. */
   hostSetupStartedAt?: string;
@@ -442,6 +445,8 @@ export interface SpawnLineageEdge {
     clientAttemptId: string | null;
     /** Independent lineage witness for an explicitly granted seat child. */
     telegramSeatGrant?: boolean;
+    /** The same witness for the operator servers the seat named (DLG-10). */
+    seatMcpServers?: string[];
     /** Parent attribution mirrored from the launch receipt (#341). */
     parentSource?: "explicit" | "inferred-caller" | null;
   };
@@ -533,6 +538,8 @@ export interface SpawnRequest {
   parentSource?: "explicit" | "inferred-caller" | null;
   /** Requested by the launch route only after it checks the parent seat. */
   telegramSeatGrant?: boolean;
+  /** Operator servers the launch route admitted as named by the parent seat. */
+  seatMcpServers?: string[];
   parentSessionKey?: SessionKey | null;
   parentArtifactPath?: string | null;
   role?: string | null;
@@ -4194,6 +4201,9 @@ function normalizeReceipt(value: SpawnReceipt, policy?: McpGrantPolicy): SpawnRe
       : null,
     parentSource: value.parentSource === "explicit" || value.parentSource === "inferred-caller" ? value.parentSource : null,
     telegramSeatGrant: value.telegramSeatGrant === true,
+    ...(Array.isArray(value.seatMcpServers) && value.seatMcpServers.some((name) => typeof name === "string")
+      ? { seatMcpServers: value.seatMcpServers.filter((name): name is string => typeof name === "string") }
+      : {}),
     state,
     artifactLifecycle: value.artifactLifecycle === "materialized" ? "materialized" : "pending",
     key: value.key && typeof value.key === "object" && (value.key.engine === "claude" || value.key.engine === "codex" || value.key.engine === "copilot") && typeof value.key.sessionId === "string" ? value.key : null,
@@ -7049,11 +7059,22 @@ export class AgentRegistry {
       const inheritedTelegramSeatGrant = successorIdentity && existingConversation
         ? storedTelegramSeatGrantFor(file, existingConversation.id, this.mcpGrantPolicy)
         : false;
-      const telegramSeatGrant = (input.telegramSeatGrant === true || inheritedTelegramSeatGrant)
-        && seatParent?.agentRole === "orchestrator"
+      const operatorSeatParent = seatParent?.agentRole === "orchestrator"
         && seatParent.delegationDepth === 0
-        && seatParentProfile?.parentConversationId == null
+        && seatParentProfile?.parentConversationId == null;
+      const telegramSeatGrant = (input.telegramSeatGrant === true || inheritedTelegramSeatGrant)
+        && operatorSeatParent
         && seatParentProfile?.mcpServers.includes("telegram") === true;
+      /* DLG-10: the operator servers the seat named, bounded by what the seat
+         itself holds. A successor inherits only what its own edge and receipt
+         attested for the conversation. */
+      const namedSeatServers = successorIdentity && existingConversation
+        ? storedSeatMcpServersFor(file, existingConversation.id, this.mcpGrantPolicy)
+        : input.seatMcpServers ?? [];
+      const seatMcpServers = operatorSeatParent
+        ? [...new Set(namedSeatServers)].filter((name) => isOperatorMcpServerName(name, this.mcpGrantPolicy)
+          && seatParentProfile?.mcpServers.includes(name) === true)
+        : [];
       profile.mcpServers = mcpServersForStoredSession({
         origin: launchOrigin,
         parentConversationId: parentConversationId ?? profile.parentConversationId,
@@ -7061,6 +7082,7 @@ export class AgentRegistry {
         delegationDepth: childDepth,
         requested: profile.mcpServers,
         telegramSeatGrant,
+        seatMcpServers,
       }, this.mcpGrantPolicy);
       let rejection: SpawnRejection | null = null;
       if (resolvedOrigin) {
@@ -7138,6 +7160,7 @@ export class AgentRegistry {
           ? input.parentSource
           : null,
         telegramSeatGrant,
+        ...(seatMcpServers.length > 0 ? { seatMcpServers } : {}),
         createdAt,
         state: rejection ? "failed" : "starting",
         artifactPath: rejection ? null : input.expectedArtifactPath ?? null,
@@ -7201,7 +7224,8 @@ export class AgentRegistry {
             reviewsConversationId,
             source: "viewer-spawn",
             evidence: { launchId: receipt.launchId, clientAttemptId: receipt.clientAttemptId,
-              parentSource: receipt.parentSource, telegramSeatGrant: receipt.telegramSeatGrant === true },
+              parentSource: receipt.parentSource, telegramSeatGrant: receipt.telegramSeatGrant === true,
+              ...(receipt.seatMcpServers?.length ? { seatMcpServers: [...receipt.seatMcpServers] } : {}) },
             createdAt: receipt.createdAt,
           };
         }

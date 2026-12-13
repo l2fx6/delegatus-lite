@@ -13,11 +13,13 @@
  * would let any delegated worker hand itself a connector the operator meant to
  * keep for their own root session. Two properties hold on every path here:
  *
- *  - nothing outside {@link GRANTABLE_MCP_SERVERS} can ever be granted, so no
- *    caller can widen a session to "every configured MCP server";
+ *  - nothing outside {@link GRANTABLE_MCP_SERVERS} and the servers the operator
+ *    registered at their own user level (DLG-10) can ever be granted, so no
+ *    caller can widen a session to a project's or another scope's servers;
  *  - a delegated session starts at the Viewer baseline. A connected
- *    operator-owned seat may explicitly grant Telegram to one child; that
- *    decision is attested by the seat, its lineage edge and launch receipt.
+ *    operator-owned seat may explicitly grant Telegram, or any of its own
+ *    operator servers, to one child; that decision is attested by the seat,
+ *    its lineage edge and launch receipt.
  *
  * `viewer` is the exception that stays force-included on every path: it is the
  * orchestration surface the board itself depends on, not a grant.
@@ -104,13 +106,59 @@ export interface McpGrantPolicy {
   readonly grantable: readonly string[];
   readonly operatorRoot: readonly string[];
   readonly delegated: readonly string[];
+  /** Whether the servers the operator registered at their own user level
+      (DLG-10) are grantable beside {@link grantable}. Off for a policy that
+      does not say so, which keeps every policy written before them exact. */
+  readonly operatorServers?: boolean;
 }
 
 export const MCP_GRANT_POLICY: McpGrantPolicy = Object.freeze({
   grantable: GRANTABLE_MCP_SERVERS,
   operatorRoot: OPERATOR_ROOT_MCP_SERVERS,
   delegated: DELEGATED_MCP_SERVERS,
+  operatorServers: true,
 });
+
+/** The same bound without the operator's own servers: the engines that do not
+    read Claude's user-level registry (Codex, Copilot) materialize through it,
+    so a name only Claude's config defines turns nothing on there. */
+export const VIEWER_OWNED_MCP_GRANT_POLICY: McpGrantPolicy = Object.freeze({
+  grantable: GRANTABLE_MCP_SERVERS,
+  operatorRoot: OPERATOR_ROOT_MCP_SERVERS,
+  delegated: DELEGATED_MCP_SERVERS,
+  operatorServers: false,
+});
+
+/**
+ * Operator user-level servers (DLG-10).
+ *
+ * The operator's own MCP servers — the `mcpServers` table at the root of the
+ * Claude config a launch runs under (user scope, `claude mcp add -s user`) —
+ * are grantable by NAME. Which names exist is not fixed here: admission reads
+ * the operator's config and refuses a name it does not hold, and the launch
+ * copies each definition from that same user-level table, so a server the
+ * operator removed materializes nothing on the next launch. Project and local
+ * scopes never supply one: a worker can write a project's `.mcp.json`, not the
+ * operator's user config.
+ *
+ * Who holds them: an operator root (the orchestrator seat included) holds all
+ * of them by default; a delegated session holds one only when its operator seat
+ * named it at launch, attested like the Telegram seat grant. A delegated
+ * session cannot hand one to its own children.
+ *
+ * The name class is Claude's own (`claude mcp add` accepts letters, digits,
+ * `-` and `_`); the Viewer-owned names are never an operator server.
+ */
+const OPERATOR_MCP_SERVER_NAME = /^[A-Za-z0-9_-]{1,128}$/;
+
+export function isOperatorMcpServerName(name: unknown, policy: McpGrantPolicy = MCP_GRANT_POLICY): name is string {
+  return policy.operatorServers === true && typeof name === "string" && OPERATOR_MCP_SERVER_NAME.test(name)
+    && !GRANTABLE_MCP_SERVERS.includes(name) && !policy.grantable.includes(name);
+}
+
+function isGrantableMcpServer(name: unknown, policy: McpGrantPolicy): boolean {
+  return (typeof name === "string" && policy.grantable.includes(name)) || isOperatorMcpServerName(name, policy);
+}
 
 export type SpawnMcpServersResult =
   | { ok: true; value: string[] }
@@ -129,20 +177,28 @@ function withViewer(names: readonly string[]): string[] {
 
 /**
  * Validates a requested MCP allowlist. `undefined` selects the baseline; `[]`
- * is the explicit opt-out and still yields `["viewer"]`. Any name outside
- * {@link GRANTABLE_MCP_SERVERS} — including wildcards such as `*` or `all` — is
+ * is the explicit opt-out and still yields `["viewer"]`. A name must be one of
+ * {@link GRANTABLE_MCP_SERVERS} or, when the policy grants them, one of
+ * `operatorServers` — the servers registered at the operator's user level
+ * right now. Anything else — an unknown name, a wildcard such as `*` — is
  * rejected with the bound spelled out, rather than silently dropped, so a
  * caller cannot believe it received a surface it did not get.
  */
-export function normalizeSpawnMcpServers(value: unknown, policy: McpGrantPolicy = MCP_GRANT_POLICY): SpawnMcpServersResult {
+export function normalizeSpawnMcpServers(
+  value: unknown,
+  policy: McpGrantPolicy = MCP_GRANT_POLICY,
+  operatorServers: readonly string[] = [],
+): SpawnMcpServersResult {
   if (value === undefined) return { ok: true, value: [...DEFAULT_SPAWN_MCP_SERVERS] };
   if (!Array.isArray(value) || !value.every((name) => typeof name === "string" && MCP_SERVER_NAME.test(name))) {
     return { ok: false, error: "mcpServers must be an array of non-empty server names" };
   }
   const names = value as string[];
-  const ungranted = names.filter((name) => !policy.grantable.includes(name));
+  const registered = operatorServers.filter((name) => isOperatorMcpServerName(name, policy));
+  const ungranted = names.filter((name) => !policy.grantable.includes(name) && !registered.includes(name));
   if (ungranted.length > 0) {
-    return { ok: false, error: `mcpServers may only contain ${policy.grantable.join(", ")}; rejected: ${[...new Set(ungranted)].join(", ")}` };
+    const bound = [...policy.grantable, ...registered].join(", ");
+    return { ok: false, error: `mcpServers may only contain ${bound}; rejected: ${[...new Set(ungranted)].join(", ")}` };
   }
   return { ok: true, value: withViewer(names) };
 }
@@ -157,17 +213,29 @@ export function defaultMcpServersForOrigin(origin: SessionOrigin, policy: McpGra
  * whatever the request asked for. The result is always a subset of both, so a
  * request can deny a grant (the opt-out) but never create one — plus `viewer`,
  * which every session holds.
+ *
+ * An operator root's default also holds the operator's own servers. Admission
+ * passes `operatorServers`, the names registered at the operator's user level
+ * now, and a root that names nothing receives all of them. A stored row is
+ * re-decided without that list: there the root keeps the operator names it
+ * was admitted with, and the launch materializes only those the operator's
+ * config still defines. A delegated session's default never holds one.
  */
 export function mcpServersForSession(input: {
   origin: SessionOrigin;
   /** `null`/absent means the request said nothing and policy decides. */
   requested?: readonly string[] | null;
+  /** The operator's user-level servers at admission; absent on a stored row. */
+  operatorServers?: readonly string[] | null;
 }, policy: McpGrantPolicy = MCP_GRANT_POLICY): string[] {
-  const allowed = defaultMcpServersForOrigin(input.origin, policy);
+  const operatorNames = input.origin !== "operator-root"
+    ? []
+    : (input.operatorServers ?? input.requested ?? []).filter((name) => isOperatorMcpServerName(name, policy));
+  const allowed = [...defaultMcpServersForOrigin(input.origin, policy), ...operatorNames];
   const granted = input.requested == null
     ? allowed
     : allowed.filter((name) => input.requested!.includes(name));
-  return withViewer(granted.filter((name) => policy.grantable.includes(name)));
+  return withViewer(granted.filter((name) => isGrantableMcpServer(name, policy)));
 }
 
 /**
@@ -232,13 +300,21 @@ export function storedSessionOriginFor(input: SessionOriginInput): SessionOrigin
  * that proves it is one.
  */
 export function mcpServersForStoredSession(
-  input: SessionOriginInput & { requested?: readonly string[] | null; telegramSeatGrant?: boolean },
+  input: SessionOriginInput & {
+    requested?: readonly string[] | null;
+    telegramSeatGrant?: boolean;
+    /** Operator servers an operator seat named for this child (DLG-10). */
+    seatMcpServers?: readonly string[] | null;
+  },
   policy: McpGrantPolicy = MCP_GRANT_POLICY,
 ): string[] {
   /* Only the registry admission or the independent receipt/lineage decision
-     may set this flag. The list itself is still bounded here. */
-  if (input.telegramSeatGrant === true && storedSessionOriginFor(input) === "delegated") {
-    return withViewer((input.requested ?? []).filter((name) => name === "telegram" && policy.grantable.includes(name)));
+     may set these. The list itself is still bounded here: a child keeps what
+     it asked for only where its seat granted that very name. */
+  const seatServers = (input.seatMcpServers ?? []).filter((name) => isOperatorMcpServerName(name, policy));
+  if ((input.telegramSeatGrant === true || seatServers.length > 0) && storedSessionOriginFor(input) === "delegated") {
+    const seatGranted = new Set([...(input.telegramSeatGrant === true ? ["telegram"] : []), ...seatServers]);
+    return withViewer((input.requested ?? []).filter((name) => seatGranted.has(name) && isGrantableMcpServer(name, policy)));
   }
   return mcpServersForSession({ origin: storedSessionOriginFor(input), requested: input.requested }, policy);
 }
@@ -251,7 +327,7 @@ export function mcpServersForStoredSession(
     origin rule and the bound. */
 export function grantedMcpServers(value: readonly string[] | undefined | null, policy: McpGrantPolicy = MCP_GRANT_POLICY): string[] {
   if (!Array.isArray(value)) return [...DEFAULT_SPAWN_MCP_SERVERS];
-  return withViewer(value.filter((name) => typeof name === "string" && policy.grantable.includes(name)));
+  return withViewer(value.filter((name) => isGrantableMcpServer(name, policy)));
 }
 
 /* The durable shapes this module re-decides grants on. Typed structurally and
@@ -272,6 +348,7 @@ type StoredReceipt = {
   key?: { engine: string; sessionId: string } | null;
   launchProfile?: { mcpServers: string[] } | null;
   telegramSeatGrant?: boolean;
+  seatMcpServers?: string[];
 };
 type StoredLineageEdge = {
   childConversationId?: string;
@@ -279,7 +356,7 @@ type StoredLineageEdge = {
   source?: string;
   /** Which launch the edge was written for. Admission (#393) records it, and it
       lives on the EDGE, so a receipt cannot choose which edge names it. */
-  evidence?: { launchId?: string | null; telegramSeatGrant?: boolean } | null;
+  evidence?: { launchId?: string | null; telegramSeatGrant?: boolean; seatMcpServers?: string[] } | null;
 };
 export interface StoredGrantFile {
   conversations: Record<string, StoredConversation>;
@@ -376,21 +453,53 @@ export function storedTelegramSeatGrantFor(
   childId: string,
   policy: McpGrantPolicy = MCP_GRANT_POLICY,
 ): boolean {
+  return storedSeatGrantFor(file, childId, policy).telegram;
+}
+
+/** The operator servers (DLG-10) the same three rows attest for a child: the
+ * names its lineage edge AND its admitting receipt both record, that its
+ * operator seat still holds. Either row alone grants nothing. */
+export function storedSeatMcpServersFor(
+  file: StoredGrantFile,
+  childId: string,
+  policy: McpGrantPolicy = MCP_GRANT_POLICY,
+): string[] {
+  return storedSeatGrantFor(file, childId, policy).servers;
+}
+
+function seatServerList(value: unknown, policy: McpGrantPolicy): string[] {
+  return Array.isArray(value) ? value.filter((name) => isOperatorMcpServerName(name, policy)) : [];
+}
+
+const NO_SEAT_GRANT = Object.freeze({ telegram: false, servers: [] as string[] });
+
+function storedSeatGrantFor(
+  file: StoredGrantFile,
+  childId: string,
+  policy: McpGrantPolicy,
+): { telegram: boolean; servers: string[] } {
   const edge = file.lineageEdges?.[childId];
   const launchId = edge?.evidence?.launchId;
   const parentId = edge?.parentConversationId;
   if (!launchId || !parentId || parentId === childId || edge?.source !== "viewer-spawn"
-    || edge.childConversationId !== childId || edge.evidence?.telegramSeatGrant !== true) return false;
+    || edge.childConversationId !== childId) return NO_SEAT_GRANT;
+  const edgeServers = seatServerList(edge.evidence?.seatMcpServers, policy);
+  if (edge.evidence?.telegramSeatGrant !== true && edgeServers.length === 0) return NO_SEAT_GRANT;
   const receipt = file.receipts?.[launchId];
   const parent = file.conversations[parentId];
-  if (!receipt?.telegramSeatGrant || receipt.launchId !== launchId || receipt.conversationId !== childId
+  if (!receipt || receipt.launchId !== launchId || receipt.conversationId !== childId
     || receipt.parentConversationId !== parentId || !parent
-    || parent.agentRole !== "orchestrator" || parent.delegationDepth !== 0) return false;
+    || parent.agentRole !== "orchestrator" || parent.delegationDepth !== 0) return NO_SEAT_GRANT;
   const parentGeneration = parent.generations.at(-1);
-  if (!parentGeneration || parentGeneration.launchProfile.parentConversationId) return false;
+  if (!parentGeneration || parentGeneration.launchProfile.parentConversationId) return NO_SEAT_GRANT;
   const parentEdge = file.lineageEdges?.[parentId];
-  return decideStoredGrant(parent, parentGeneration, policy,
-    Boolean(parentEdge?.parentConversationId && parentEdge.parentConversationId !== parentId), false).includes("telegram");
+  const seatHolds = decideStoredGrant(parent, parentGeneration, policy,
+    Boolean(parentEdge?.parentConversationId && parentEdge.parentConversationId !== parentId), () => NO_SEAT_GRANT);
+  const receiptServers = seatServerList(receipt.seatMcpServers, policy);
+  return {
+    telegram: edge.evidence?.telegramSeatGrant === true && receipt.telegramSeatGrant === true && seatHolds.includes("telegram"),
+    servers: edgeServers.filter((name) => receiptServers.includes(name) && seatHolds.includes(name)),
+  };
 }
 
 function storedGrantOwnership(
@@ -416,7 +525,7 @@ function storedGrantOwnership(
     for (const generation of conversation.generations) {
       const rowKey = generationEntryRowKey(conversation.engine, generation);
       const granted = decideStoredGrant(conversation, generation, policy, lineageDelegated,
-        storedTelegramSeatGrantFor(file, conversationId, policy));
+        () => storedSeatGrantFor(file, conversationId, policy));
       if (decideGenerations && !sameGrant(generation.launchProfile.mcpServers, granted)) {
         generation.launchProfile.mcpServers = granted;
       }
@@ -596,9 +705,10 @@ function receiptGrant(
   });
   const attested = attestations.get(launchId);
   if (attested && (attested.size > 1 || !attested.has(described))) return null;
+  const seatGrant = receipt.conversationId ? storedSeatGrantFor(file, receipt.conversationId, policy) : NO_SEAT_GRANT;
   return mcpServersForStoredSession({ agentRole: receipt.agentRole, delegationDepth: receipt.delegationDepth,
     parentConversationId: receipt.parentConversationId, requested: receipt.launchProfile!.mcpServers,
-    telegramSeatGrant: receipt.conversationId ? storedTelegramSeatGrantFor(file, receipt.conversationId, policy) : false }, policy);
+    telegramSeatGrant: seatGrant.telegram, seatMcpServers: seatGrant.servers }, policy);
 }
 
 function reboundGrants<T extends StoredGrantFile>(file: T, policy: McpGrantPolicy, assembled: boolean): T {
@@ -630,7 +740,8 @@ function decideStoredGrant(
   /** Whether a lineage edge — a row outside this conversation — records it as
       somebody's child. */
   lineageDelegated: boolean,
-  telegramSeatGrant: boolean,
+  /** Read only for a profile claiming more than the baseline. */
+  seatGrant: () => { telegram: boolean; servers: string[] },
 ): string[] {
   const stored = generation.launchProfile.mcpServers;
   /* Every read walks this, so the overwhelmingly common baseline profile skips
@@ -647,9 +758,10 @@ function decideStoredGrant(
      root shape is exactly how such a row gets written. Deny rather than believe
      whichever copy is more convenient. */
   if (lineageDelegated && origin !== "delegated") return [...DEFAULT_SPAWN_MCP_SERVERS];
+  const granted = origin === "delegated" ? seatGrant() : NO_SEAT_GRANT;
   return mcpServersForStoredSession({ parentConversationId: generation.launchProfile.parentConversationId,
     agentRole: conversation.agentRole, delegationDepth: conversation.delegationDepth,
-    requested: stored, telegramSeatGrant }, policy);
+    requested: stored, telegramSeatGrant: granted.telegram, seatMcpServers: granted.servers }, policy);
 }
 
 /**

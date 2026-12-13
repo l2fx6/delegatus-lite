@@ -13,7 +13,7 @@ import { stableMcpRuntimeRoot } from "@/runtime-host/mcpRuntimeRelease";
 import { viewerMcpStateContext } from "../../../bin/mcp-state-paths.mjs";
 
 import type { AgentEngine } from "./cli";
-import { grantedMcpServers } from "./mcpAllowlist";
+import { grantedMcpServers, isOperatorMcpServerName } from "./mcpAllowlist";
 import { installProcessCleanupHook, PROCESS_CLEANUP_HOOK_PREFIX } from "./processCleanupPolicy";
 
 type JsonObject = Record<string, unknown>;
@@ -342,6 +342,192 @@ export function resolveClaudeMcpServers(
   return { ...rootServers, ...sharedProjectServers, ...localProjectServers };
 }
 
+/* A reference Claude expands from the agent's environment at launch. A
+   `${VAR:-default}` form is not one: its default is a literal. */
+const ENV_REFERENCE = "\\$\\{[A-Za-z_][A-Za-z0-9_]*\\}";
+const PURE_REFERENCE = new RegExp(`^\\s*${ENV_REFERENCE}\\s*$`);
+/* An auth scheme in front of a reference: `Bearer ${MY_TOKEN}`. */
+const SCHEME_REFERENCE = new RegExp(`^\\s*(?:Bearer|Basic|Token|Bot|Digest)\\s+${ENV_REFERENCE}\\s*$`, "i");
+/* A `--header` argument of the same shape: `Authorization: Bearer ${T}`. */
+const HEADER_ARGUMENT = new RegExp(`^[A-Za-z0-9-]+:\\s*(?:(?:Bearer|Basic|Token|Bot|Digest)\\s+)?${ENV_REFERENCE}\\s*$`, "i");
+/* Option flags that take no value, so the word after them is positional. */
+const VALUELESS_FLAGS = new Set(["-y", "--yes", "-q", "--quiet", "--silent", "-v", "--verbose", "--debug",
+  "-i", "-t", "-it", "--rm", "--init", "--stdio", "--read-only", "--readonly"]);
+/* A flag value that cannot carry a secret: a port or count, a boolean word. */
+const PLAIN_FLAG_VALUE = /^(?:\d{1,6}|true|false|yes|no|on|off)$/i;
+/* OAuth settings Claude reads that are not secrets; any other OAuth value
+   must be a reference. */
+const OAUTH_PUBLIC_FIELDS = new Set(["clientId", "callbackPort", "authServerMetadataUrl", "scope", "scopes", "resource"]);
+
+/** A token by its shape: a known credential prefix, a JWT, or a long mixed
+    run of letters and digits. A second line of defence for literals the
+    value rules above let through (a positional argument, a path segment). */
+function secretShaped(value: string): boolean {
+  const text = value.trim();
+  if (/^(?:sk|pk|rk)[-_]|^(?:ghp|gho|ghu|ghs|ghr)_|^github_pat_|^xox[abposr]-|^AKIA[0-9A-Z]{12,}|^AIza|^glpat-|^eyJ[A-Za-z0-9_-]{8,}\./.test(text)) return true;
+  /* Judged per path segment, so a long path of ordinary names is not one. */
+  return text.split("/").some((segment) => {
+    if (!/^[A-Za-z0-9_+=-]{24,}$/.test(segment)) return false;
+    const digits = segment.replace(/[^0-9]/g, "").length;
+    const upper = segment.replace(/[^A-Z]/g, "").length;
+    const lower = segment.replace(/[^a-z]/g, "").length;
+    return digits >= 4 && (upper >= 2 || lower >= 2) && (upper + lower) >= 4;
+  });
+}
+
+/** Why a URL carries a literal secret, or null. */
+function urlLiteralSecret(where: string, raw: string): string | null {
+  const placeholder = "llvreference";
+  let url: URL;
+  try {
+    url = new URL(raw.replace(new RegExp(ENV_REFERENCE, "g"), placeholder));
+  } catch {
+    return `${where} is not a URL`;
+  }
+  if ((url.username && url.username !== placeholder) || (url.password && url.password !== placeholder)) {
+    return `${where} carries a user name or password`;
+  }
+  for (const [key, value] of url.searchParams) {
+    if (value && value !== placeholder) return `${where} query parameter ${key} holds a literal value`;
+  }
+  if (url.pathname.split("/").some((segment) => segment !== placeholder && secretShaped(decodeURIComponent(segment)))) {
+    return `${where} path holds a token`;
+  }
+  return null;
+}
+
+/**
+ * Why an operator server's definition would carry a secret into the per-spawn
+ * file, or null when it carries none (DLG-10). Values are allowed, not field
+ * names denied: an `env` or `headers` value passes only as a `${VAR}`
+ * reference (a header may put an auth scheme in front of one), a URL only
+ * without a user name, password or literal query value, and an argument only
+ * when it is positional or the value of an option is a reference. An OAuth
+ * server passes: Claude keeps its token in the store of the config dir, keyed
+ * by the server's name, type, url and headers.
+ */
+export function mcpDefinitionLiteralSecret(definition: JsonObject): string | null {
+  for (const [name, value] of Object.entries(record(definition.env) ?? {})) {
+    if (typeof value !== "string" || !PURE_REFERENCE.test(value)) return `env ${name} holds a literal value`;
+  }
+  for (const [name, value] of Object.entries(record(definition.headers) ?? {})) {
+    if (typeof value !== "string" || !(PURE_REFERENCE.test(value) || SCHEME_REFERENCE.test(value))) {
+      return `header ${name} holds a literal value`;
+    }
+  }
+  if (typeof definition.url === "string") {
+    const reason = urlLiteralSecret("url", definition.url);
+    if (reason) return reason;
+  }
+  for (const [name, value] of Object.entries(record(definition.oauth) ?? {})) {
+    if (!OAUTH_PUBLIC_FIELDS.has(name) && !(typeof value === "string" && PURE_REFERENCE.test(value))) {
+      return `oauth ${name} holds a literal value`;
+    }
+  }
+  const args = Array.isArray(definition.args) ? definition.args : [];
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (typeof arg !== "string") return `argument ${index + 1} is not a string`;
+    if (PURE_REFERENCE.test(arg)) continue;
+    const inline = /^(-{1,2}[A-Za-z0-9][A-Za-z0-9-]*)=([\s\S]*)$/.exec(arg);
+    if (inline) {
+      if (!PURE_REFERENCE.test(inline[2]!) && !PLAIN_FLAG_VALUE.test(inline[2]!)) return `argument ${inline[1]} holds a literal value`;
+      continue;
+    }
+    if (/^-{1,2}[A-Za-z0-9]/.test(arg)) {
+      const next = args[index + 1];
+      if (VALUELESS_FLAGS.has(arg) || arg.startsWith("--no-") || typeof next !== "string" || /^-{1,2}[A-Za-z0-9]/.test(next)) continue;
+      index += 1;
+      const environmentName = arg === "-e" || arg === "--env";
+      const accepted = PURE_REFERENCE.test(next) || PLAIN_FLAG_VALUE.test(next) || HEADER_ARGUMENT.test(next)
+        || (environmentName && new RegExp(`^[A-Za-z_][A-Za-z0-9_]*(?:=${ENV_REFERENCE})?$`).test(next))
+        || (/^https?:\/\//i.test(next) && urlLiteralSecret(`argument ${arg}`, next) === null);
+      if (!accepted) return `argument ${arg} holds a literal value`;
+      continue;
+    }
+    if (/^https?:\/\//i.test(arg)) {
+      const reason = urlLiteralSecret(`argument ${index + 1}`, arg);
+      if (reason) return reason;
+      continue;
+    }
+    if (secretShaped(arg)) return `argument ${index + 1} looks like a token`;
+  }
+  return null;
+}
+
+/** One Claude config's user-level servers, what it withholds and why. */
+export interface ClaudeUserMcpServersRead {
+  servers: JsonObject;
+  withheld: { name: string; reason: string }[];
+  /** Why the file could not be read; its servers are then none. */
+  unreadable: string | null;
+}
+
+/**
+ * The servers the operator registered at their own user level in one Claude
+ * config: the root `mcpServers` table of its `.claude.json` (DLG-10). Project
+ * `.mcp.json` and local (per-project) entries are not part of it, and the
+ * Viewer-owned names never are. A server whose definition would carry a
+ * secret into the spawn file is withheld with its reason; a file that cannot
+ * be read holds none, and says so.
+ */
+export function readClaudeUserMcpServers(mcpStatePath: string): ClaudeUserMcpServersRead {
+  let state: JsonObject;
+  try {
+    state = fs.existsSync(mcpStatePath) ? readSettings(mcpStatePath) : {};
+  } catch (error) {
+    return { servers: {}, withheld: [], unreadable: error instanceof Error ? error.message : String(error) };
+  }
+  const servers: JsonObject = {};
+  const withheld: ClaudeUserMcpServersRead["withheld"] = [];
+  for (const [name, raw] of Object.entries(record(state.mcpServers) ?? {})) {
+    const definition = record(raw);
+    if (!isOperatorMcpServerName(name) || !definition) continue;
+    const reason = mcpDefinitionLiteralSecret(definition);
+    if (reason) withheld.push({ name, reason });
+    else servers[name] = definition;
+  }
+  return { servers, withheld, unreadable: null };
+}
+
+export function claudeUserMcpServers(mcpStatePath: string): JsonObject {
+  return readClaudeUserMcpServers(mcpStatePath).servers;
+}
+
+/** The operator's servers across the Claude configs a launch may run under. */
+export interface OperatorMcpServerRegistry {
+  /** Grantable names, sorted. */
+  names: readonly string[];
+  /** Registered but not passed to agents, with why; none of these is in `names`. */
+  withheld?: readonly { name: string; reason: string }[];
+  /** Configs that could not be read, each with why. */
+  unreadable?: readonly string[];
+}
+
+/** Admission grants and validates by these names; each launch still copies
+    only what its own config defines. */
+export function operatorUserMcpServers(mcpStatePaths: readonly string[]): OperatorMcpServerRegistry {
+  const names = new Set<string>();
+  const withheld = new Map<string, string>();
+  const unreadable: string[] = [];
+  for (const statePath of new Set(mcpStatePaths)) {
+    const read = readClaudeUserMcpServers(statePath);
+    if (read.unreadable) unreadable.push(read.unreadable);
+    for (const name of Object.keys(read.servers)) names.add(name);
+    for (const entry of read.withheld) if (!withheld.has(entry.name)) withheld.set(entry.name, entry.reason);
+  }
+  return {
+    names: [...names].sort(),
+    withheld: [...withheld].filter(([name]) => !names.has(name)).map(([name, reason]) => ({ name, reason }))
+      .sort((left, right) => left.name.localeCompare(right.name)),
+    unreadable,
+  };
+}
+
+export function operatorUserMcpServerNames(mcpStatePaths: readonly string[]): string[] {
+  return [...operatorUserMcpServers(mcpStatePaths).names];
+}
+
 export function viewerMcpRegistered(
   home: string,
   cwd: string | undefined,
@@ -358,6 +544,16 @@ function claudeMcpServers(
   viewerTransport: ViewerMcpTransport,
 ): JsonObject {
   const registered = resolveClaudeMcpServers(home, cwd, mcpStatePath);
+  /* An operator server (DLG-10) is defined by the operator's user-level table
+     alone, read now: a server the operator removed is absent here and the
+     launch carries nothing for it, and a project's `.mcp.json` cannot supply
+     or replace its definition. The definition is copied as written, so its
+     name, type, url and headers — what Claude keys a stored OAuth token by —
+     match the user-level entry and the token stays in the config dir's own
+     credential store; nothing here reads or writes a token. */
+  const userStatePath = mcpStatePath ?? path.join(home, ".claude.json");
+  const user = readClaudeUserMcpServers(userStatePath);
+  const userServers = user.servers;
   /* The grant bound is enforced again here (issue #739): the per-spawn
      `--strict-mcp-config` file is copied from the re-validated list, so a
      server the Viewer cannot grant is never written into it. */
@@ -368,6 +564,16 @@ function claudeMcpServers(
     /* Over HTTP the Viewer owns the whole definition: a registered stdio
        launcher is replaced, never merged into. */
     if (name === "viewer" && http) return [[name, viewerMcpHttpClaudeEntry()]];
+    if (isOperatorMcpServerName(name)) {
+      const own = record(userServers[name]);
+      if (own) return [[name, own]];
+      /* Granted but not carried: say which and why in the launch log. */
+      const reason = user.unreadable
+        ?? user.withheld.find((entry) => entry.name === name)?.reason
+        ?? `it is not registered at the user level of ${userStatePath}`;
+      console.warn(`Delegatus: MCP server ${name} is not passed to this launch: ${reason}`);
+      return [];
+    }
     const definition = record(registered[name])
       ?? (name === "viewer" ? { type: "stdio", ...viewerMcpServerEntry() } : null);
     if (!definition) return [];

@@ -12,6 +12,7 @@ import { SqliteAgentRegistryStore } from "./sqliteRegistryStore";
 
 import {
   GRANTABLE_MCP_SERVERS,
+  VIEWER_OWNED_MCP_GRANT_POLICY,
   reboundAssembledMcpGrants,
   MCP_GRANT_POLICY,
   defaultMcpServersForOrigin,
@@ -223,14 +224,20 @@ test("a stored conversation whose delegation depth was erased loses its grant on
 
 test("a launch profile hand-edited to carry an ungranted server is re-bounded at the point of use", () => {
   expect(grantedMcpServers(["viewer", "slack", "test-connector"], WITH_CONNECTOR)).toEqual(["viewer", "test-connector"]);
-  expect(grantedMcpServers(["viewer", "slack"])).toEqual(["viewer"]);
+  /* The shipped bound also passes a name shaped like an operator user-level
+     server (DLG-10): which of those exist is the operator's config, read where
+     the grant is decided and again where the launch copies the definition. A
+     name no Claude server could carry, or one Codex does not own, is dropped. */
+  expect(grantedMcpServers(["viewer", "slack"])).toEqual(["viewer", "slack"]);
+  expect(grantedMcpServers(["viewer", "*", "a/b", "slack"], VIEWER_OWNED_MCP_GRANT_POLICY)).toEqual(["viewer"]);
+  expect(grantedMcpServers(["viewer", "*", "a/b"])).toEqual(["viewer"]);
   /* The shipped bound (tranche 2) passes telegram through this same gate. */
   expect(grantedMcpServers(["viewer", "telegram"])).toEqual(["viewer", "telegram"]);
   expect(grantedMcpServers(undefined)).toEqual(["viewer"]);
   /* Durable storage re-bounds the edit as it is written, and every engine's
      enable table is materialized from the re-validated list, never the stored
      one — a profile edited behind the Viewer's back grants nothing. */
-  expect(emptyLaunchProfile({ mcpServers: ["viewer", "slack"] }).mcpServers).toEqual(["viewer"]);
+  expect(emptyLaunchProfile({ mcpServers: ["viewer", "*"] }).mcpServers).toEqual(["viewer"]);
   const thread = headlessCodexThreadConfig({
     config: { mcp_servers: { viewer: {}, telegram: {}, "agent-browser": {} } },
   }, false, ["viewer", "telegram", "agent-browser"]) as { mcp_servers: Record<string, { enabled: boolean }> };
@@ -291,6 +298,109 @@ function settledParent(store: AgentRegistry, mcpServers: string[], label = "nest
   if (settled.kind !== "settled") throw new Error("expected parent settlement");
   return settled.conversation.id;
 }
+
+/* Operator user-level servers (DLG-10), decided by the shipped policy. */
+function settledSeat(store: AgentRegistry, mcpServers: string[], label: string) {
+  const seat = beginLegacySpawnFixture(store, {
+    engine: "codex", cwd: "/repo", role: "orchestrator", origin: { kind: "operator" }, launchProfile: { mcpServers },
+  });
+  if (seat.kind !== "created") throw new Error("expected seat reservation");
+  const settled = settleAs(store, seat.receipt.launchId, label);
+  if (settled.kind !== "settled") throw new Error("expected seat settlement");
+  return settled.conversation.id;
+}
+
+function settledChild(store: AgentRegistry, parentId: string, mcpServers: string[], seatMcpServers: string[] | undefined, label: string) {
+  const child = beginLegacySpawnFixture(store, {
+    engine: "codex", cwd: "/repo", role: "builder",
+    parentConversationId: parentId as never,
+    origin: { kind: "agent", conversationId: parentId as never },
+    launchProfile: { mcpServers },
+    ...(seatMcpServers ? { seatMcpServers } : {}),
+  });
+  if (child.kind !== "created") throw new Error("expected child reservation");
+  const settled = settleAs(store, child.receipt.launchId, label);
+  if (settled.kind !== "settled") throw new Error("expected child settlement");
+  return { conversationId: settled.conversation.id, launchId: child.receipt.launchId };
+}
+
+test("operator user-level servers: a root holds all by default and a request only narrows them", () => {
+  const operatorServers = ["github", "trello"];
+  expect(mcpServersForSession({ origin: "operator-root", requested: null, operatorServers }))
+    .toEqual(["viewer", "telegram", "github", "trello"]);
+  expect(mcpServersForSession({ origin: "operator-root", requested: ["viewer", "trello"], operatorServers }))
+    .toEqual(["viewer", "trello"]);
+  expect(mcpServersForSession({ origin: "operator-root", requested: null, operatorServers: [] }))
+    .toEqual(["viewer", "telegram"]);
+  expect(mcpServersForSession({ origin: "delegated", requested: ["viewer", "trello"], operatorServers }))
+    .toEqual(["viewer"]);
+  expect(normalizeSpawnMcpServers(["trello"], undefined, operatorServers)).toEqual({ ok: true, value: ["viewer", "trello"] });
+  expect(normalizeSpawnMcpServers(["jira"], undefined, operatorServers))
+    .toEqual({ ok: false, error: "mcpServers may only contain viewer, telegram, github, trello; rejected: jira" });
+  /* Removed from the operator's config: the name is unknown at admission. */
+  expect(normalizeSpawnMcpServers(["trello"], undefined, ["github"]).ok).toBe(false);
+});
+
+test("a worker keeps exactly the operator servers its seat named, and cannot widen them by editing its rows", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "llv-mcp-seat-servers-"));
+  try {
+    const store = new AgentRegistry(path.join(directory, "registry.json"));
+    const seatId = settledSeat(store, ["viewer", "trello", "github"], "seat-servers-seat");
+    expect(store.snapshot().conversations[seatId]!.generations.at(-1)!.launchProfile.mcpServers)
+      .toEqual(["viewer", "trello", "github"]);
+
+    const named = settledChild(store, seatId, ["viewer", "trello"], ["trello"], "seat-servers-named");
+    const plain = settledChild(store, seatId, ["viewer", "trello"], undefined, "seat-servers-plain");
+    const notHeld = settledChild(store, seatId, ["viewer", "jira"], ["jira"], "seat-servers-not-held");
+    const snapshot = store.snapshot();
+    const profileOf = (file: RegistryFile, id: string) => file.conversations[id]!.generations.at(-1)!.launchProfile.mcpServers;
+    expect(profileOf(snapshot, named.conversationId)).toEqual(["viewer", "trello"]);
+    expect(snapshot.receipts[named.launchId]!.launchProfile.mcpServers).toEqual(["viewer", "trello"]);
+    expect(profileOf(snapshot, plain.conversationId)).toEqual(["viewer"]);
+    expect(profileOf(snapshot, notHeld.conversationId)).toEqual(["viewer"]);
+
+    /* The worker adds a server its seat holds but never named for it. */
+    const edited = structuredClone(snapshot);
+    edited.conversations[named.conversationId]!.generations.at(-1)!.launchProfile.mcpServers = ["viewer", "trello", "github"];
+    edited.receipts[named.launchId]!.launchProfile.mcpServers = ["viewer", "trello", "github"];
+    expect(profileOf(reboundAssembledMcpGrants(structuredClone(edited)), named.conversationId)).toEqual(["viewer", "trello"]);
+    /* Rewriting one witness is not enough: the edge and the receipt must agree. */
+    const receiptOnly = structuredClone(edited);
+    receiptOnly.receipts[named.launchId]!.seatMcpServers = ["trello", "github"];
+    expect(profileOf(reboundAssembledMcpGrants(receiptOnly), named.conversationId)).toEqual(["viewer", "trello"]);
+    const edgeOnly = structuredClone(edited);
+    edgeOnly.lineageEdges[named.conversationId]!.evidence.seatMcpServers = ["trello", "github"];
+    expect(profileOf(reboundAssembledMcpGrants(edgeOnly), named.conversationId)).toEqual(["viewer", "trello"]);
+    /* A plain worker naming a seat server on its own rows still holds viewer. */
+    const plainEdit = structuredClone(snapshot);
+    plainEdit.conversations[plain.conversationId]!.generations.at(-1)!.launchProfile.mcpServers = ["viewer", "trello"];
+    expect(profileOf(reboundAssembledMcpGrants(plainEdit), plain.conversationId)).toEqual(["viewer"]);
+    /* Once the seat no longer holds the server, the child loses it too. */
+    const seatNarrowed = structuredClone(snapshot);
+    seatNarrowed.conversations[seatId]!.generations.at(-1)!.launchProfile.mcpServers = ["viewer", "github"];
+    expect(profileOf(reboundAssembledMcpGrants(seatNarrowed), named.conversationId)).toEqual(["viewer"]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a seat grant is honoured only from an operator seat, never from a delegated worker", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "llv-mcp-worker-servers-"));
+  try {
+    const store = new AgentRegistry(path.join(directory, "registry.json"));
+    const seatId = settledSeat(store, ["viewer", "trello"], "worker-servers-seat");
+    const worker = settledChild(store, seatId, ["viewer", "trello"], ["trello"], "worker-servers-worker");
+    expect(store.snapshot().conversations[worker.conversationId]!.generations.at(-1)!.launchProfile.mcpServers)
+      .toEqual(["viewer", "trello"]);
+    /* The worker, holding trello, names it for its own child. */
+    const grandchild = settledChild(store, worker.conversationId, ["viewer", "trello"], ["trello"], "worker-servers-grandchild");
+    const snapshot = store.snapshot();
+    expect(snapshot.receipts[grandchild.launchId]!.seatMcpServers).toBeUndefined();
+    expect(snapshot.conversations[grandchild.conversationId]!.generations.at(-1)!.launchProfile.mcpServers).toEqual(["viewer"]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test("a nested spawn resets its parent allowlist while resume preserves it", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "llv-mcp-nested-reset-"));
@@ -1778,8 +1888,10 @@ test("a held registry store restores its grant journal and drops cached decision
     expect(caches.grantDecisions).toBeNull();
     expect(caches.readOnlyCache).toBeNull();
     expect(store.readOnlySnapshot().file.receipts[launchId]!.error).toBe("restored");
+    /* A path that re-bounds with the shipped policy reads `test-connector` as
+       an operator user-level name (DLG-10), which a proven operator root keeps. */
     expect(store.read(file => file.conversations[rootId]!.generations.at(-1)!.launchProfile.mcpServers))
-      .toEqual(["viewer"]);
+      .toEqual(["viewer", "test-connector"]);
     store.mutate(file => { file.receipts[launchId]!.error = "after restore"; }, false);
     expect(store.readOnlySnapshot().file.receipts[launchId]!.error).toBe("after restore");
     const db = new Database(filename, { readonly: true });
