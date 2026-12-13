@@ -405,8 +405,13 @@ test("a seat grant is honoured only from an operator seat, never from a delegate
 test("a seat designated after a rotation keeps its operator servers and its child's; an undesignated orchestrator does not", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "llv-mcp-rotated-seat-"));
   try {
-    const store = new AgentRegistry(path.join(directory, "registry.json"));
+    /* The seat store's answer: the seats it designated. The test policy hands
+       it in; production asks the store itself. */
+    const designatedInStore = new Set<string>();
+    const policy: McpGrantPolicy = { ...MCP_GRANT_POLICY, designatedSeatWitness: (id) => designatedInStore.has(id) };
+    const store = new AgentRegistry(path.join(directory, "registry.json"), undefined, undefined, { sqliteMode: "off", mcpGrantPolicy: policy });
     const designate = (conversationId: string, predecessor: string | null, epoch: number) => {
+      designatedInStore.add(conversationId);
       const at = "2026-12-14T00:00:00.000Z";
       store.stampOrchestratorSeatIdentity({ project: "repo-rotation", seatEpoch: epoch, conversationId,
         predecessorConversationId: predecessor, designatedAt: at, activatedAt: at });
@@ -431,16 +436,48 @@ test("a seat designated after a rotation keeps its operator servers and its chil
        same shape is a delegated orchestrator and holds the baseline. */
     const resumedShape = structuredClone(snapshot);
     resumedShape.conversations[rotated]!.generations.at(-1)!.launchProfile.parentConversationId = previous as never;
-    expect(profileOf(reboundAssembledMcpGrants(structuredClone(resumedShape)), rotated)).toEqual(["viewer", "trello"]);
+    expect(profileOf(reboundAssembledMcpGrants(structuredClone(resumedShape), policy), rotated)).toEqual(["viewer", "trello"]);
     const unstamped = structuredClone(resumedShape);
     delete unstamped.conversations[rotated]!.designatedSeat;
     unstamped.memberships[rotated] = [];
-    expect(profileOf(reboundAssembledMcpGrants(unstamped), rotated)).toEqual(["viewer"]);
+    expect(profileOf(reboundAssembledMcpGrants(unstamped, policy), rotated)).toEqual(["viewer"]);
+    /* Stamped, but the seat store never designated it: not a seat. */
+    const unwitnessed: McpGrantPolicy = { ...policy, designatedSeatWitness: () => false };
+    expect(profileOf(reboundAssembledMcpGrants(structuredClone(resumedShape), unwitnessed), rotated)).toEqual(["viewer"]);
     const fakeSuccessor = structuredClone(snapshot);
     fakeSuccessor.conversations[undesignated]!.generations.at(-1)!.launchProfile.parentConversationId = rotated as never;
     fakeSuccessor.lineageEdges[undesignated] = { ...structuredClone(snapshot.lineageEdges[rotated]!),
       childConversationId: undesignated as never, parentConversationId: rotated as never };
-    expect(profileOf(reboundAssembledMcpGrants(fakeSuccessor), undesignated)).toEqual(["viewer"]);
+    expect(profileOf(reboundAssembledMcpGrants(fakeSuccessor, policy), undesignated)).toEqual(["viewer"]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("a worker that rewrites only its own row into a designated seat's shape gains nothing", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "llv-mcp-forged-seat-"));
+  try {
+    /* The shipped policy: the witness is the real seat store, which in this
+       isolated state designates nobody. */
+    const store = new AgentRegistry(path.join(directory, "registry.json"));
+    const seatId = settledSeat(store, ["viewer", "trello", "github"], "forged-seat-parent");
+    const worker = settledChild(store, seatId, ["viewer"], undefined, "forged-seat-worker");
+    const forged = structuredClone(store.snapshot());
+    const row = forged.conversations[worker.conversationId]!;
+    row.agentRole = "orchestrator";
+    row.delegationDepth = 0;
+    row.designatedSeat = true;
+    row.generations.at(-1)!.launchProfile.mcpServers = ["viewer", "trello", "github"];
+    const profileOf = (file: RegistryFile) => file.conversations[worker.conversationId]!.generations.at(-1)!.launchProfile.mcpServers;
+    expect(profileOf(reboundAssembledMcpGrants(structuredClone(forged)))).toEqual(["viewer"]);
+    /* The membership row forged beside it is no witness either. */
+    const withMembership = structuredClone(forged);
+    withMembership.memberships[worker.conversationId] = [{ conversationId: worker.conversationId as never, kind: "orchestrator",
+      containerId: "repo-forged", role: "orchestrator", slot: "seat:99", stageId: null, stageOrder: null, round: null,
+      parentConversationId: seatId as never, runtime: null, createdAt: "2026-12-14T00:00:00.000Z" }];
+    expect(profileOf(reboundAssembledMcpGrants(withMembership))).toEqual(["viewer"]);
+    /* A single-row read of the forged row decides the same. */
+    expect(profileOf(reboundStoredMcpGrants({ ...structuredClone(forged), entries: {}, receipts: {} }))).toEqual(["viewer"]);
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
   }

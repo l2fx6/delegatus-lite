@@ -7072,7 +7072,7 @@ export class AgentRegistry {
         && seatParentProfile?.mcpServers.includes("telegram") === true;
       /* A designated seat grants operator servers whichever seat it took over
          from: designation records that predecessor as its lineage parent. */
-      const operatorServerSeatParent = operatorSeatParent || storedDesignatedSeat(file, parentConversationId);
+      const operatorServerSeatParent = operatorSeatParent || storedDesignatedSeat(file, parentConversationId, this.mcpGrantPolicy);
       /* DLG-10: the operator servers the seat named, bounded by what the seat
          itself holds. A successor inherits only what its own edge and receipt
          attested for the conversation. */
@@ -7092,7 +7092,7 @@ export class AgentRegistry {
         telegramSeatGrant,
         seatMcpServers,
         /* A seat's own resume keeps what it holds, its predecessor link aside. */
-        designatedSeat: successorIdentity && existingConversation ? storedDesignatedSeat(file, existingConversation.id) : false,
+        designatedSeat: successorIdentity && existingConversation ? storedDesignatedSeat(file, existingConversation.id, this.mcpGrantPolicy) : false,
       }, this.mcpGrantPolicy);
       let rejection: SpawnRejection | null = null;
       if (resolvedOrigin) {

@@ -1423,6 +1423,35 @@ export function activeOrchestratorSeats(): OrchestratorSeat[] {
   return Object.values(readOrchestratorSeatFile().seats);
 }
 
+/* The conversations this store has ever designated — active seats and revoked
+   ones, as {@link orchestratorSeatIdentityForConversation} reads them — kept
+   against the file's identity, so a caller asking on every registry read
+   (DLG-10) costs one stat until the store changes. One entry: the current
+   file's answer; it is replaced, never grown, when the file changes. */
+let everDesignatedCache: { stamp: string; conversationIds: ReadonlySet<string> } | null = null;
+
+/** Whether the seat store has ever designated this conversation. False when
+    the store is missing or unreadable: no record proves a seat then. */
+export function orchestratorSeatEverDesignated(conversationId: string): boolean {
+  const filePath = seatsFile();
+  let stamp: string;
+  try {
+    const stat = fs.statSync(filePath);
+    stamp = `${filePath}:${stat.ino}:${stat.size}:${stat.mtimeMs}`;
+  } catch {
+    return false;
+  }
+  if (everDesignatedCache?.stamp !== stamp) {
+    const file = readOrchestratorSeatFileOrNull();
+    if (!file) return false;
+    const conversationIds = new Set<string>();
+    for (const seat of Object.values(file.seats)) if (seat.conversationId) conversationIds.add(seat.conversationId);
+    for (const revocation of file.revocations) conversationIds.add(revocation.conversationId);
+    everDesignatedCache = { stamp, conversationIds };
+  }
+  return everDesignatedCache.conversationIds.has(conversationId);
+}
+
 /** The durable designation that identifies a writer, regardless of the
     project the writer is editing or whether its seat has since been revoked. */
 export function orchestratorSeatIdentityForConversation(conversationId: string): { project: string; seatEpoch: number } | null {
