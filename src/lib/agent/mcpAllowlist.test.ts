@@ -402,6 +402,50 @@ test("a seat grant is honoured only from an operator seat, never from a delegate
   }
 });
 
+test("a seat designated after a rotation keeps its operator servers and its child's; an undesignated orchestrator does not", () => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "llv-mcp-rotated-seat-"));
+  try {
+    const store = new AgentRegistry(path.join(directory, "registry.json"));
+    const designate = (conversationId: string, predecessor: string | null, epoch: number) => {
+      const at = "2026-12-14T00:00:00.000Z";
+      store.stampOrchestratorSeatIdentity({ project: "repo-rotation", seatEpoch: epoch, conversationId,
+        predecessorConversationId: predecessor, designatedAt: at, activatedAt: at });
+    };
+    const previous = settledSeat(store, ["viewer", "trello"], "rotation-previous");
+    designate(previous, null, 1);
+    const rotated = settledSeat(store, ["viewer", "trello"], "rotation-rotated");
+    designate(rotated, previous, 2);
+    /* An orchestrator at depth zero that took over from nobody's designation. */
+    const undesignated = settledSeat(store, ["viewer", "trello"], "rotation-undesignated");
+    const child = settledChild(store, rotated, ["viewer", "trello"], ["trello"], "rotation-child");
+
+    const snapshot = store.snapshot();
+    const profileOf = (file: RegistryFile, id: string) => file.conversations[id]!.generations.at(-1)!.launchProfile.mcpServers;
+    expect(snapshot.conversations[rotated]!.designatedSeat).toBe(true);
+    expect(snapshot.lineageEdges[rotated]!.parentConversationId).toBe(previous);
+    expect(profileOf(snapshot, rotated)).toEqual(["viewer", "trello"]);
+    expect(profileOf(snapshot, child.conversationId)).toEqual(["viewer", "trello"]);
+
+    /* The same rows with the predecessor named on the seat's own profile, as a
+       resume writes it: still the seat. Without the designation stamp, the
+       same shape is a delegated orchestrator and holds the baseline. */
+    const resumedShape = structuredClone(snapshot);
+    resumedShape.conversations[rotated]!.generations.at(-1)!.launchProfile.parentConversationId = previous as never;
+    expect(profileOf(reboundAssembledMcpGrants(structuredClone(resumedShape)), rotated)).toEqual(["viewer", "trello"]);
+    const unstamped = structuredClone(resumedShape);
+    delete unstamped.conversations[rotated]!.designatedSeat;
+    unstamped.memberships[rotated] = [];
+    expect(profileOf(reboundAssembledMcpGrants(unstamped), rotated)).toEqual(["viewer"]);
+    const fakeSuccessor = structuredClone(snapshot);
+    fakeSuccessor.conversations[undesignated]!.generations.at(-1)!.launchProfile.parentConversationId = rotated as never;
+    fakeSuccessor.lineageEdges[undesignated] = { ...structuredClone(snapshot.lineageEdges[rotated]!),
+      childConversationId: undesignated as never, parentConversationId: rotated as never };
+    expect(profileOf(reboundAssembledMcpGrants(fakeSuccessor), undesignated)).toEqual(["viewer"]);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("a nested spawn resets its parent allowlist while resume preserves it", () => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "llv-mcp-nested-reset-"));
   try {

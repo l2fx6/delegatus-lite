@@ -53,12 +53,18 @@ the account's `.claude.json`). Servers from a project's `.mcp.json` and
 project-local entries are not passed on.
 
 - Your orchestrator seat, and any session you start yourself, gets all of them.
-  An explicit `mcpServers` list narrows that.
+  An explicit `mcpServers` list narrows that. "The seat" is the project's
+  designated seat, however it was started: by you, by a rotation, or by the
+  seat tick. A seat receives the servers when it is launched. A seat started
+  before a server existed (or before Delegatus passed servers on) does not
+  hold it, and naming it is refused with that reason. Rotate the seat
+  (`rotate_orchestrator`) and the fresh seat holds every server.
 - A worker gets only `viewer`, unless the seat names a server when it calls
   `spawn_agent` for its own child:
   `spawn_agent({ src: "<the seat's own transcript path>", role: "builder", mcpServers: ["trello"], … })`.
   The seat must make the call itself (a live deputy of the seat counts as the
-  seat), and it can name only servers it holds. A worker cannot name any, for
+  seat), and it can name only servers it holds. A seat that has been rotated
+  away, or an orchestrator nobody designated, cannot grant any. A worker cannot name any, for
   itself or its children, even by passing the seat's transcript as `src`. An
   agent starting an orchestrator gets no operator servers. An unknown name is
   refused.

@@ -279,10 +279,14 @@ export function mcpServersForScheduledReport(
  * a pre-#393 row) therefore holds the baseline and nothing more, which is the
  * correct answer for a record whose origin nobody can attest to.
  */
-export function storedSessionOriginFor(input: SessionOriginInput): SessionOrigin {
+export function storedSessionOriginFor(input: SessionOriginInput & { designatedSeat?: boolean }): SessionOrigin {
   /* A seat is an operator-owned depth-zero launch even though its role is a
-     preset. A delegated orchestrator still has a parent or positive depth. */
-  if (input.agentRole === "orchestrator" && input.delegationDepth === 0 && !input.parentConversationId
+     preset. A delegated orchestrator still has a parent or positive depth —
+     except a designated seat (DLG-10): designation records the seat it took
+     over from as its lineage parent (`stampOrchestratorLineage`), and that
+     succession is not a delegation. */
+  if (input.agentRole === "orchestrator" && input.delegationDepth === 0
+    && (!input.parentConversationId || input.designatedSeat === true)
     && input.origin?.kind !== "agent") return "operator-root";
   if (sessionOriginFor(input) === "delegated") return "delegated";
   if (input.origin?.kind === "operator") return "operator-root";
@@ -301,6 +305,7 @@ export function storedSessionOriginFor(input: SessionOriginInput): SessionOrigin
  */
 export function mcpServersForStoredSession(
   input: SessionOriginInput & {
+    designatedSeat?: boolean;
     requested?: readonly string[] | null;
     telegramSeatGrant?: boolean;
     /** Operator servers an operator seat named for this child (DLG-10). */
@@ -333,7 +338,7 @@ export function grantedMcpServers(value: readonly string[] | undefined | null, p
 /* The durable shapes this module re-decides grants on. Typed structurally and
    type-only, so the storage layers can call in without a runtime cycle. */
 type StoredGeneration = { id: string; path?: string | null; launchProfile: { mcpServers: string[]; parentConversationId: string | null } };
-type StoredConversation = { engine: string; agentRole: string | null; delegationDepth: number | null; generations: StoredGeneration[] };
+type StoredConversation = { engine: string; agentRole: string | null; delegationDepth: number | null; designatedSeat?: true; generations: StoredGeneration[] };
 type StoredEntry = {
   key?: { engine: string; sessionId: string } | null;
   artifactPath?: string | null;
@@ -363,6 +368,27 @@ export interface StoredGrantFile {
   entries: Record<string, StoredEntry>;
   receipts?: Record<string, StoredReceipt>;
   lineageEdges?: Record<string, StoredLineageEdge>;
+  memberships?: Record<string, readonly { kind: string; role: string; slot: string }[]>;
+}
+
+/**
+ * Whether a durable conversation is a designated orchestrator seat (DLG-10):
+ * an orchestrator at depth zero that the seat designation stamped
+ * (`stampOrchestratorLineage`, the only writer of the row's `designatedSeat`
+ * and of the `orchestrator` membership kind). That covers a seat however it was launched — by the operator, by
+ * a rotation, by the seat tick — and never a worker, whose launch cannot write
+ * the membership. It stays on a seat that was later rotated away; the LIVE
+ * designation is checked where a new grant is decided (`/api/spawn`).
+ */
+export function storedDesignatedSeat(file: Pick<StoredGrantFile, "conversations" | "memberships">, conversationId: string | null | undefined): boolean {
+  if (!conversationId) return false;
+  const conversation = file.conversations[conversationId];
+  if (!conversation || conversation.agentRole !== "orchestrator" || conversation.delegationDepth !== 0) return false;
+  /* The row's own stamp decides it alone, in any partial view; a seat stamped
+     before the row carried one is still known by its membership. */
+  if (conversation.designatedSeat === true) return true;
+  return (file.memberships?.[conversationId] ?? []).some((row) =>
+    row.kind === "orchestrator" && row.role === "orchestrator" && row.slot.startsWith("seat:"));
 }
 
 function isBaselineGrant(names: readonly string[]): boolean {
@@ -491,13 +517,19 @@ function storedSeatGrantFor(
     || receipt.parentConversationId !== parentId || !parent
     || parent.agentRole !== "orchestrator" || parent.delegationDepth !== 0) return NO_SEAT_GRANT;
   const parentGeneration = parent.generations.at(-1);
-  if (!parentGeneration || parentGeneration.launchProfile.parentConversationId) return NO_SEAT_GRANT;
+  if (!parentGeneration) return NO_SEAT_GRANT;
   const parentEdge = file.lineageEdges?.[parentId];
+  const parentLineageDelegated = Boolean(parentEdge?.parentConversationId && parentEdge.parentConversationId !== parentId);
+  /* Telegram keeps its rule: a seat launched with no parent. Operator servers
+     also accept a designated seat that took over from another (DLG-10). */
+  const rootSeat = !parentGeneration.launchProfile.parentConversationId && !parentLineageDelegated;
+  const designatedSeat = storedDesignatedSeat(file, parentId);
+  if (!rootSeat && !designatedSeat) return NO_SEAT_GRANT;
   const seatHolds = decideStoredGrant(parent, parentGeneration, policy,
-    Boolean(parentEdge?.parentConversationId && parentEdge.parentConversationId !== parentId), () => NO_SEAT_GRANT);
+    parentLineageDelegated && !designatedSeat, () => NO_SEAT_GRANT, designatedSeat);
   const receiptServers = seatServerList(receipt.seatMcpServers, policy);
   return {
-    telegram: edge.evidence?.telegramSeatGrant === true && receipt.telegramSeatGrant === true && seatHolds.includes("telegram"),
+    telegram: rootSeat && edge.evidence?.telegramSeatGrant === true && receipt.telegramSeatGrant === true && seatHolds.includes("telegram"),
     servers: edgeServers.filter((name) => receiptServers.includes(name) && seatHolds.includes(name)),
   };
 }
@@ -516,16 +548,19 @@ function storedGrantOwnership(
   const conversationOrigins = new Map<string, SessionOrigin>();
   for (const [conversationId, conversation] of conversations) {
     const edge = file.lineageEdges?.[conversationId];
-    const lineageDelegated = Boolean(edge?.parentConversationId && edge.parentConversationId !== conversationId);
+    /* A designated seat's edge names the seat it succeeded, not a delegator. */
+    const designatedSeat = storedDesignatedSeat(file, conversationId);
+    const lineageDelegated = !designatedSeat && Boolean(edge?.parentConversationId && edge.parentConversationId !== conversationId);
     conversationOrigins.set(conversationId, storedSessionOriginFor({
       parentConversationId: conversation.generations.at(-1)?.launchProfile.parentConversationId ?? null,
       agentRole: conversation.agentRole,
       delegationDepth: conversation.delegationDepth,
+      designatedSeat,
     }));
     for (const generation of conversation.generations) {
       const rowKey = generationEntryRowKey(conversation.engine, generation);
       const granted = decideStoredGrant(conversation, generation, policy, lineageDelegated,
-        () => storedSeatGrantFor(file, conversationId, policy));
+        () => storedSeatGrantFor(file, conversationId, policy), designatedSeat);
       if (decideGenerations && !sameGrant(generation.launchProfile.mcpServers, granted)) {
         generation.launchProfile.mcpServers = granted;
       }
@@ -533,6 +568,7 @@ function storedGrantOwnership(
         parentConversationId: generation.launchProfile.parentConversationId,
         agentRole: conversation.agentRole,
         delegationDepth: conversation.delegationDepth,
+        designatedSeat,
       });
       if (!origins.has(rowKey)) origins.set(rowKey, origin);
       else if (origins.get(rowKey) !== origin) origins.set(rowKey, null);
@@ -621,7 +657,8 @@ function receiptAttestations(file: StoredGrantFile, ownership: StoredGrantOwners
          or pre-#393 row. Shed by retargeting `conversationId`, which is why it
          supplements the evidence index above rather than replacing it. */
       const namedEdge = file.lineageEdges?.[namedId];
-      if (namedEdge?.parentConversationId && namedEdge.parentConversationId !== namedId) attest(launchId, "delegated");
+      if (namedEdge?.parentConversationId && namedEdge.parentConversationId !== namedId
+        && !storedDesignatedSeat(file, namedId)) attest(launchId, "delegated");
       const named = ownership.conversationOrigins.get(namedId);
       if (named) attest(launchId, named);
     }
@@ -698,17 +735,19 @@ function receiptGrant(
   receipt: StoredReceipt,
   policy: McpGrantPolicy,
 ): string[] | null {
+  const designatedSeat = storedDesignatedSeat(file, receipt.conversationId);
   const described = storedSessionOriginFor({
     agentRole: receipt.agentRole,
     delegationDepth: receipt.delegationDepth,
     parentConversationId: receipt.parentConversationId,
+    designatedSeat,
   });
   const attested = attestations.get(launchId);
   if (attested && (attested.size > 1 || !attested.has(described))) return null;
   const seatGrant = receipt.conversationId ? storedSeatGrantFor(file, receipt.conversationId, policy) : NO_SEAT_GRANT;
   return mcpServersForStoredSession({ agentRole: receipt.agentRole, delegationDepth: receipt.delegationDepth,
     parentConversationId: receipt.parentConversationId, requested: receipt.launchProfile!.mcpServers,
-    telegramSeatGrant: seatGrant.telegram, seatMcpServers: seatGrant.servers }, policy);
+    telegramSeatGrant: seatGrant.telegram, seatMcpServers: seatGrant.servers, designatedSeat }, policy);
 }
 
 function reboundGrants<T extends StoredGrantFile>(file: T, policy: McpGrantPolicy, assembled: boolean): T {
@@ -742,6 +781,8 @@ function decideStoredGrant(
   lineageDelegated: boolean,
   /** Read only for a profile claiming more than the baseline. */
   seatGrant: () => { telegram: boolean; servers: string[] },
+  /** {@link storedDesignatedSeat} for this conversation. */
+  designatedSeat = false,
 ): string[] {
   const stored = generation.launchProfile.mcpServers;
   /* Every read walks this, so the overwhelmingly common baseline profile skips
@@ -752,6 +793,7 @@ function decideStoredGrant(
     parentConversationId: generation.launchProfile.parentConversationId,
     agentRole: conversation.agentRole,
     delegationDepth: conversation.delegationDepth,
+    designatedSeat,
   });
   /* A conversation row claiming to be an operator root while its own lineage
      edge records a parent is contradictory, and a settled receipt forged into
@@ -761,7 +803,7 @@ function decideStoredGrant(
   const granted = origin === "delegated" ? seatGrant() : NO_SEAT_GRANT;
   return mcpServersForStoredSession({ parentConversationId: generation.launchProfile.parentConversationId,
     agentRole: conversation.agentRole, delegationDepth: conversation.delegationDepth,
-    requested: stored, telegramSeatGrant: granted.telegram, seatMcpServers: granted.servers }, policy);
+    requested: stored, telegramSeatGrant: granted.telegram, seatMcpServers: granted.servers, designatedSeat }, policy);
 }
 
 /**

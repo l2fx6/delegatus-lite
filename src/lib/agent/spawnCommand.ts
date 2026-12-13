@@ -208,6 +208,9 @@ export interface SpawnCommandDependencies {
   /** The seat a live deputy conversation speaks for, or null (ghost-seat.md
       §4). Absent means the durable deputy records. */
   deputySeatFor?(conversationId: string): string | null;
+  /** Whether a conversation is its project's designated orchestrator seat
+      now. Absent means the seat store and its revocations. */
+  designatedSeat?(conversationId: string): boolean;
   /** Trusted autonomous custody requires the interruptible structured host. */
   autonomousStructured?: boolean;
   /** Trusted automatic target restriction, checked under the account lock
@@ -843,9 +846,13 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
     if (requestedOperatorServers.length > 0 && engine !== "claude") {
       return refuse(`MCP servers ${requestedOperatorServers.join(", ")} are the operator's Claude servers and reach Claude launches only`);
     }
-    const operatorSeatParent = parentRecord?.agentRole === "orchestrator"
-      && parentRecord.delegationDepth === 0
-      && parentProfile?.parentConversationId == null;
+    /* "The seat" is the project's designated orchestrator seat now (seat
+       store, not revoked, not superseded) — however it was launched: by the
+       operator, by a rotation, by the seat tick. A rotated seat records the
+       seat it took over from as its lineage parent, so a launch shape cannot
+       tell it; the designation can. Read only when a server is named. */
+    const operatorSeatParent = requestedOperatorServers.length > 0 && Boolean(parentConversationId)
+      && (dependencies.designatedSeat ?? ((id: string) => isCurrentOperatorSeat(id, registry)))(parentConversationId!);
     /* Who is asking, for this grant. The MCP server's `spawn_agent` reaches
        this route on the operator capability, so the capability alone does not
        say the operator asked: an agent asks on its own capability, or through
@@ -875,7 +882,7 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
     }).filter((name) => isOperatorMcpServerName(name));
     if (requestedOperatorServers.length > 0 && delegatedLaunch && !existingAttempt) {
       if (!operatorSeatParent) {
-        return refuse(`MCP servers ${requestedOperatorServers.join(", ")} can be granted only by an operator-owned orchestrator seat to its own child`);
+        return refuse(`MCP servers ${requestedOperatorServers.join(", ")} can be granted only by the project's designated orchestrator seat to its own child`);
       }
       /* The seat itself, or a live deputy speaking for it, must be the one
          asking: naming the seat's transcript as `src` makes it the parent but
@@ -886,7 +893,10 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
       }
       const notHeld = requestedOperatorServers.filter((name) => !parentProfile?.mcpServers.includes(name));
       if (notHeld.length > 0) {
-        return refuse(`the orchestrator seat does not hold MCP servers ${notHeld.join(", ")}`);
+        /* A seat holds the operator's servers from its own launch: one started
+           before they were passed on (or before a server was added) holds
+           none of them until a fresh seat replaces it. */
+        return refuse(`the orchestrator seat does not hold MCP servers ${notHeld.join(", ")}: a seat receives the operator's servers when it is launched, and this seat was launched without them (before they were passed to agents, or before they were registered). Rotate the seat (rotate_orchestrator) so a freshly launched seat holds them, then grant them again`);
       }
     }
     const seatMcpServers = delegatedLaunch && operatorSeatParent ? requestedOperatorServers : [];
