@@ -8,6 +8,9 @@ import { NextRequest } from "next/server";
 import type { RuntimeHostClient } from "@/lib/runtime/client";
 import type { ViewerConversationId } from "@/lib/accounts/migration/contracts";
 import { beginLegacySpawnFixture } from "@/lib/agent/registryTestFixtures";
+import { internalServiceHeaders } from "@/lib/agent/callerClaims";
+import { spawnDispatchBody } from "@/lib/mcp/bindings";
+import type { OperatorMcpServerRegistry } from "@/lib/agent/spawnPolicy";
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), "llv-spawn-admission-route-"));
 const codexBinary = path.join(sandbox, "codex-fixture");
@@ -361,4 +364,256 @@ test("owner relay cutoff fences accepted deferred admission before host start", 
   authorized = false; await work[0]!();
   expect(launches).toBe(0);
   expect(agentRegistry().spawnReceiptForClientAttempt(attempt)?.state).toBe("failed");
+});
+
+/* Operator user-level MCP servers (DLG-10). The operator's registry is a
+   synthetic list handed to admission; nothing here reads a real config. */
+const OPERATOR_SERVERS = ["github", "trello"] as const;
+
+function operatorDependencies(
+  cwd: string,
+  servers: readonly string[] = OPERATOR_SERVERS,
+  extra: Omit<OperatorMcpServerRegistry, "names"> & { deputySeatFor?: (id: string) => string | null } = {},
+): SpawnRouteTestDependencies {
+  const { deputySeatFor, ...registry } = extra;
+  return { ...dependencies(cwd), operatorMcpServers: () => ({ names: servers, ...registry }), ...(deputySeatFor ? { deputySeatFor } : {}) };
+}
+
+function seedSeat(mcpServers: string[]): { capability: string; conversationId: ViewerConversationId; path: string } {
+  const store = agentRegistry();
+  const capability = crypto.randomBytes(32).toString("base64url");
+  const begun = beginLegacySpawnFixture(store, {
+    /* settleCaller settles onto a Codex session key; the parent's engine does
+       not enter the child's grant. */
+    engine: "codex",
+    cwd: "/repo",
+    role: "orchestrator",
+    origin: { kind: "operator" },
+    launchProfile: { mcpServers },
+    spawnCapabilityDigest: crypto.createHash("sha256").update(capability).digest("hex"),
+  });
+  if (begun.kind !== "created") throw new Error("expected create");
+  return { capability, ...settleCaller(store, begun.receipt.launchId) };
+}
+
+function seatChild(seat: { capability: string; conversationId: ViewerConversationId; path: string }, body: Record<string, unknown>): Promise<{ launchId?: string; conversationId?: string; error?: string; status: number }> {
+  const cwd = fs.mkdtempSync(path.join(sandbox, "seat-child-"));
+  return POST.withDependencies(agentRequest(seat.capability, {
+    cwd, ["prompt"]: "delegate", src: seat.path, role: "builder", engine: "claude", model: "opus", ...body,
+  }), operatorDependencies(cwd)).then(async (response) => ({
+    ...await response.json() as { launchId?: string; conversationId?: string; error?: string },
+    status: response.status,
+  }));
+}
+
+test("an operator seat launch receives every operator user-level server by default", async () => {
+  const cwd = fs.mkdtempSync(path.join(sandbox, "seat-launch-"));
+  const operator = rotateOperatorSpawnCapability();
+  const response = await POST.withDependencies(agentRequest(operator, {
+    cwd, ["prompt"]: "seat", role: "orchestrator", engine: "claude", mcpServers: undefined,
+  }), operatorDependencies(cwd));
+  const body = await response.json() as { launchId: string };
+  expect(response.status).toBe(202);
+  expect(agentRegistry().snapshot().receipts[body.launchId]!.launchProfile.mcpServers).toEqual(["viewer", "github", "trello"]);
+});
+
+test("a seat launch whose server was removed from the operator's config no longer receives it", async () => {
+  const cwd = fs.mkdtempSync(path.join(sandbox, "seat-launch-revoked-"));
+  const operator = rotateOperatorSpawnCapability();
+  const response = await POST.withDependencies(agentRequest(operator, {
+    cwd, ["prompt"]: "seat", role: "orchestrator", engine: "claude", mcpServers: undefined,
+  }), operatorDependencies(cwd, ["github"]));
+  const body = await response.json() as { launchId: string };
+  expect(response.status).toBe(202);
+  expect(agentRegistry().snapshot().receipts[body.launchId]!.launchProfile.mcpServers).toEqual(["viewer", "github"]);
+});
+
+test("a seat's worker holds only viewer unless the seat names a server", async () => {
+  const seat = seedSeat(["viewer", "trello", "github"]);
+  const plain = await seatChild(seat, { mcpServers: ["viewer"] });
+  expect(plain.status).toBe(202);
+  expect(agentRegistry().snapshot().receipts[plain.launchId!]!.launchProfile.mcpServers).toEqual(["viewer"]);
+
+  const named = await seatChild(seat, { mcpServers: ["trello"] });
+  expect(named.status).toBe(202);
+  const snapshot = agentRegistry().snapshot();
+  expect(snapshot.receipts[named.launchId!]).toMatchObject({ seatMcpServers: ["trello"], delegationDepth: 1 });
+  expect(snapshot.receipts[named.launchId!]!.launchProfile.mcpServers).toEqual(["viewer", "trello"]);
+  expect(snapshot.lineageEdges[named.conversationId!]!.evidence).toMatchObject({ launchId: named.launchId, seatMcpServers: ["trello"] });
+});
+
+test("a seat cannot grant a server it does not hold, an unknown name, or one to a Codex child", async () => {
+  const seat = seedSeat(["viewer", "trello"]);
+  expect(await seatChild(seat, { mcpServers: ["github"] })).toMatchObject({ status: 400, error: "the orchestrator seat does not hold MCP servers github" });
+  const unknown = await seatChild(seat, { mcpServers: ["jira"] });
+  expect(unknown.status).toBe(400);
+  expect(unknown.error).toContain("rejected: jira");
+  const codex = await seatChild(seat, { mcpServers: ["trello"], engine: "codex", model: undefined });
+  expect(codex.status).toBe(400);
+  expect(codex.error).toContain("reach Claude launches only");
+});
+
+test("a worker cannot grant an operator server to its own child", async () => {
+  const seat = seedSeat(["viewer", "trello"]);
+  const worker = await seatChild(seat, { mcpServers: ["trello"] });
+  expect(worker.status).toBe(202);
+  const workerCapability = crypto.randomBytes(32).toString("base64url");
+  /* The worker's own spawn capability, as its host would hold it. */
+  const store = agentRegistry();
+  const receipt = store.snapshot().receipts[worker.launchId!]!;
+  const begun = beginLegacySpawnFixture(store, {
+    /* settleCaller settles onto a Codex session key; the parent's engine does
+       not enter the child's grant. */
+    engine: "codex",
+    cwd: "/repo",
+    role: "builder",
+    parentConversationId: seat.conversationId,
+    origin: { kind: "agent", conversationId: seat.conversationId },
+    launchProfile: { mcpServers: receipt.launchProfile.mcpServers },
+    spawnCapabilityDigest: crypto.createHash("sha256").update(workerCapability).digest("hex"),
+  });
+  if (begun.kind !== "created") throw new Error("expected create");
+  const settledWorker = settleCaller(store, begun.receipt.launchId);
+  const cwd = fs.mkdtempSync(path.join(sandbox, "worker-grandchild-"));
+  const response = await POST.withDependencies(agentRequest(workerCapability, {
+    cwd, ["prompt"]: "widen", src: settledWorker.path, role: "builder", engine: "claude", model: "opus", mcpServers: ["trello"],
+  }), operatorDependencies(cwd));
+  expect(response.status).toBe(400);
+  expect((await response.json() as { error: string }).error)
+    .toBe("MCP servers trello can be granted only by an operator-owned orchestrator seat to its own child");
+});
+
+/* The MCP server's lane (DLG-10 review): `spawn_agent` reaches the route on
+   the operator capability with the `mcp` service tag, and the server's own
+   attribution of the calling conversation as `launcherConversationId`. */
+async function seatWithTranscript(mcpServers: string[]): Promise<{ conversationId: ViewerConversationId; path: string }> {
+  const store = agentRegistry();
+  const begun = beginLegacySpawnFixture(store, {
+    engine: "codex", cwd: "/repo", role: "orchestrator", origin: { kind: "operator" }, launchProfile: { mcpServers },
+  });
+  if (begun.kind !== "created") throw new Error("expected create");
+  /* `src` resolves only a transcript under a scanned session root. */
+  const sessionId = crypto.randomUUID();
+  const { codexSessionRoots } = await import("@/lib/accounts/codex");
+  const directory = path.join(codexSessionRoots()[0]!, "2026", "12", "13");
+  fs.mkdirSync(directory, { recursive: true });
+  const transcript = path.join(directory, `rollout-2026-12-13T00-00-00-${sessionId}.jsonl`);
+  fs.writeFileSync(transcript, "{}\n");
+  const settled = store.settleSpawn(begun.receipt.launchId, { key: { engine: "codex", sessionId }, artifactPath: transcript,
+    cwd: "/repo", accountId: "terra", status: "live", host: null, claimEpoch: 0, claimOwner: null, pendingAction: null });
+  if (settled.kind !== "settled") throw new Error(`settlement conflict: ${settled.code}`);
+  return { conversationId: settled.conversation.id, path: transcript };
+}
+
+function workerOf(seatId: ViewerConversationId): ViewerConversationId {
+  const store = agentRegistry();
+  const begun = beginLegacySpawnFixture(store, {
+    engine: "codex", cwd: "/repo", role: "builder", parentConversationId: seatId,
+    origin: { kind: "agent", conversationId: seatId }, launchProfile: { mcpServers: ["viewer"] },
+  });
+  if (begun.kind !== "created") throw new Error("expected create");
+  return settleCaller(store, begun.receipt.launchId).conversationId;
+}
+
+async function mcpLaneSpawn(
+  launcher: ViewerConversationId | null,
+  args: Record<string, unknown>,
+  extra: Parameters<typeof operatorDependencies>[2] = {},
+  servers: readonly string[] = OPERATOR_SERVERS,
+): Promise<{ status: number; launchId?: string; error?: string; mcpServerNotices?: string[] }> {
+  const cwd = typeof args.cwd === "string" ? args.cwd : fs.mkdtempSync(path.join(sandbox, "mcp-lane-"));
+  const body = spawnDispatchBody({ prompt: "work", title: "Exercise the MCP lane", ...args, cwd },
+    typeof args.clientAttemptId === "string" ? args.clientAttemptId : `mcp_lane_${crypto.randomUUID()}`, launcher);
+  const request = new NextRequest("http://127.0.0.1:8898/api/spawn", { method: "POST", headers: {
+    host: "127.0.0.1:8898", "content-type": "application/json",
+    "x-llv-spawn-capability": rotateOperatorSpawnCapability(), ...internalServiceHeaders("mcp"),
+  }, body: JSON.stringify(body) });
+  const response = await POST.withDependencies(request, operatorDependencies(cwd, servers, extra));
+  return { ...await response.json() as { launchId?: string; error?: string; mcpServerNotices?: string[] }, status: response.status };
+}
+
+const CLAUDE_BUILDER = { role: "builder", engine: "claude", model: "opus" } as const;
+
+test("MCP lane: the seat's own spawn_agent naming a server it holds grants it to the child", async () => {
+  const seat = await seatWithTranscript(["viewer", "trello"]);
+  const granted = await mcpLaneSpawn(seat.conversationId, { ...CLAUDE_BUILDER, src: seat.path, mcpServers: ["trello"] });
+  expect(granted.status).toBe(202);
+  const receipt = agentRegistry().snapshot().receipts[granted.launchId!]!;
+  expect(receipt.parentConversationId).toBe(seat.conversationId);
+  expect(receipt.launchProfile.mcpServers).toEqual(["viewer", "trello"]);
+  expect(receipt.seatMcpServers).toEqual(["trello"]);
+});
+
+test("MCP lane: a worker naming its seat as src cannot obtain the seat's server", async () => {
+  const seat = await seatWithTranscript(["viewer", "trello"]);
+  const worker = workerOf(seat.conversationId);
+  expect(await mcpLaneSpawn(worker, { ...CLAUDE_BUILDER, src: seat.path, mcpServers: ["trello"] }))
+    .toMatchObject({ status: 400, error: "an operator MCP server grant requires the orchestrator seat's own call" });
+  /* An MCP call the server could not attribute is no seat's either. */
+  expect(await mcpLaneSpawn(null, { ...CLAUDE_BUILDER, src: seat.path, mcpServers: ["trello"] }))
+    .toMatchObject({ status: 400, error: "an operator MCP server grant requires the orchestrator seat's own call" });
+  /* Without operator servers the same worker call still launches. */
+  const plain = await mcpLaneSpawn(worker, { ...CLAUDE_BUILDER, src: seat.path });
+  expect(plain.status).toBe(202);
+  expect(agentRegistry().snapshot().receipts[plain.launchId!]!.launchProfile.mcpServers).toEqual(["viewer"]);
+});
+
+test("MCP lane: a live deputy of the seat grants as the seat does", async () => {
+  const seat = await seatWithTranscript(["viewer", "trello"]);
+  const deputy = workerOf(seat.conversationId);
+  const deputySeatFor = (id: string) => id === deputy ? seat.conversationId : null;
+  const granted = await mcpLaneSpawn(deputy, { ...CLAUDE_BUILDER, src: seat.path, mcpServers: ["trello"] }, { deputySeatFor });
+  expect(granted.status).toBe(202);
+  expect(agentRegistry().snapshot().receipts[granted.launchId!]!.launchProfile.mcpServers).toEqual(["viewer", "trello"]);
+  /* The deputy record names another seat: refused. */
+  expect((await mcpLaneSpawn(deputy, { ...CLAUDE_BUILDER, src: seat.path, mcpServers: ["trello"] },
+    { deputySeatFor: () => "conversation_other-seat" })).status).toBe(400);
+});
+
+test("MCP lane: an agent's orchestrator or root launch gets no operator root grant", async () => {
+  const seat = await seatWithTranscript(["viewer"]);
+  const worker = workerOf(seat.conversationId);
+  expect(await mcpLaneSpawn(worker, { role: "orchestrator", engine: "claude", model: "opus", mcpServers: ["github", "trello"] }))
+    .toMatchObject({ status: 400, error: "MCP servers github, trello can be granted only by an operator-owned orchestrator seat to its own child" });
+  const unnamed = await mcpLaneSpawn(worker, { role: "orchestrator", engine: "claude", model: "opus" });
+  expect(unnamed.status).toBe(202);
+  expect(agentRegistry().snapshot().receipts[unnamed.launchId!]!.launchProfile.mcpServers).toEqual(["viewer"]);
+  /* No role and no parent: still the agent's launch, not the operator's. */
+  expect((await mcpLaneSpawn(worker, { engine: "claude", model: "opus", mcpServers: ["trello"] })).status).toBe(400);
+});
+
+test("a server withheld for an inline secret is named: in the seat's answer and in a refusal", async () => {
+  const withheld = [{ name: "keyed", reason: "env API_KEY holds a literal value" }];
+  const cwd = fs.mkdtempSync(path.join(sandbox, "seat-launch-withheld-"));
+  const response = await POST.withDependencies(agentRequest(rotateOperatorSpawnCapability(), {
+    cwd, ["prompt"]: "seat", role: "orchestrator", engine: "claude", mcpServers: undefined,
+  }), operatorDependencies(cwd, ["trello"], { withheld, unreadable: ["Claude settings are invalid JSON: account-b/.claude.json"] }));
+  const body = await response.json() as { launchId: string; mcpServerNotices?: string[] };
+  expect(response.status).toBe(202);
+  expect(agentRegistry().snapshot().receipts[body.launchId]!.launchProfile.mcpServers).toEqual(["viewer", "trello"]);
+  expect(body.mcpServerNotices).toEqual([
+    "MCP server keyed is not passed to agents: env API_KEY holds a literal value",
+    "a Claude config could not be read, so its MCP servers are not passed on: Claude settings are invalid JSON: account-b/.claude.json",
+  ]);
+  const seat = seedSeat(["viewer", "trello"]);
+  const cwdChild = fs.mkdtempSync(path.join(sandbox, "seat-child-withheld-"));
+  const refused = await POST.withDependencies(agentRequest(seat.capability, {
+    cwd: cwdChild, ["prompt"]: "delegate", src: seat.path, ...CLAUDE_BUILDER, mcpServers: ["keyed"],
+  }), operatorDependencies(cwdChild, ["trello"], { withheld }));
+  expect(refused.status).toBe(400);
+  expect((await refused.json() as { error: string }).error)
+    .toContain("keyed is registered but not passed to agents: env API_KEY holds a literal value");
+});
+
+test("a retry of an admitted attempt after its server was removed replays the receipt", async () => {
+  const seat = await seatWithTranscript(["viewer", "trello"]);
+  const cwd = fs.mkdtempSync(path.join(sandbox, "mcp-lane-retry-"));
+  const args = { ...CLAUDE_BUILDER, cwd, src: seat.path, mcpServers: ["trello"], clientAttemptId: "removed_server_retry_01" };
+  const first = await mcpLaneSpawn(seat.conversationId, args);
+  expect(first.status).toBe(202);
+  const retry = await mcpLaneSpawn(seat.conversationId, args, {}, []);
+  expect([200, 202]).toContain(retry.status);
+  expect(retry.launchId).toBe(first.launchId);
+  /* A fresh attempt naming the removed server is refused. */
+  expect((await mcpLaneSpawn(seat.conversationId, { ...args, clientAttemptId: "removed_server_fresh_01" }, {}, [])).status).toBe(400);
 });

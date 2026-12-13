@@ -45,6 +45,47 @@ agent's MCP server returns the same answers without keeping its own copy of
 the data. These reads need Delegatus running. See
 [the memory replay](../investigations/mcp-memory-retention.md).
 
+## Your own MCP servers in launched agents
+
+Claude agents that Delegatus launches can use the MCP servers you registered
+at your own user level (`claude mcp add -s user …`, the `mcpServers` table of
+the account's `.claude.json`). Servers from a project's `.mcp.json` and
+project-local entries are not passed on.
+
+- Your orchestrator seat, and any session you start yourself, gets all of them.
+  An explicit `mcpServers` list narrows that.
+- A worker gets only `viewer`, unless the seat names a server when it calls
+  `spawn_agent` for its own child:
+  `spawn_agent({ src: "<the seat's own transcript path>", role: "builder", mcpServers: ["trello"], … })`.
+  The seat must make the call itself (a live deputy of the seat counts as the
+  seat), and it can name only servers it holds. A worker cannot name any, for
+  itself or its children, even by passing the seat's transcript as `src`. An
+  agent starting an orchestrator gets no operator servers. An unknown name is
+  refused.
+- Each launch copies the server's definition from your user-level config at
+  that moment. A server you remove is gone from the next launch; a retry of a
+  launch already admitted keeps what it was admitted with. Delegatus never
+  copies or reads tokens: an OAuth server signs in from the token Claude keeps
+  for that account's config dir. On macOS that is the keychain item
+  `Claude Code-credentials-<first 8 hex of sha256(config dir)>`. The token is
+  matched by the server's name, type, url and headers, so connect each server
+  once under the account (`CLAUDE_CONFIG_DIR=<account dir> claude`, then
+  `/mcp`). This follows Claude Code 2.1.330's own code and has not yet been
+  run end to end.
+- A definition passes only when it carries no literal secret. Every `env` and
+  `headers` value must be a `${VAR}` reference; a header may put a scheme in
+  front, as in `Bearer ${MY_TOKEN}`. A `${VAR:-default}` does not count. The
+  `url` has no user name, password or literal query value. In `args`, an option's
+  value is a reference, a number or a boolean word (`--port 3000`), and
+  `-e NAME` passes an environment variable by name. The agent's environment must
+  supply each referenced variable. Any other server is not passed on, and
+  Delegatus names it with the reason. A seat that takes its servers by
+  default sees it in the spawn answer (`mcpServerNotices`), and a launch
+  writes it to its log. A request naming it is refused with the reason. A
+  `.claude.json` that cannot be read is reported the same way.
+- Codex and Copilot launches keep their own registries; these servers reach
+  Claude launches only.
+
 ## The tools
 
 One line per area:

@@ -4023,7 +4023,7 @@ export const TOOL_INPUT_SCHEMAS: Record<McpToolName, z.ZodObject> = {
       .describe("Default true: each time a turn of the new agent ends, you receive one message from it with its final message. false turns that off for this launch."),
     mcpServers: z.array(z.string().regex(/^[^\s\u0000-\u001f\u007f]{1,128}$/u))
       .optional()
-      .describe("Per-spawn MCP server allowlist, resolved server-side. Only servers Delegatus may grant are accepted; any other name is refused outright, never silently trimmed. `viewer` is always included. The grant is then decided by the new session's origin — a delegated launch, which every role-preset spawn is, receives the Delegatus baseline whatever it lists here — so this can narrow the surface, never widen it."),
+      .describe("Per-spawn MCP server allowlist, resolved server-side. Accepted names are the ones Delegatus grants and the servers registered at the operator's own Claude user level; any other name is refused outright, never silently trimmed. `viewer` is always included. A child receives only `viewer` unless its launcher is the operator's orchestrator seat: the seat may name any operator server it holds itself, for a Claude child. Any other caller naming one is refused, so a worker cannot widen its own or its children's surface."),
     images: z.array(z.unknown()).optional(),
     recoveryOnly: recoveryOnlySchema,
   }).passthrough(),

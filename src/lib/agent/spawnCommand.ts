@@ -19,7 +19,7 @@ import { deferSpawnWork } from "./spawnDeferral";
 import { operatorLocale } from "@/lib/operator/settings";
 import { accountsCollectionRevision } from "@/lib/accounts/accountsStore";
 import { UnknownAccountError } from "@/lib/accounts/codex";
-import { claudeProviderForHome, claudeSettingsPath, isManagedClaudeHome, UnknownClaudeAccountError } from "@/lib/accounts/claude";
+import { claudeProviderForHome, claudeSettingsPath, isManagedClaudeHome, listClaudeAccounts, UnknownClaudeAccountError } from "@/lib/accounts/claude";
 import { accountProbeIdentity, accountProbeSnapshot, AccountAdmissionChangedError, AccountMutationBusyError, isAccountAdmissionRetryable, withAccountMutationLockAsync } from "@/lib/accounts/accountMutation";
 import { accountManager, ProjectAccountRefusedError, resolveHealthySpawnAccount, type HealthySpawnAccountResolution } from "@/lib/accounts/manager";
 import { emptyLaunchProfile, validExplicitProject } from "@/lib/accounts/migration/contracts";
@@ -31,7 +31,7 @@ import { copilotBinaryGap, freshSpecFor, type AgentEngine } from "@/lib/agent/cl
 import { NoCopilotAccountError, UnknownCopilotAccountError } from "@/lib/accounts/copilot";
 import { agentRegistry, prepareAgentRegistry, identityMaterializationFence, SpawnChildLimitError, type SpawnLauncher, type SpawnRequest } from "@/lib/agent/registry";
 import { reasoningFromBody } from "@/lib/agent/efforts";
-import { grantedMcpServers, mcpServersForSession, normalizeSpawnMcpServers, SCHEDULED_REPORT_SESSION_CLASS, type McpSessionClass } from "@/lib/agent/mcpAllowlist";
+import { GRANTABLE_MCP_SERVERS, grantedMcpServers, isOperatorMcpServerName, mcpServersForSession, normalizeSpawnMcpServers, SCHEDULED_REPORT_SESSION_CLASS, type McpSessionClass } from "@/lib/agent/mcpAllowlist";
 import { normalizeSpawnPlugins, pluginAllowlistForSession, SCHEDULED_REPORT_PLUGINS, sessionOriginFor } from "@/lib/agent/pluginAllowlist";
 import { codexModelSupportsImages, defaultModelFor, modelFromBody, validateLaunchModel } from "@/lib/agent/models";
 import { directOperatorActivityAuthority } from "@/lib/agent/operatorAuthority";
@@ -54,7 +54,8 @@ import {
   type SpawnAdmissionFenceResult,
 } from "@/lib/agent/spawnAdmission";
 import { spawnRejectionResponse, spawnReplayStatus, spawnResponseForReceipt, type SpawnResponse } from "@/lib/agent/spawnResponse";
-import { applyClaudeSpawnPolicy, prepareManagedClaudeSpawnHome } from "@/lib/agent/spawnPolicy";
+import { applyClaudeSpawnPolicy, operatorUserMcpServers, prepareManagedClaudeSpawnHome, type OperatorMcpServerRegistry } from "@/lib/agent/spawnPolicy";
+import { productionDeputyPrincipal } from "@/lib/orchestrator/deputies";
 import { resolveSpawnedTranscriptPath } from "@/lib/agent/spawnedTranscript";
 import { headCwd } from "@/lib/agent/transcript";
 import { persistHandoffLineage, rememberHandoffChild } from "@/lib/handoffLineage";
@@ -200,6 +201,13 @@ export interface SpawnCommandDependencies {
   autonomousAdmissionHeld?(): boolean;
   /** Trusted caller authorization, including replays and first-prompt delivery. */
   authorizeAutonomousLaunch?(): void;
+  /** The MCP servers registered at the operator's own Claude user level now
+      (DLG-10). Absent means none: a launch then grants only the Viewer-owned
+      names. Read at admission, so a removed server is never granted again. */
+  operatorMcpServers?(): OperatorMcpServerRegistry;
+  /** The seat a live deputy conversation speaks for, or null (ghost-seat.md
+      §4). Absent means the durable deputy records. */
+  deputySeatFor?(conversationId: string): string | null;
   /** Trusted autonomous custody requires the interruptible structured host. */
   autonomousStructured?: boolean;
   /** Trusted automatic target restriction, checked under the account lock
@@ -216,6 +224,11 @@ class CuratorSpawnAdmissionError extends Error {
 class RuntimeImageStorageError extends Error {}
 class AutonomousSpawnAdmissionHeldError extends Error {}
 
+/** The seat a live deputy speaks for, from the durable deputy records. */
+function productionDeputySeatFor(conversationId: string): string | null {
+  return productionDeputyPrincipal(conversationId)?.seatConversationId ?? null;
+}
+
 export const productionSpawnCommandDependencies: SpawnCommandDependencies = {
   registry: agentRegistry,
   resolveHealthySpawnAccount,
@@ -229,6 +242,9 @@ export const productionSpawnCommandDependencies: SpawnCommandDependencies = {
   defer: deferSpawnWork,
   storeImages: (images) => runtimeImageStore().putMany(images),
   engineReadiness: (engine, project) => engine === "claude" || engine === "codex" ? engineReadiness(engine, project) : "connected",
+  operatorMcpServers: () => operatorUserMcpServers(listClaudeAccounts().map((account) => account.kind === "managed"
+    ? path.join(account.home, ".claude.json")
+    : path.join(path.dirname(account.home), ".claude.json"))),
 };
 
 /** Record a request-bound pre-reservation refusal. The shared durable fence is
@@ -383,9 +399,51 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
      rejected here with 400, exactly like a rejected plugin, instead of being
      trimmed. Absence leaves the decision to policy; an explicit list — `[]`
      included — can only narrow what the session's origin already allows. */
-  const mcpServers = normalizeSpawnMcpServers(body.mcpServers);
-  if (!mcpServers.ok) return NextResponse.json({ error: mcpServers.error }, { status: 400 });
+  /* The operator's registry is read only when this launch can use it: a
+     request naming a non-Viewer server, or a Claude root deciding its default.
+     An unreadable registry grants none. */
+  let operatorRegistryRead: OperatorMcpServerRegistry | null = null;
+  const operatorRegistry = (): OperatorMcpServerRegistry => {
+    if (operatorRegistryRead === null) {
+      try {
+        operatorRegistryRead = dependencies.operatorMcpServers?.() ?? { names: [] };
+      } catch (error) {
+        operatorRegistryRead = { names: [], unreadable: [error instanceof Error ? error.message : String(error)] };
+      }
+    }
+    return operatorRegistryRead;
+  };
+  /* Names a replay of this very attempt was already admitted with: a server
+     removed since then must not turn the retry of a launched agent into a
+     refusal. The replay itself is matched to its receipt further down. */
+  let priorAttemptNames: readonly string[] = [];
+  const operatorMcpServers = (): readonly string[] => [...new Set([...operatorRegistry().names, ...priorAttemptNames])];
+  const requestedNames = Array.isArray(body.mcpServers)
+    ? body.mcpServers.filter((name): name is string => typeof name === "string")
+    : [];
+  const namesOperatorServer = requestedNames.some((name) => !GRANTABLE_MCP_SERVERS.includes(name));
+  let mcpServers = normalizeSpawnMcpServers(body.mcpServers, undefined, namesOperatorServer ? operatorMcpServers() : []);
+  if (!mcpServers.ok && namesOperatorServer && typeof body.clientAttemptId === "string" && /^[A-Za-z0-9_-]{8,128}$/.test(body.clientAttemptId)) {
+    const prior = (await prepareAgentRegistry(req.signal, () => dependencies.registry()))
+      .spawnReceiptForClientAttempt(body.clientAttemptId);
+    if (prior) {
+      priorAttemptNames = prior.launchProfile.mcpServers.filter((name) => isOperatorMcpServerName(name));
+      mcpServers = normalizeSpawnMcpServers(body.mcpServers, undefined, operatorMcpServers());
+    }
+  }
+  if (!mcpServers.ok) {
+    /* A registered server the launch cannot carry is named with its reason. */
+    const withheld = (operatorRegistry().withheld ?? []).filter((entry) => requestedNames.includes(entry.name));
+    const unreadable = operatorRegistry().unreadable ?? [];
+    const why = [
+      ...withheld.map((entry) => `${entry.name} is registered but not passed to agents: ${entry.reason}`),
+      ...unreadable.map((reason) => `a Claude config could not be read: ${reason}`),
+    ];
+    return NextResponse.json({ error: [mcpServers.error, ...why].join("; ") }, { status: 400 });
+  }
   const requestedMcpServers = body.mcpServers === undefined ? null : mcpServers.value;
+  /* The operator's own servers this request names (DLG-10). */
+  const requestedOperatorServers = (requestedMcpServers ?? []).filter((name) => isOperatorMcpServerName(name));
   /* Requested plugin grant (issue #687). Absent leaves the decision to policy;
      `[]` is the operator's explicit opt-out for this root session. Anything
      outside the grantable set is rejected here, never trimmed silently. */
@@ -775,6 +833,69 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
       && authenticatedCaller.conversationId !== parentConversationId) {
       return refuse("telegram MCP requires the orchestrator seat's own spawn capability");
     }
+    /* The operator's own servers (DLG-10) reach Claude launches only: the
+       other engines keep their own registries, which these names do not
+       address. An operator root — the seat included — holds them all unless
+       it narrows the list. A delegated launch holds one only when its parent
+       is an operator-owned seat that holds it and the seat itself names it;
+       a worker can name none for its own children, so nothing widens below
+       the seat. A replayed attempt keeps what its receipt recorded. */
+    if (requestedOperatorServers.length > 0 && engine !== "claude") {
+      return refuse(`MCP servers ${requestedOperatorServers.join(", ")} are the operator's Claude servers and reach Claude launches only`);
+    }
+    const operatorSeatParent = parentRecord?.agentRole === "orchestrator"
+      && parentRecord.delegationDepth === 0
+      && parentProfile?.parentConversationId == null;
+    /* Who is asking, for this grant. The MCP server's `spawn_agent` reaches
+       this route on the operator capability, so the capability alone does not
+       say the operator asked: an agent asks on its own capability, or through
+       the MCP server, which tags the request and attributes the calling
+       conversation as the launcher. An unattributed MCP call (or a tag that
+       does not verify) is still an agent's, so it never borrows the operator's
+       authority. In-process operator lanes (the seat designation's
+       `orchestrator` tag, the UI) carry no agent. */
+    const serviceClaim = internalServiceClaim(req, { readOnly: true });
+    const agentLane = authenticatedCaller?.kind === "agent"
+      || serviceClaim.claim === "invalid"
+      || (serviceClaim.claim === "valid" && serviceClaim.service === "mcp");
+    const agentCallerId = authenticatedCaller?.kind === "agent"
+      ? authenticatedCaller.conversationId
+      : agentLane ? launcher.value?.conversationId ?? null : null;
+    /* The seat launch carries a role preset, which the request classifier
+       reads as delegated; for this grant it is what the stored decision says
+       it is, an operator root (`storedSessionOriginFor`) — when the operator
+       starts it. An agent asking for an orchestrator gets no operator root. */
+    const operatorSeatLaunch = seatLaunch && !agentLane;
+    const delegatedLaunch = agentLane || (!operatorSeatLaunch && sessionOrigin === "delegated");
+    /* What an operator root receives of its own servers: all of them, or the
+       ones its explicit list names. Added beside the Viewer-owned decision
+       below, which stays exactly what it was. */
+    const operatorRootServers = delegatedLaunch || engine !== "claude" ? [] : mcpServersForSession({
+      origin: "operator-root", requested: requestedMcpServers, operatorServers: operatorMcpServers(),
+    }).filter((name) => isOperatorMcpServerName(name));
+    if (requestedOperatorServers.length > 0 && delegatedLaunch && !existingAttempt) {
+      if (!operatorSeatParent) {
+        return refuse(`MCP servers ${requestedOperatorServers.join(", ")} can be granted only by an operator-owned orchestrator seat to its own child`);
+      }
+      /* The seat itself, or a live deputy speaking for it, must be the one
+         asking: naming the seat's transcript as `src` makes it the parent but
+         not the caller. */
+      if (agentLane && (!agentCallerId || (agentCallerId !== parentConversationId
+        && (dependencies.deputySeatFor ?? productionDeputySeatFor)(agentCallerId) !== parentConversationId))) {
+        return refuse("an operator MCP server grant requires the orchestrator seat's own call");
+      }
+      const notHeld = requestedOperatorServers.filter((name) => !parentProfile?.mcpServers.includes(name));
+      if (notHeld.length > 0) {
+        return refuse(`the orchestrator seat does not hold MCP servers ${notHeld.join(", ")}`);
+      }
+    }
+    const seatMcpServers = delegatedLaunch && operatorSeatParent ? requestedOperatorServers : [];
+    /* An operator root that takes its servers by default is told which of the
+       operator's servers it did not get, and why — never left to guess. */
+    const mcpServerNotices = delegatedLaunch || engine !== "claude" || requestedMcpServers !== null ? [] : [
+      ...(operatorRegistry().withheld ?? []).map((entry) => `MCP server ${entry.name} is not passed to agents: ${entry.reason}`),
+      ...(operatorRegistry().unreadable ?? []).map((reason) => `a Claude config could not be read, so its MCP servers are not passed on: ${reason}`),
+    ];
     /* Session origin, and with it every grant this launch receives: an
        operator-launched root session is one with no agent caller, no lineage
        parent and no role preset. Plugins (#687) and MCP servers (#739) read the
@@ -813,13 +934,17 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
       ? grantedMcpServers(requestedMcpServers ?? [])
       : existingAttempt && implicitRootTelegram && !reportClassGrant
       ? existingAttempt.launchProfile.mcpServers
+      : existingAttempt && requestedMcpServers === null && operatorRootServers.length > 0 && !reportClassGrant
+      ? existingAttempt.launchProfile.mcpServers
       : implicitRootTelegram && (!telegramAvailable || engine === "copilot" || transport === "tmux")
-      ? ["viewer"]
+      ? grantedMcpServers(operatorRootServers)
       : reportClassGrant
       ? grantedMcpServers(reportClassGrant.mcpServers)
       : (seatLaunch || requestedSeatGrant) && requestedTelegram
         ? grantedMcpServers(requestedMcpServers)
-      : mcpServersForSession({ origin: sessionOrigin, requested: requestedMcpServers });
+      : seatMcpServers.length > 0
+        ? grantedMcpServers(requestedMcpServers)
+      : grantedMcpServers([...mcpServersForSession({ origin: sessionOrigin, requested: requestedMcpServers }), ...operatorRootServers]);
     const grantedServers = telegramLeftOut ? requestedServers.filter((name) => name !== "telegram") : requestedServers;
     if (transport === "tmux" && grantedServers.includes("telegram")) {
       return refuse("telegram MCP requires structured spawn transport");
@@ -890,6 +1015,7 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
       parentConversationId,
       parentSource,
       telegramSeatGrant,
+      ...(seatMcpServers.length > 0 ? { seatMcpServers: [...seatMcpServers] } : {}),
       parentSessionKey,
       parentArtifactPath,
       role: role.value?.role ?? null,
@@ -1273,7 +1399,8 @@ async function executeParsedSpawnRequest(req: NextRequest, body: SpawnCommandBod
       preferredServiceTier: tierResolution.source === "role-default" ? tierResolution.tier : null,
     }) : null;
     const withAccountOverride = (body: SpawnResponse): SpawnResponse =>
-      ({ ...body, ...(accountOverride ? { accountOverride } : {}), ...(runtime ? { runtime } : {}) });
+      ({ ...body, ...(accountOverride ? { accountOverride } : {}), ...(runtime ? { runtime } : {}),
+        ...(mcpServerNotices.length > 0 ? { mcpServerNotices } : {}) });
     let queuedReceipt = begun.receipt;
     // A later quota observation cannot replace an already admitted payload or
     // restart its deployment budget when the caller replays the same request.

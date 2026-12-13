@@ -54,6 +54,10 @@ export interface SpawnResponse {
       would not take answers `recorded: false` with its reason, which has to
       reach whoever made the choice rather than stop at a server log. */
   accountOverride?: AccountOverrideNotice;
+  /** Operator MCP servers (DLG-10) this launch would have received by default
+      and does not, each with why: a definition that would carry a secret into
+      the spawn file, or a Claude config that could not be read. */
+  mcpServerNotices?: string[];
   error?: string;
 }
 
