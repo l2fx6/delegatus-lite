@@ -4837,8 +4837,9 @@ async function sendMessageToOrchestrator(
     capability like every other control call, and the rotation route admits the
     seat and the operator and names the caller (DLG-12). What comes back
     includes that name, so the caller reads the attribution its rotation was
-    recorded under. The one check here is for a session that posts no
-    capability, which the route would read as the operator lane. */
+    recorded under. Two things are decided here, both from the MCP server's
+    own attribution: the operator's own session posts as the operator lane,
+    and a session that posts no capability must be the seat. */
 async function rotateOrchestrator(
   args: McpToolArgs,
   control: ViewerControlDependencies,
@@ -4847,12 +4848,13 @@ async function rotateOrchestrator(
   /* docs/design/ghost-seat.md §4 rule 4: a deputy never changes the seat's
      identity. Attribution reads process ancestry and can fault; a fault here
      is not a deputy and leaves the route's own admission to decide. */
-  let deputy: string | null = null;
+  let attribution: CallerAttribution | null = null;
   try {
-    deputy = dependencies ? attributionOf(dependencies).via?.deputy ?? null : null;
+    attribution = dependencies ? attributionOf(dependencies) : null;
   } catch {
-    deputy = null;
+    attribution = null;
   }
+  const deputy = attribution?.via?.deputy ?? null;
   if (deputy) {
     throw new McpToolRefusal(
       "a parallel self of the orchestrator does not rotate the seat; say in your final message why the seat should rotate and it decides on its next turn.",
@@ -4884,6 +4886,12 @@ async function rotateOrchestrator(
       }
     }
   }
+  /* The operator's own session (`gateway`, the same attribution that lets it
+     change role presets and automatic updates) may hold a conversation
+     capability, and the route admits only the seat among agents (DLG-12). It
+     posts as the operator's MCP lane instead, which the route admits with the
+     server's service tag and records as the operator. */
+  const headers = attribution?.kind === "gateway" ? internalServiceHeaders("mcp") : callerCapabilityHeaders();
   /* The route refreshes an omitted core to the current default and retains
      bounded handoff history. Explicit mandate text overrides that core.
      The legacy keep flag is forwarded for compatibility and ignored there. */
@@ -4892,7 +4900,7 @@ async function rotateOrchestrator(
     project,
     clientRequestId: spawnAttemptId(requestId(args)),
     ...fields,
-  }, callerCapabilityHeaders());
+  }, headers);
   return redactPayload({
     project,
     conversationId: result.conversationId ?? null,

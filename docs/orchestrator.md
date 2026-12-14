@@ -191,7 +191,8 @@ parallel self) and nothing is written. A request that names no agent and
 carries no session or operator token is refused with
 `rotation_not_authorized`. Every
 rotation records who triggered it (operator or agent, the triggering
-conversation and the seat epoch it held) on the successor's designation and on
+conversation and the seat epoch it held; a rotation from your own session
+records as the operator) on the successor's designation and on
 the predecessor's revocation, so the lineage `get_orchestrator` reports carries
 both which seat replaced which and on whose word. Retrying the same idempotency
 key replays that record verbatim, so the name it answers with is always the one
