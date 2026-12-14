@@ -18,6 +18,7 @@ const { emptyLaunchProfile } = await import("@/lib/accounts/migration/contracts"
 const { executeOrchestratorRotation, productionSeatCommandDependencies, setSeatCommandDependenciesForTests } = await import("@/lib/orchestrator/seatCommand");
 const { beginOrchestratorSeatIntent, completeOrchestratorSeatIntent, orchestratorSeatFor } = await import("@/lib/orchestrator/seats");
 const { POST: rotateRoute } = await import("@/app/api/orchestrator/rotate/route");
+const { soloBrowserSession } = await import("@/lib/agent/operatorSession");
 const { NextRequest, NextResponse } = await import("next/server");
 const { setBridgeReports } = await import("@/lib/projects/settings");
 const { runSeatAutoRotation } = await import("./seatAutoRotation");
@@ -142,7 +143,7 @@ test("operator rotation route keeps Next's response-close scheduling", () => fix
   try {
     const response = await workAsyncStorage.run({ afterContext: context } as WorkStore,
       () => workUnitAsyncStorage.run({ type: "request", phase: "action" } as WorkUnitStore, () => rotateRoute(new NextRequest("http://localhost/api/orchestrator/rotate", {
-        method: "POST", headers: { "content-type": "application/json", host: "localhost", origin: "http://localhost" },
+        method: "POST", headers: { "content-type": "application/json", host: "localhost", origin: "http://localhost", cookie: `llv_operator=${soloBrowserSession()}` },
         body: JSON.stringify({ project: PROJECT, clientRequestId: "operator_rotation" }),
       }))));
     expect(response.status).toBe(200);

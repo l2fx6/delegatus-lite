@@ -7,6 +7,7 @@ import { NextRequest } from "next/server";
 
 import { POST as rotateRoute } from "@/app/api/orchestrator/rotate/route";
 import { AccountMutationBusyError } from "@/lib/accounts/accountMutation";
+import { soloBrowserSession } from "@/lib/agent/operatorSession";
 import { AgentRegistry, agentRegistry, setAgentRegistryForTests } from "@/lib/agent/registry";
 import { reconcileSeatTick } from "@/lib/monitor/seatTickController";
 import { DEFAULT_SEAT_TICK_POLICY } from "@/lib/monitor/seatTick";
@@ -251,7 +252,9 @@ function seatSeeded(conversationId: string, clientRequestId: string): void {
 async function rotate(body: Record<string, unknown>): Promise<Answer> {
   const response = await fetch(new URL("/api/orchestrator/rotate", origin), {
     method: "POST",
-    headers: { "content-type": "application/json", origin },
+    /* The operator's browser: rotation asks for a verified operator session
+       when the caller names no conversation (DLG-12). */
+    headers: { "content-type": "application/json", origin, cookie: `llv_operator=${soloBrowserSession()}` },
     body: JSON.stringify({ project: PROJECT, ...body }),
   });
   return { status: response.status, body: await response.json() as Record<string, unknown> };

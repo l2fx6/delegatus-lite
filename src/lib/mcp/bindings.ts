@@ -3664,8 +3664,9 @@ function spawnControlHeaders(): Record<string, string> {
  * lane (no capability in the environment) forwards nothing and passes.
  *
  * ROTATION is the exception, and the same header is what makes it work (#1402):
- * the rotation route reads this name to ATTRIBUTE the rotation, so the seat the
- * operator told to rotate performs it here and the shell fallback is gone.
+ * the rotation route reads this name to ATTRIBUTE the rotation and to admit the
+ * caller only when it holds the seat (DLG-12), so the seat the operator told to
+ * rotate performs it here and the shell fallback is gone.
  */
 function callerCapabilityHeaders(): Record<string, string> {
   const capability = callerCapability()?.trim() ?? "";
@@ -4832,14 +4833,16 @@ async function sendMessageToOrchestrator(
 /** rotate_orchestrator: explicit handoff to a successor. Never called by any
     heuristic — see the rotation command's contract.
 
-    Authority is the ROUTE's (#1402), and there is no copy of it here: this posts
-    the calling session's own capability like every other control call, and the
-    rotation route admits that caller and names it. What comes back includes that
-    name, so the caller reads the attribution its rotation was recorded under. */
+    Authority is the ROUTE's (#1402): this posts the calling session's own
+    capability like every other control call, and the rotation route admits the
+    seat and the operator and names the caller (DLG-12). What comes back
+    includes that name, so the caller reads the attribution its rotation was
+    recorded under. The one check here is for a session that posts no
+    capability, which the route would read as the operator lane. */
 async function rotateOrchestrator(
   args: McpToolArgs,
   control: ViewerControlDependencies,
-  dependencies?: Pick<ViewerMcpDomainDependencies, "callerAttribution" | "attentionAuthority">,
+  dependencies?: Pick<ViewerMcpDomainDependencies, "callerAttribution" | "attentionAuthority" | "authorizedSeats">,
 ): Promise<McpToolPayload> {
   /* docs/design/ghost-seat.md §4 rule 4: a deputy never changes the seat's
      identity. Attribution reads process ancestry and can fault; a fault here
@@ -4857,6 +4860,30 @@ async function rotateOrchestrator(
     );
   }
   const project = canonicalOrchestratorProject(required(args, "project"));
+  /* DLG-12: the route admits an agent only when it holds the seat it would
+     replace, and it knows the agent by the capability posted below. A session
+     whose MCP environment carries none would reach the route as the operator
+     lane, so here a caller that process evidence names as a worker must be
+     this project's designated seat. A fault reading that evidence names
+     nobody and leaves the decision to the route. */
+  if (!/^[A-Za-z0-9_-]{43}$/.test(callerCapability()?.trim() ?? "")) {
+    let worker: string | null = null;
+    try {
+      const caller = dependencies?.attentionAuthority();
+      worker = caller?.kind === "worker" ? caller.conversationId : null;
+    } catch {
+      worker = null;
+    }
+    if (worker) {
+      const seats = dependencies?.authorizedSeats?.() ?? authorizedManagerSeats(productionManagerAuthoritySources());
+      if (!seats.some(seat => seat.conversationId === worker && seat.project === project)) {
+        throw new McpToolRefusal(
+          "only this project's designated orchestrator seat, the operator or Delegatus itself may rotate the seat; ask the seat (send_message_to_orchestrator) or the operator",
+          { code: "rotation_not_seat", retryable: false },
+        );
+      }
+    }
+  }
   /* The route refreshes an omitted core to the current default and retains
      bounded handoff history. Explicit mandate text overrides that core.
      The legacy keep flag is forwarded for compatibility and ignored there. */
