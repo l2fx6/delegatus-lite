@@ -16,9 +16,7 @@ import type { FileCatalogScan } from "./index";
 const FILES_RESPONSE_WORKER_TIMEOUT_MS = 60_000;
 const FILES_RESPONSE_WORKER_OUTPUT_MAX_BYTES = 16 * 1024 * 1024;
 const FILES_RESPONSE_WORKER_STDERR_MAX_BYTES = 4 * 1024;
-// Keep one warm projection process for this Viewer generation. RSS after a
-// build includes allocator headroom; cache hits can legitimately avoid builds
-// for minutes. Neither observation is evidence that the worker failed.
+const FILES_RESPONSE_WORKER_IDLE_MS = 60_000;
 
 export type FilesResponseRepresentation = {
   stateWrites?: StateWriteHealth;
@@ -60,6 +58,9 @@ export interface FilesResponseWorkerRuntime {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  /** Test seam: production always keeps at most one idle minute. */
+  idleMs?: number;
+  scheduleIdle?: (run: () => void, delayMs: number) => () => void;
 }
 
 /** What the pool has done since this process started, for tests and diagnosis. */
@@ -158,6 +159,7 @@ type ResidentWorker = {
   nextId: number;
   retired: boolean;
   drainReason?: string;
+  cancelIdle?: () => void;
 };
 
 /* The Viewer loads this module through more than one bundle, and two pools
@@ -202,6 +204,8 @@ function workerSignature(
 function retire(worker: ResidentWorker, reason: string): void {
   if (worker.retired) return;
   worker.retired = true;
+  worker.cancelIdle?.();
+  worker.cancelIdle = undefined;
   pool.__llvFilesResponseWorkerLastRetirement = reason;
   const log = reason === "viewer exit" ? (...args: unknown[]) => startupDiagnostic("info", ...args) : console.warn;
   log(`[files response worker] retired: ${reason}`, {
@@ -382,6 +386,8 @@ function residentWorker(runtime: FilesResponseWorkerRuntime): ResidentWorker {
     : path.resolve(statePath("files-response-results"));
   const existing = pool.__llvFilesResponseWorker ?? null;
   if (existing && !existing.retired && existing.signature === signature) {
+    existing.cancelIdle?.();
+    existing.cancelIdle = undefined;
     holdEventLoop(existing, true);
     return existing;
   }
@@ -461,7 +467,21 @@ async function dispatch(
     return { ...metadata, body, ...(stateWrites ? { stateWrites, stateDataWrites: stateWrites } : {}), ...(delta ? { delta } : {}), ...(snapshotRead ? { snapshotRead } : {}) };
   } finally {
     if (previousFile) await fs.promises.rm(previousFile, { force: true }).catch(() => undefined);
-    if (!worker.retired) holdEventLoop(worker, false);
+    if (!worker.retired) {
+      holdEventLoop(worker, false);
+      const schedule = runtime.scheduleIdle ?? ((run: () => void, delayMs: number) => {
+        const timer = setTimeout(run, delayMs);
+        timer.unref();
+        return () => clearTimeout(timer);
+      });
+      let active = true;
+      const cancel = schedule(() => {
+        // Reuse cancels this callback. Recheck ownership too, so a callback
+        // already queued on the loop cannot retire a later build or worker.
+        if (active && pool.__llvFilesResponseWorker === worker && !worker.pending) retire(worker, "idle");
+      }, runtime.idleMs ?? FILES_RESPONSE_WORKER_IDLE_MS);
+      worker.cancelIdle = () => { active = false; cancel(); };
+    }
   }
 }
 

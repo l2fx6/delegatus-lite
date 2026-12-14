@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -21,6 +21,8 @@ import { BoardEncoder } from "@/lib/boardEncoding";
 import { BoardHistory } from "@/lib/boardHistory";
 import { applyBoardDelta } from "@/lib/boardDelta";
 import { diffFilesBodies } from "@/lib/filesDelta";
+import { CatalogRows } from "@/lib/scanner/catalogRows";
+import { replaceConversationCatalog } from "@/lib/scanner/conversationCatalog";
 import { gzipBody } from "@/lib/http/gzipBody";
 
 let registryRoot = "";
@@ -134,6 +136,36 @@ function scannedFile(index: number): FileEntry {
     waitingInput: null,
   };
 }
+
+test("unchanged board reads reuse spilled catalog aggregates; catalog and registry revisions invalidate them", async () => {
+  const registry = new AgentRegistry(path.join(registryRoot, "catalog-registry.json"));
+  let snapshot = registry.readOnlySnapshot();
+  registry.readOnlySnapshot = () => snapshot;
+  setAgentRegistryForTests(registry);
+  const rows = Array.from({ length: 2100 }, (_, n) => ({ ...scannedFile(n), firstPrompt: "", engine: "codex" as const }));
+  replaceConversationCatalog(rows);
+  const slices = spyOn(CatalogRows.prototype, "slice");
+  const read = () => buildFilesResponse(new Request("http://127.0.0.1/api/files"), {
+    listFilesWithProjectCatalog: async () => ({ files: [], projectCatalog: [], complete: true }),
+  });
+  try {
+    const first = await read();
+    const count = slices.mock.calls.length;
+    expect(count).toBeGreaterThan(0);
+    expect((await first.json()).projectCatalog[0].conversations).toBe(2100);
+    const second = await read();
+    expect(slices.mock.calls.length).toBe(count);
+    expect(second.headers.get("etag")).toBe(first.headers.get("etag"));
+    replaceConversationCatalog(rows.slice(1));
+    const changed = await read();
+    expect((await changed.json()).projectCatalog[0].conversations).toBe(2099);
+    expect(slices.mock.calls.length).toBeGreaterThan(count);
+    const nextCount = slices.mock.calls.length;
+    snapshot = { ...snapshot };
+    await read();
+    expect(slices.mock.calls.length).toBeGreaterThan(nextCount);
+  } finally { slices.mockRestore(); replaceConversationCatalog([]); }
+});
 
 test("issue 798: a production-shaped files projection reads the registry once and is byte-stable", async () => {
   const registry = new AgentRegistry(path.join(registryRoot, "registry.json"));

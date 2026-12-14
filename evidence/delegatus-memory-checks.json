@@ -1,0 +1,71 @@
+{
+  "at": "2026-12-14T23:55:28.964078+00:00",
+  "base": "5ac200ae4e9d595293e33338d73a7332d05d7b61",
+  "isolation": "HOME, XDG_CONFIG_HOME, TMPDIR and LLV_STATE_DIR in private canonical temp roots; LLV_STATE_OWNER absent; LLV_VIEWER_CONTROL_URL closed; checks run serially",
+  "wrapper": {
+    "command": "bash scripts/gate-slot.sh bun -e <probe>",
+    "exit": 1,
+    "output": "error: Module not found scripts/owned-runner.ts",
+    "fallback": "direct serial isolated commands; no wrapper override"
+  },
+  "checks": [
+    {
+      "command": "bun run test src/lib/scanner/conversationCatalog.test.ts src/lib/scanner/catalogMemory.test.ts src/lib/scanner/describe.test.ts src/lib/scanner/conversationSearchProjection.test.ts src/lib/scanner/filesResponseWorker.test.ts src/lib/scanner/filesResponseWorker.lock.test.ts src/app/api/files/response.agentLabels.test.ts src/app/api/files/response.perf.test.ts src/lib/scanner/codexNative.test.ts src/lib/scanner/metadataHead.performance.test.ts src/lib/scanner/importBoundary.test.ts src/lib/team/workspaces.test.ts src/app/api/team/workspaces.routes.test.ts",
+      "exit": 0,
+      "output": "170 pass; 3 skip; 0 fail; 885 expect() calls; 173 tests across 13 files; 8.34s"
+    },
+    {
+      "command": "bun test --timeout=60000 --preload ./src/lib/state/minimumSqlite.preload.ts src/lib/scanner/conversationCatalog.test.ts src/lib/scanner/catalogMemory.test.ts src/lib/scanner/conversationSearchProjection.test.ts",
+      "exit": 0,
+      "output": "30 pass; 0 fail; 147 expect() calls; 30 tests across 3 files; 9.32s",
+      "sqlite": "3.39.4"
+    },
+    {
+      "command": "sh scripts/lite-tsc.sh --tsBuildInfoFile <scratch>/final.tsbuildinfo",
+      "exit": 0,
+      "output": "no diagnostics"
+    },
+    {
+      "command": "bunx eslint <all 12 touched TypeScript files>",
+      "files": [
+        "src/lib/scanner/catalogRows.ts",
+        "src/lib/scanner/caches.ts",
+        "src/lib/scanner/conversationCatalog.ts",
+        "src/lib/scanner/filesResponseWorker.ts",
+        "src/app/api/files/response.ts",
+        "src/app/api/files/response.perf.test.ts",
+        "src/lib/scanner/catalogMemory.test.ts",
+        "src/lib/scanner/conversationCatalog.test.ts",
+        "src/lib/scanner/filesResponseWorker.test.ts",
+        "src/lib/scanner/catalogMemory.fixture.ts",
+        "src/lib/scanner/filesResponseMemory.fixture.ts",
+        "scripts/measure-catalog-memory.ts"
+      ],
+      "exit": 0,
+      "output": "no diagnostics"
+    },
+    {
+      "command": "git diff --check",
+      "exit": 0,
+      "output": "no diagnostics"
+    },
+    {
+      "command": "project staticSensitiveClasses + canonicalSensitiveText + mailboxPattern over all publication files",
+      "exit": 0,
+      "output": "0 findings; full publication gate and fingerprints absent in fork"
+    }
+  ],
+  "baseComparison": {
+    "sameCheck": "bun run test src/lib/scanner/describe.test.ts",
+    "aliasTemp": {
+      "base": "54 pass, 2 skip, 7 fail",
+      "candidate": "same seven failures"
+    },
+    "canonicalTemp": {
+      "base": "61 pass, 2 skip, 0 fail",
+      "candidate": "same file passes in final focused command"
+    }
+  },
+  "measurementArtifactSha256": "4c2c7b51ce1002d106e31fb0690de21c38db2606259ebd4bf6a7e0c6b0969eb6",
+  "sourceHashesVerified": true
+}

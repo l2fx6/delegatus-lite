@@ -1,8 +1,10 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { Database } from "bun:sqlite";
 
 import type { ConversationCatalogEntry } from "./conversationCatalog";
-import { catalogEntryToFileEntry, conversationCatalogGeneration, conversationCatalogProjectsSnapshot, ExpiredConversationCatalogCursorError, loadConversationCatalogPage, paginateConversationCatalog, replaceConversationCatalog } from "./conversationCatalog";
+import { catalogEntryToFileEntry, conversationCatalogEntry, conversationCatalogGeneration, conversationCatalogProjectsSnapshot, ExpiredConversationCatalogCursorError, loadConversationCatalogPage, paginateConversationCatalog, replaceConversationCatalog } from "./conversationCatalog";
 import { schemeWindowConfig, selectSchemeWindow } from "./schemeWindow";
+import { CatalogRows } from "./catalogRows";
 
 function entry(index: number, project = "viewer"): ConversationCatalogEntry {
   return {
@@ -30,6 +32,60 @@ test("project membership is indexed once per catalog generation, independent of 
   replaceConversationCatalog([entry(1, "fresh")]);
   expect([...conversationCatalogProjectsSnapshot()]).toEqual(["fresh"]);
   expect(conversationCatalogGeneration()).toBe(generation + 2);
+});
+
+test("spill storage round trips every optional field and preserves keyed lookups and frozen pages", () => {
+  const rows = Array.from({ length: 4097 }, (_, n) => ({ ...entry(n),
+    projectName: "Synthetic project", projectUnresolved: true as const, worktree: "deleted-checkout" }));
+  const store = new CatalogRows(rows);
+  try {
+    expect([...store]).toEqual(rows);
+    expect(store.get(rows[0].path)).toEqual(rows[0]);
+    expect(store.get("/absent.jsonl")).toBeNull();
+    expect(store.slice(4090, 4097)).toEqual(rows.slice(4090));
+    expect([...store.projects()]).toEqual(["viewer"]);
+    const first = paginateConversationCatalog(rows, { limit: 100, authorityScope: "workspace-a" });
+    replaceConversationCatalog([entry(9999)]);
+    expect(() => paginateConversationCatalog([], { cursor: first.nextCursor, authorityScope: "workspace-b" })).toThrow(ExpiredConversationCatalogCursorError);
+    const second = paginateConversationCatalog([], { cursor: first.nextCursor, limit: 100, authorityScope: "workspace-a" });
+    expect(second.items).toEqual(rows.slice().reverse().slice(100, 200).map(row => ({ ...row, firstPrompt: "" })));
+    expect(second.total).toBe(4097);
+  } finally { store.close(); }
+});
+
+test("large payloads spill even below the row limit, preserving Unicode and literal SQL characters", () => {
+  const rows = [{ ...entry(1), firstPrompt: "Бурштин '); DROP TABLE catalog; --".repeat(40_000) }];
+  const store = new CatalogRows(rows);
+  try { expect(store.slice()).toEqual(rows); expect(store.get(rows[0].path)).toEqual(rows[0]); }
+  finally { store.close(); }
+});
+
+test("a failed spill keeps the last complete catalog and its generation, then a retry replaces it", () => {
+  replaceConversationCatalog([entry(1)]);
+  const generation = conversationCatalogGeneration();
+  const failure = new Error("synthetic SQLite disk full");
+  const open = spyOn(Database.prototype, "exec").mockImplementationOnce(() => { throw failure; });
+  try {
+    expect(() => replaceConversationCatalog(Array.from({ length: 4097 }, (_, n) => entry(n)))).toThrow(failure);
+    expect(conversationCatalogEntry(entry(1).path)).toEqual(entry(1));
+    expect(conversationCatalogGeneration()).toBe(generation);
+  } finally { open.mockRestore(); }
+  replaceConversationCatalog(Array.from({ length: 4097 }, (_, n) => entry(n)));
+  expect(conversationCatalogGeneration()).toBe(generation + 1);
+  expect(conversationCatalogEntry(entry(4096).path)).toEqual(entry(4096));
+});
+
+test("catalog and metadata bounds hold in two independently restarted processes", async () => {
+  for (let restart = 0; restart < 2; restart++) {
+    const child = Bun.spawn([process.execPath, `${import.meta.dir}/catalogMemory.fixture.ts`], { env: process.env, stdout: "pipe", stderr: "pipe" });
+    const output = await new Response(child.stdout).text();
+    const errors = await new Response(child.stderr).text();
+    expect(await child.exited, errors).toBe(0);
+    const result = JSON.parse(output);
+    expect(result.count).toBe(4097);
+    expect(result.first.path).toBe("/synthetic/0.jsonl");
+    expect(result.retained).toBe(2048);
+  }
 });
 
 test("conversation listing paginates every catalog conversation without a scheme cap", () => {
