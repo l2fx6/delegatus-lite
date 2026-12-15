@@ -7,7 +7,7 @@ import { discoverFilesWithProjectCatalog } from "./discover";
 import { conversationCatalogEntry, conversationCatalogSnapshot, loadConversationCatalogPage, replaceConversationCatalog } from "./conversationCatalog";
 import { ConversationSearchProjection } from "./conversationSearchProjection";
 
-test("metadata eviction and catalog spill keep old search, deleted-worktree grouping and recent sessions complete", async () => {
+test("metadata eviction keeps old search, deleted-worktree grouping and recent sessions complete", async () => {
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), "catalog-memory-"));
   const projection = new ConversationSearchProjection(path.join(scratch, "search.sqlite"));
   try {

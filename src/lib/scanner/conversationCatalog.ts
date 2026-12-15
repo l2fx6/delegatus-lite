@@ -1,6 +1,5 @@
 import { MeasuredCache } from "@/lib/cacheTelemetry";
 import { stat } from "node:fs/promises";
-import { CatalogRows } from "./catalogRows";
 
 import type { FileEntry, Fmt, RootKey, TranscriptEngine } from "../types";
 
@@ -53,7 +52,7 @@ interface Cursor {
 
 interface CatalogPaginationSnapshot {
   authorityScope: string;
-  items: CatalogRows;
+  items: ConversationCatalogEntry[];
   total: number;
 }
 
@@ -66,15 +65,9 @@ const catalogStore = globalThis as typeof globalThis & {
   __llvConversationCatalogGeneration?: number;
   __llvConversationPagination?: Map<number, CatalogPaginationSnapshot>;
   __llvConversationPaginationSequence?: number;
-  __llvConversationRows?: CatalogRows;
 };
 const MAX_PAGINATION_SNAPSHOTS = 16;
 const MAX_PAGINATION_ROWS = 20_000;
-// A development reload can inherit pre-spill cursor arrays. They have the
-// normal expired-cursor outcome; no old generation may keep an uncapped copy.
-if (catalogStore.__llvConversationPagination && [...catalogStore.__llvConversationPagination.values()].some(page => Array.isArray(page.items))) {
-  catalogStore.__llvConversationPagination.clear();
-}
 
 export class ExpiredConversationCatalogCursorError extends Error {
   constructor() {
@@ -84,38 +77,24 @@ export class ExpiredConversationCatalogCursorError extends Error {
 }
 
 export function replaceConversationCatalog(entries: ConversationCatalogEntry[]): void {
-  const rows = new CatalogRows(entries);
-  catalogStore.__llvConversationRows?.close();
-  catalogStore.__llvConversationRows = rows;
-  // Release pre-spill globals during dev hot reload too.
-  catalogStore.__llvConversationCatalog = undefined;
-  catalogStore.__llvConversationByPath = undefined;
-  catalogStore.__llvConversationProjects = undefined;
+  catalogStore.__llvConversationCatalog = entries;
+  catalogStore.__llvConversationByPath = new Map(entries.map(entry => [entry.path, entry]));
+  catalogStore.__llvConversationProjects = new Set(entries.map(entry => entry.project));
   catalogStore.__llvConversationCatalogGeneration = (catalogStore.__llvConversationCatalogGeneration ?? 0) + 1;
 }
 
 export function conversationCatalogEntry(path: string): ConversationCatalogEntry | null {
-  return catalogStore.__llvConversationRows?.get(path) ?? null;
+  return catalogStore.__llvConversationByPath?.get(path) ?? null;
 }
 
 export function conversationCatalogSnapshot(): readonly ConversationCatalogEntry[] {
-  return catalogStore.__llvConversationRows?.slice() ?? [];
-}
-
-/** Aggregate readers borrow one decoded page, rather than retaining an
- * additional complete inventory on each response build. */
-export function conversationCatalogEntries(): Iterable<ConversationCatalogEntry> {
-  return catalogStore.__llvConversationRows ?? [];
-}
-
-export function conversationCatalogSize(): number {
-  return catalogStore.__llvConversationRows?.length ?? 0;
+  return catalogStore.__llvConversationCatalog ?? [];
 }
 
 /** Project membership is precomputed at publication so hot project resolution
  * does not walk every retained conversation for each short-key request. */
 export function conversationCatalogProjectsSnapshot(): ReadonlySet<string> {
-  return catalogStore.__llvConversationProjects ??= catalogStore.__llvConversationRows?.projects() ?? new Set();
+  return catalogStore.__llvConversationProjects ?? new Set(conversationCatalogSnapshot().map(entry => entry.project));
 }
 
 export function conversationCatalogGeneration(): number {
@@ -123,7 +102,7 @@ export function conversationCatalogGeneration(): number {
 }
 
 export function conversationCatalogReady(): boolean {
-  return catalogStore.__llvConversationRows !== undefined;
+  return catalogStore.__llvConversationCatalog !== undefined;
 }
 
 function paginationSnapshots(): Map<number, CatalogPaginationSnapshot> {
@@ -149,12 +128,11 @@ function rememberPagination(items: ConversationCatalogEntry[], authorityScope = 
   const snapshots = paginationSnapshots();
   const snapshot = (catalogStore.__llvConversationPaginationSequence ?? 0) + 1;
   catalogStore.__llvConversationPaginationSequence = snapshot;
-  snapshots.set(snapshot, { items: new CatalogRows(items), total: items.length, authorityScope });
+  snapshots.set(snapshot, { items: [...items], total: items.length, authorityScope });
   let retainedRows = [...snapshots.values()].reduce((total, page) => total + page.items.length, 0);
   while ((snapshots.size > MAX_PAGINATION_SNAPSHOTS || retainedRows > MAX_PAGINATION_ROWS) && snapshots.size > 1) {
     const oldest = snapshots.keys().next().value!;
     retainedRows -= snapshots.get(oldest)!.items.length;
-    snapshots.get(oldest)!.items.close();
     snapshots.delete(oldest);
   }
   return snapshot;
@@ -205,7 +183,7 @@ export function paginateConversationCatalog(
   const items = snapshot.items.slice(offset, offset + limit);
   const nextOffset = offset + items.length;
   const hasMore = nextOffset < snapshot.total;
-  if (!hasMore) { snapshot.items.close(); paginationSnapshots().delete(snapshotId); }
+  if (!hasMore) paginationSnapshots().delete(snapshotId);
   return {
     items,
     nextCursor: hasMore ? encodeCursor({ snapshot: snapshotId, offset: nextOffset }) : null,

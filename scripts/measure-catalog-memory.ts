@@ -1,4 +1,6 @@
-/** Synthetic scanner probe. Run in private HOME/XDG/TMPDIR/LLV_STATE_DIR.
+/** Historical in-process scanner probe, not a live Viewer memory model.
+ * Use measure-memory-comparison.py for retained catalog RSS and page latency.
+ * Run in private HOME/XDG/TMPDIR/LLV_STATE_DIR.
  * seed <corpus> [count]; measure <corpus>; imports this checkout's scanner.
  * JSON output deliberately contains no machine paths or process identities. */
 import fs from "node:fs/promises";

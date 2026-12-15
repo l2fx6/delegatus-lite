@@ -1,5 +1,6 @@
-"""Paired isolated measurements; BASE is a disposable export of the pinned base.
-Run heavy-command admission externally. Does not inspect live state/processes.
+"""Repeat the reviewer's exact 10k-row probe, then trace cursor continuations.
+Exports are read-only inputs. Every invocation has private state and homes.
+No live transcripts, accounts or process discovery are used.
 """
 import argparse
 import datetime
@@ -8,72 +9,88 @@ import json
 import os
 from pathlib import Path
 import platform
-import shutil
+import signal
 import subprocess
 import tempfile
 
+CURSOR_TRACE = r"""
+const cursorTimes: number[] = [];
+let cursor = mod.paginateConversationCatalog(mod.conversationCatalogSnapshot(), { limit: 40 }).nextCursor;
+for (let i = 0; i < 25; i++) {
+  const started = performance.now();
+  const page = mod.paginateConversationCatalog([], { cursor, limit: 40 });
+  cursorTimes.push(performance.now() - started);
+  if (page.items.length !== 40 || page.total !== n || !page.items[0].path.includes(String(n - 1 - 40 * (i + 1)).padStart(6, "0"))) throw new Error("bad cursor page");
+  cursor = page.nextCursor;
+}
+Bun.gc(true);
+console.log(JSON.stringify({ phase: "cursor-continuations", requests: 25, timesMs: cursorTimes,
+  heapDeltaMiB: (heapStats().heapSize - heap0) / 1048576,
+  rssDeltaMiB: (process.memoryUsage().rss - rssBase) / 1048576 }));
+"""
 parser = argparse.ArgumentParser()
-for name in ("base", "candidate", "corpus", "output"):
+for name in ("base", "candidate", "output"):
     parser.add_argument("--" + name, required=True, type=Path)
+parser.add_argument("--reviewed", type=Path)
 args = parser.parse_args()
-for key in ("base", "candidate", "corpus", "output"):
-    setattr(args, key, getattr(args, key).resolve())
 args.output.mkdir(parents=True, exist_ok=True)
-for file in ("scripts/measure-catalog-memory.ts", "src/lib/scanner/filesResponseMemory.fixture.ts"):
-    shutil.copyfile(args.candidate / file, args.base / file)
-
-def digest():
-    h = hashlib.sha256()
-    size = 0
-    count = 0
-    for file in sorted(args.corpus.rglob("*.jsonl")):
-        count += 1
-        size += file.stat().st_size
-        h.update(str(file.relative_to(args.corpus)).encode())
-        with file.open("rb") as source:
-            for block in iter(lambda: source.read(1024 * 1024), b""):
-                h.update(block)
-    return {"files": count, "bytes": size, "sha256": h.hexdigest()}
-
+probe = Path(__file__).resolve().parent.parent / "evidence/delegatus-memory-review/catalog-bench-fair.ts"
+probe_bytes = probe.read_bytes()
+repos = {"base": args.base.resolve(), "corrected": args.candidate.resolve()}
+if args.reviewed:
+    repos["reviewed"] = args.reviewed.resolve()
+source_files = ["src/lib/scanner/conversationCatalog.ts", "src/lib/scanner/caches.ts", "src/lib/scanner/filesResponseWorker.ts", "src/lib/scanner/filesResponseMemory.fixture.ts"]
+def hashes(root):
+    return {file: hashlib.sha256((root / file).read_bytes()).hexdigest() for file in source_files if (root / file).exists()}
 record = {"startedAt": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-          "base": "5ac200ae4e9d595293e33338d73a7332d05d7b61",
+          "baseRevision": "843037f49d452ae0fd74224ae9d9add5c0e05fb5",
+          "reviewedRevision": "4341ce9a9debf5397cfe8c7238d2c77ef8ed9410",
+          "candidateCodeRevision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=args.candidate, text=True).strip(),
+          "sourceHashes": {label: hashes(root) for label, root in repos.items()},
+          "probeSha256": hashlib.sha256(probe_bytes).hexdigest(),
+          "cursorTraceSha256": hashlib.sha256(CURSOR_TRACE.encode()).hexdigest(),
           "bun": subprocess.check_output(["bun", "--version"], text=True).strip(),
           "system": platform.system(), "machine": platform.machine(),
-          "corpusBefore": digest(), "runs": [],
-          "conditions": "Sequential fresh processes; fresh private HOME/XDG/TMPDIR/LLV_STATE_DIR per invocation; no owner token; closed control URL; same synthetic corpus, warm OS cache; full GC before heap samples. Two warmups then B,A,A,B,B,A. Worker idle callback fired by fixture; real timer tested separately. Import-only worker samples run no controller tick or MCP call."}
-for revision, is_warmup in [("before", True), ("after", True)] + [(v, False) for v in ("before", "after", "after", "before", "before", "after")]:
-    repo = args.base if revision == "before" else args.candidate
-    for mode in (["measure"] if is_warmup else ["measure", "files-worker", "idle-import-migration", "idle-import-mcp"]):
-        with tempfile.TemporaryDirectory(prefix="dlg15-measure-") as scratch:
-            env = os.environ.copy()
-            env.pop("LLV_STATE_OWNER", None)
-            env["TMPDIR"] = scratch
-            for variable, directory in [("HOME", "home"), ("XDG_CONFIG_HOME", "config"), ("LLV_STATE_DIR", "state")]:
-                root = Path(scratch) / directory
-                root.mkdir()
-                env[variable] = str(root)
-            env["LLV_VIEWER_CONTROL_URL"] = "http://127.0.0.1:1"
-            # Home aliases must not escape the private startup home.
-            for variable in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "LLV_CODEX_HOME", "LLV_CLAUDE_HOME", "DELEGATUS_CODEX_HOME", "DELEGATUS_CLAUDE_HOME", "COPILOT_HOME", "OPENCLAW_STATE_DIR"):
-                env[variable] = str(Path(scratch) / variable.lower())
-            env["DELEGATUS_CODEX_HOME"] = env["LLV_CODEX_HOME"]
-            env["DELEGATUS_CLAUDE_HOME"] = env["LLV_CLAUDE_HOME"]
-            command = ["bun", "src/lib/scanner/filesResponseMemory.fixture.ts"] if mode == "files-worker" else ["bun", "scripts/measure-catalog-memory.ts", mode, str(args.corpus)]
-            start = datetime.datetime.now(datetime.timezone.utc).isoformat()
-            result = subprocess.run(command, cwd=repo, env=env, text=True, capture_output=True, timeout=180)
-            if result.returncode:
-                # Diagnostics stay in the private evidence directory, not a PR.
-                (args.output / "failure.log").write_text(result.stderr)
-                raise RuntimeError(f"{revision} {mode} exited {result.returncode}")
-            samples = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
-            record["runs"].append({"revision": revision, "warmup": is_warmup, "mode": mode, "at": start, "samples": samples})
-            (args.output / "memory.json").write_text(json.dumps(record, indent=2) + "\n")
-            print(revision, mode, "warmup" if is_warmup else "measured", flush=True)
-record["corpusAfter"] = digest()
-if record["corpusAfter"] != record["corpusBefore"]:
-    raise RuntimeError("corpus changed during measurement")
-record["sourceHashes"] = {str(file.relative_to(args.candidate)): hashlib.sha256(file.read_bytes()).hexdigest()
-                          for file in sorted(args.candidate.glob("src/**/*.ts")) if file.name in (
-                              "caches.ts", "catalogRows.ts", "conversationCatalog.ts", "filesResponseWorker.ts", "response.ts")}
+          "conditions": "Serial fresh processes. Exactly the original reviewer probe prefix: 10,000 fixed synthetic rows, released producer array, full GC, 25 first pages. After its original output, 25 validated cursor continuations. Every run isolates HOME/XDG/TMPDIR/LLV_STATE_DIR and provider homes; no LLV_STATE_OWNER; closed control URL. External load recorded, not controlled. No live Viewer savings claim.",
+          "runs": []}
+order = ["base", "corrected", "corrected", "base", "base", "corrected"]
+if args.reviewed:
+    order = ["base", "corrected", "reviewed", "corrected", "base", "reviewed", "base", "corrected", "reviewed"]
+for index, label in enumerate(order):
+    with tempfile.TemporaryDirectory(prefix="dlg15-fair-", dir=os.environ["TMPDIR"]) as scratch:
+        script = Path(scratch) / "probe.ts"
+        script.write_bytes(probe_bytes + CURSOR_TRACE.encode())
+        env = os.environ.copy()
+        env.pop("LLV_STATE_OWNER", None)
+        env["TMPDIR"] = scratch
+        for key in ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "LLV_STATE_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "LLV_CODEX_HOME", "LLV_CLAUDE_HOME", "COPILOT_HOME", "OPENCLAW_STATE_DIR"):
+            root = Path(scratch) / key.lower()
+            root.mkdir()
+            env[key] = str(root)
+        env["DELEGATUS_CODEX_HOME"] = env["LLV_CODEX_HOME"]
+        env["DELEGATUS_CLAUDE_HOME"] = env["LLV_CLAUDE_HOME"]
+        env["LLV_VIEWER_CONTROL_URL"] = "http://127.0.0.1:1"
+        at = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        load_before = os.getloadavg()
+        command = ["/usr/bin/time", "-l", "bun", str(script), str(repos[label]), "10000"]
+        child = subprocess.Popen(command, cwd=args.candidate, env=env, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        try:
+            stdout, stderr = child.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            os.killpg(child.pid, signal.SIGKILL)
+            child.communicate()
+            raise RuntimeError("owned fair probe exceeded its outer execution bound")
+        if child.returncode:
+            (args.output / "failure.log").write_text(stderr)
+            raise RuntimeError(f"{label} probe exited {child.returncode}")
+        run = {"revision": label, "at": at, "exit": child.returncode,
+               "command": "/usr/bin/time -l bun <unchanged-review-probe+cursor-trace> <revision-export> 10000",
+               "loadBefore": load_before, "loadAfter": os.getloadavg(),
+               "stdout": stdout, "timeTrace": stderr,
+               "samples": [json.loads(line) for line in stdout.splitlines() if line.strip()]}
+        record["runs"].append(run)
+        (args.output / "fair.json").write_text(json.dumps(record, indent=2) + "\n")
+        print(label, run["samples"][0], flush=True)
+assert record["sourceHashes"] == {label: hashes(root) for label, root in repos.items()}, "measured sources changed during probe"
 record["finishedAt"] = datetime.datetime.now(datetime.timezone.utc).isoformat()
-(args.output / "memory.json").write_text(json.dumps(record, indent=2) + "\n")
+(args.output / "fair.json").write_text(json.dumps(record, indent=2) + "\n")

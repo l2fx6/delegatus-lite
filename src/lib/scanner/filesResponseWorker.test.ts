@@ -1,7 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { buildFilesResponseInWorker, filesResponseWorkerPoolDiagnostics, shutdownFilesResponseWorker } from "./filesResponseWorker";
+import { buildFilesResponseInWorker, filesResponseWorkerExitForTests, filesResponseWorkerPoolDiagnostics, shutdownFilesResponseWorker } from "./filesResponseWorker";
 
-afterEach(() => shutdownFilesResponseWorker());
+afterEach(async () => {
+  const exit = filesResponseWorkerExitForTests();
+  shutdownFilesResponseWorker();
+  await exit;
+});
 const request = { type: "project" as const, url: "http://127.0.0.1/api/files", headers: [],
   snapshot: { files: [], projectCatalog: [], complete: true } };
 
@@ -23,7 +27,13 @@ test("projection worker is lazy, survives stale idle callbacks and restarts afte
   expect(filesResponseWorkerPoolDiagnostics().pid).toBe(firstPid);
   expect(filesResponseWorkerPoolDiagnostics().spawns).toBe(base + 1);
   expect(delays).toEqual([60_000, 60_000]);
+  let exited = false;
+  const exit = filesResponseWorkerExitForTests().then(() => { exited = true; });
+  await Promise.resolve();
+  expect(exited).toBe(false);
   callbacks[1]();
+  await exit;
+  expect(exited).toBe(true);
   expect(filesResponseWorkerPoolDiagnostics().pid).toBeNull();
   expect(filesResponseWorkerPoolDiagnostics().lastRetirement).toBe("idle");
   await buildFilesResponseInWorker(request, runtime);
@@ -36,7 +46,9 @@ test("a rejected projection also releases its idle worker and the next request r
   let expire = () => {};
   const runtime = { scheduleIdle: (run: () => void) => { expire = run; return () => {}; } };
   await expect(buildFilesResponseInWorker({ ...request, snapshotFile: "/synthetic/missing-scan.json", snapshot: undefined }, runtime)).rejects.toThrow();
+  const exit = filesResponseWorkerExitForTests();
   expire();
+  await exit;
   expect(filesResponseWorkerPoolDiagnostics().pid).toBeNull();
   expect(JSON.parse((await buildFilesResponseInWorker(request, runtime)).body).files).toEqual([]);
 }, 30_000);

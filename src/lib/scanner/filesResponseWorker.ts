@@ -184,6 +184,21 @@ export function filesResponseWorkerPoolDiagnostics(): FilesResponseWorkerPoolDia
   };
 }
 
+/** Capture the currently owned handle before a test triggers retirement.
+ * Ref it while waiting: idle workers normally do not keep the Viewer alive.
+ * An exit event proves termination without probing a reusable numeric pid. */
+export function filesResponseWorkerExitForTests(): Promise<void> {
+  const child = pool.__llvFilesResponseWorker?.child;
+  if (!child || child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
+  child.ref();
+  return new Promise<void>((resolve, reject) => {
+    const exited = () => { child.off("error", failed); resolve(); };
+    const failed = (error: Error) => { child.off("exit", exited); reject(error); };
+    child.once("exit", exited);
+    child.once("error", failed);
+  });
+}
+
 function workerSignature(
   launch: { executable: string; workerPath: string },
   useNice: boolean,

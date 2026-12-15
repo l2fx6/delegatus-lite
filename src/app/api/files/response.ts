@@ -33,7 +33,7 @@ import { registryRowProjection, registryRowsMatching, type RegistryRowProjector 
 import { readOrchestratorSeatFile } from "@/lib/orchestrator/seats";
 import { orchestratorMandateDeliveries, SPAWN_CLIENT_MESSAGE_PREFIX } from "@/lib/runtime/deliveredMessageOccurrences";
 import type { MandateDelivery } from "@/lib/runtime/messageOrigin";
-import { conversationCatalogEntries, conversationCatalogGeneration, conversationCatalogSize } from "@/lib/scanner/conversationCatalog";
+import { conversationCatalogSnapshot } from "@/lib/scanner/conversationCatalog";
 import { pidAlive, readPpid } from "@/lib/scanner/process";
 import { repositoryForProjectRoot } from "@/lib/projects/git";
 import { reviewOutcomeFor } from "@/lib/review/reviewOutcome";
@@ -79,19 +79,12 @@ interface FilesRouteDependencies {
   ) => Promise<Awaited<ReturnType<typeof listFilesWithProjectCatalog>> & { pinOverlayPaths?: string[] }>;
 }
 
-// One aggregate, replaced on any source revision; never retain the registry.
-// Polls of an unchanged projection must not decode the spilled inventory.
-let lastProjectedCatalog: { generation: number; registry: WeakRef<RegistryFile>; fallback: string; result: ProjectCatalogEntry[] } | undefined;
-
 function projectedProjectCatalog(
   fallback: ProjectCatalogEntry[],
   snapshot: RegistryFile,
 ): ProjectCatalogEntry[] {
-  if (!conversationCatalogSize()) return fallback;
-  const generation = conversationCatalogGeneration();
-  const fallbackKey = fallback.length <= 512 ? JSON.stringify(fallback) : null;
-  if (fallbackKey !== null && lastProjectedCatalog?.generation === generation && lastProjectedCatalog.registry.deref() === snapshot && lastProjectedCatalog.fallback === fallbackKey) return lastProjectedCatalog.result.map(row => ({ ...row }));
-  const source = conversationCatalogEntries();
+  const source = conversationCatalogSnapshot();
+  if (!source.length) return fallback;
   /* The same per-conversation attribution the title projection computes; the
      shared per-revision projection replaces a second sweep over every
      conversation (issue #798). */
@@ -115,10 +108,7 @@ function projectedProjectCatalog(
     if (!group.projectRoot && projectRoot) group.projectRoot = projectRoot;
     groups.set(project, group);
   }
-  const result = [...groups.values()].sort((left, right) => right.smt - left.smt || left.project.localeCompare(right.project));
-  lastProjectedCatalog = result.length <= 512 && fallbackKey !== null && fallbackKey.length <= 1024 * 1024
-    ? { generation, registry: new WeakRef(snapshot), fallback: fallbackKey, result } : undefined;
-  return result.map(row => ({ ...row }));
+  return [...groups.values()].sort((left, right) => right.smt - left.smt || left.project.localeCompare(right.project));
 }
 
 function resolveCatalogAlias(
