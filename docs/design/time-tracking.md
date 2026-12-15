@@ -168,6 +168,13 @@ one.
 | `POST /api/external/tasks` | Create a ticket. |
 | `POST /api/external/tasks/<KEY>/time-logs` | Log time: `duration` in minutes, `loggedAt` at noon UTC of the day. |
 
+Successful reads are validated before planning: only an explicit 404 means a
+ticket is absent; a list requires a task array, unique valid keys with string titles, and a
+nonnegative integer total. Incomplete or over-budget pagination is an error,
+not a partial list. A time-log success requires an object with a nonempty
+string `id`; `loggedAt`, when non-null, must be a valid timestamp. Empty/null
+success responses are unsupported and remain unknown without another POST.
+
 The API has no "my logs for a day" read. Time logged by hand in the ticket
 system is invisible here, so the same day's budget could be logged twice.
 
@@ -188,3 +195,8 @@ Routes:
 
 All of them pass the keys owner gate: only the operator's own page may read or
 change them.
+
+The Time tracking popover is bounded to the viewport and scrolls internally.
+Every time entry has a localized visible status word, including logged,
+pending and failed. Canonical evidence captures complete sections after
+scrolling at 390, 835 and 1280 pixels, without enlarging the viewport.

@@ -41,9 +41,16 @@ function record(value: unknown): Record<string, unknown> | null {
 
 export function ticketInfoOf(value: unknown): TicketInfo | null {
   const r = record(value);
-  if (!r || typeof r.key !== "string") return null;
+  if (!r || !validTicketKey(r.key)) return null;
   const sprint = record(r.sprint);
   const project = record(r.project);
+  if (["title", "status"].some(field => r[field] !== undefined && typeof r[field] !== "string")
+    || ["isDone", "archived"].some(field => r[field] !== undefined && typeof r[field] !== "boolean")
+    || (r.projectSlug !== undefined && r.projectSlug !== null && (typeof r.projectSlug !== "string" || !r.projectSlug))
+    || (r.project !== undefined && r.project !== null && (!project || (project.slug !== undefined && (typeof project.slug !== "string" || !project.slug))))
+    || (r.sprint !== undefined && r.sprint !== null && (!sprint || typeof sprint.id !== "string" || !sprint.id
+      || (sprint.name !== undefined && typeof sprint.name !== "string")
+      || (sprint.status !== undefined && sprint.status !== null && typeof sprint.status !== "string")))) return null;
   const slug = typeof r.projectSlug === "string" ? r.projectSlug : typeof project?.slug === "string" ? project.slug : null;
   return {
     key: r.key,
@@ -83,18 +90,32 @@ export function taskflowClient(baseUrl: string, apiKey: string, fetchPort: Fetch
 
   return {
     async getTicket(key) {
-      try { return ticketInfoOf(await call("GET", `/api/external/tasks/${encodeURIComponent(key)}`)); }
+      try {
+        const info = ticketInfoOf(await call("GET", `/api/external/tasks/${encodeURIComponent(key)}`));
+        if (!info || info.key !== key) throw new TaskflowError(200, "invalid ticket response");
+        return info;
+      }
       catch (error) { if (error instanceof TaskflowError && error.status === 404) return null; throw error; }
     },
     async listTickets(projectSlug) {
       const out: TicketInfo[] = [];
+      const seen = new Set<string>();
       for (let page = 1; page <= 20; page += 1) {
         const answer = record(await call("GET", `/api/external/tasks?${new URLSearchParams({ projectSlug, pageSize: "100", page: String(page) })}`));
-        const rows = Array.isArray(answer?.tasks) ? answer.tasks : [];
-        for (const row of rows) { const info = ticketInfoOf(row); if (info) out.push({ ...info, projectSlug: info.projectSlug ?? projectSlug }); }
-        if (!rows.length || out.length >= Number(answer?.total ?? 0)) break;
+        if (!answer || !Array.isArray(answer.tasks) || !Number.isSafeInteger(answer.total) || (answer.total as number) < 0) {
+          throw new TaskflowError(200, "invalid ticket list response");
+        }
+        const total = answer.total as number;
+        for (const row of answer.tasks) {
+          const info = ticketInfoOf(row);
+          if (!info || typeof record(row)?.title !== "string" || seen.has(info.key)) throw new TaskflowError(200, "invalid ticket in list response");
+          seen.add(info.key);
+          out.push({ ...info, projectSlug: info.projectSlug ?? projectSlug });
+        }
+        if (out.length === total) return out;
+        if (!answer.tasks.length || out.length > total) throw new TaskflowError(200, "incomplete ticket list response");
       }
-      return out;
+      throw new TaskflowError(200, "ticket list exceeds pagination bound");
     },
     async createTicket(input) {
       const answer = record(await call("POST", "/api/external/tasks", {
@@ -111,7 +132,11 @@ export function taskflowClient(baseUrl: string, apiKey: string, fetchPort: Fetch
         /* Noon UTC keeps the log on its date in every zone the team works in. */
         loggedAt: `${input.date}T12:00:00.000Z`,
       }));
-      return { id: typeof answer?.id === "string" ? answer.id : null, loggedAt: typeof answer?.loggedAt === "string" ? answer.loggedAt : null };
+      if (!answer || typeof answer.id !== "string" || !answer.id.trim()
+        || (answer.loggedAt !== undefined && answer.loggedAt !== null && (typeof answer.loggedAt !== "string" || !Number.isFinite(Date.parse(answer.loggedAt))))) {
+        throw new TaskflowError(200, "invalid time log response");
+      }
+      return { id: answer.id, loggedAt: typeof answer.loggedAt === "string" ? answer.loggedAt : null };
     },
   };
 }

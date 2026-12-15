@@ -90,7 +90,7 @@ export function TimeTrackingPanel({ project }: { project: string }) {
   const run = state.lastRun;
 
   return (
-    <div className="flex flex-col gap-2 px-2 py-1 text-[12px]" data-time-tracking={s.enabled ? "on" : "off"}>
+    <div className="flex max-h-[calc(100dvh-112px)] flex-col gap-2 overflow-y-auto overscroll-contain px-2 py-1 text-[12px]" data-time-tracking={s.enabled ? "on" : "off"}>
       {own ? (
         <section className="flex flex-col gap-1" data-time-project="">
           <ProjectSettingRow variant="inline" label={t("fork.time.project")} enabled={own.trackTime.enabled} disabled={false} failed={false}
@@ -166,11 +166,12 @@ export function TimeTrackingPanel({ project }: { project: string }) {
               <span className="font-normal text-muted"> · {t("fork.time.commits", { count: day.commits })}{day.untracked ? ` · ${t("fork.time.untracked", { count: day.untracked })}` : ""}</span>
             </span>
             {day.entries.map((entry, index) => (
-              <span key={index} className={`flex flex-wrap gap-2 pl-2 ${entry.status === "failed" ? "text-danger" : entry.status === "pending" ? "text-muted" : "text-secondary"}`} data-time-entry={entry.status === "sending" ? "unknown" : entry.status}>
+              <span key={index} className={`grid grid-cols-[4rem_2.5rem_minmax(0,1fr)] gap-x-2 gap-y-0.5 pl-2 ${entry.status === "failed" ? "text-danger" : entry.status === "pending" ? "text-muted" : "text-secondary"}`} data-time-entry={entry.status === "sending" ? "unknown" : entry.status}>
                 <span className="w-16 shrink-0 font-mono">{entry.ticket}</span>
                 <span className="w-10 shrink-0 text-right font-mono">{hours(entry.minutes)}</span>
-                <span className="min-w-0 flex-1 truncate" title={entry.error ?? entry.description}>{entry.description}</span>
-                {entry.status === "unknown" || entry.status === "sending" ? <span className="text-danger">{t("fork.time.unknown")}</span> : null}
+                <span data-time-entry-status="" className="min-w-0 break-words">{t(`fork.time.status.${entry.status === "sending" ? "unknown" : entry.status}` as Parameters<typeof t>[0])}</span>
+                <span className="col-span-3 min-w-0 break-words" title={entry.error ?? entry.description}>{entry.description}</span>
+                {entry.status === "unknown" || entry.status === "sending" ? <span className="col-span-3 text-danger">{t("fork.time.unknown")}</span> : null}
               </span>
             ))}
           </div>
@@ -205,4 +206,3 @@ function TextSetting({ label, value, placeholder, hint, data, onSave }: { label:
     </label>
   );
 }
-

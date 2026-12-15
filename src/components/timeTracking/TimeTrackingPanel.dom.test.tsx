@@ -138,3 +138,13 @@ for (const status of ["sending", "unknown"] as const) test(`${status} time and t
   expect(host.querySelector("[data-time-entry=unknown]")?.textContent).toContain(translate("en", "fork.time.unknown"));
   expect(host.querySelector("[data-time-ticket-writes]")?.textContent).toContain(translate("en", "fork.time.unknown"));
 });
+
+
+for (const lang of ["en", "uk"] as const) test(`${lang}: every entry has a visible status word`, async () => {
+  setLocale(lang);
+  const data = answer();
+  data.days[0].entries = (["logged", "pending", "failed", "unknown", "sending"] as const).map(status => ({ ticket: "TSK-1", minutes: 15, project: "game", via: "commit", description: "Work", status }));
+  serve(data);
+  const host = await mount();
+  expect([...host.querySelectorAll("[data-time-entry-status]")].map(node => node.textContent)).toEqual(["logged", "pending", "failed", "unknown", "unknown"].map(status => translate(lang, `fork.time.status.${status}` as Parameters<typeof translate>[1])));
+});
