@@ -1,8 +1,10 @@
+import { validTicketKey } from "./tickets";
+
 /*
  * The ticket system's external REST API (docs/design/time-tracking.md §7):
  * `X-API-Key` authentication, JSON in and out. Only the calls time tracking
  * needs. The key is never logged or echoed; an error carries the status and a
- * short, key-free body.
+ * fixed, key-free reason.
  */
 
 export interface TicketInfo {
@@ -71,8 +73,11 @@ export function taskflowClient(baseUrl: string, apiKey: string, fetchPort: Fetch
     } catch {
       throw new TaskflowError("unreachable", "the ticket system did not answer");
     }
-    const text = await response.text().catch(() => "");
-    if (response.status < 200 || response.status >= 300) throw new TaskflowError(response.status, text.slice(0, 160).replaceAll(apiKey, "…"));
+    const refused = response.status < 200 || response.status >= 300;
+    let text: string;
+    try { text = await response.text(); }
+    catch { throw new TaskflowError(refused ? response.status : "unreachable", "the answer could not be read"); }
+    if (refused) throw new TaskflowError(response.status, "the ticket system refused the request");
     try { return text ? JSON.parse(text) : {}; } catch { throw new TaskflowError(response.status, "the answer was not JSON"); }
   }
 
@@ -96,8 +101,9 @@ export function taskflowClient(baseUrl: string, apiKey: string, fetchPort: Fetch
         projectSlug: input.projectSlug, title: input.title, description: richText(input.description),
         typeName: "Task", priority: "MEDIUM", ...(input.sprintId ? { sprintId: input.sprintId } : {}),
       }));
-      if (typeof answer?.key !== "string") throw new TaskflowError(200, "the created ticket has no key");
-      return answer.key;
+      const key = answer?.key;
+      if (!validTicketKey(key)) throw new TaskflowError(200, "the created ticket has no key");
+      return key;
     },
     async logTime(key, input) {
       const answer = record(await call("POST", `/api/external/tasks/${encodeURIComponent(key)}/time-logs`, {

@@ -26,7 +26,7 @@ Installation settings: `<state>/time-tracking/settings.json`
 | `baseUrl` | empty | The ticket system's origin, entered by the operator. |
 | `autoCreateTickets` | on | Off leaves work no ticket covers untracked. |
 | `extraAuthorEmails` | none | Author addresses besides each repository's `user.email`. |
-| `closedThrough` | set on first enable | Workdays up to this date are never logged. |
+| `closedThrough` | advanced on every enable | Workdays up to this date are never logged. |
 
 The API token is a key in Settings → Keys (`taskflow`, variable
 `TASKFLOW_API_KEY`). It is written with mode 0600 and no route ever returns
@@ -38,8 +38,9 @@ Per-project settings live in `project-settings.json`:
   slug comes from the tickets that the repository's history names;
 - `defaultTicket`.
 
-Turning tracking on for the first time sets `closedThrough` to yesterday, so
-days that the old script or the operator already logged are never logged again.
+Every disabled → enabled transition advances `closedThrough` to at least
+yesterday in the operator’s time zone. Disabled intervals are skipped; an
+already later cursor never moves backwards. Sleep catch-up applies while enabled.
 
 ## 3. Clock
 
@@ -124,17 +125,35 @@ delete a log.
 
 `<state>/time-tracking/ledger.json` holds:
 - per-day plans: each entry's ticket, minutes, why it was chosen, and its
-  status (`pending`, `logged`, `failed`);
+  status (`pending`, `sending`, `unknown`, `logged`, `failed`);
 - task bindings;
 - tickets created for commits outside any task, keyed by repository and date;
 - learned prefix → slug mappings;
+- durable ticket-creation claims for both board tasks and repository/day work;
 - the last pass.
 
-A day's plan is made once. Each entry is sent at most once and its outcome is
-written as soon as the API answers. If the API is unreachable, answers 429 or
-answers 5xx, the pass stops and the day stays open, and the next pass sends only
-what is left. Any other 4xx marks the entry `failed`, it stays visible, and the
-day closes.
+A day's plan is made once, after all required ticket reads succeed. A temporary
+list/API failure leaves the day unplanned, so its budget is not redistributed
+away from work whose ticket could not yet be resolved.
+
+Every outbound time or ticket POST first commits a `sending` claim under an
+asynchronous process-shared file transaction (two-second admission bound).
+The lock is released before the network call. Other bundles/processes cannot
+claim that write again. Success commits `logged` (or `created` for a ticket).
+A timeout, response loss, 5xx, malformed success, or crash leaves `unknown` or
+an interrupted `sending` claim: both are shown as delivery unknown, require
+checking TaskFlow, and are never retried automatically. No recovery action is
+provided because this API cannot prove whether an ambiguous write landed.
+
+An explicit 429 refusal leaves only that write eligible for retry. Other 4xx
+mark an entry `failed`, keep it visible, and allow the day to close. A refused
+ticket creation remains visible and blocks planning; it is never silently
+turned into untracked work. Corrupt/unreadable ledgers fail closed rather than
+rebuilding an empty history. Persistence diagnostics contain fixed reasons
+and safe filesystem codes, never paths, submitted values or response bodies.
+
+No performance gain is claimed; the change replaces synchronous lock waiting
+with bounded asynchronous admission and adds durable claims for correctness.
 
 ## 7. Ticket system API
 

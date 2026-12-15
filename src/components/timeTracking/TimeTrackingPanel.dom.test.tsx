@@ -41,13 +41,14 @@ const answer = (over: Partial<TimeTrackingResponse["settings"]> = {}): TimeTrack
 
 type Call = { url: string; method: string; body: unknown };
 let calls: Call[] = [];
-function serve(list: TimeTrackingResponse) {
+function serve(list: TimeTrackingResponse, rejectSave = false) {
   calls = [];
   let current = list;
   globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
     const call = { url: String(input), method: init?.method ?? "GET", body: typeof init?.body === "string" ? JSON.parse(init.body) : null };
     calls.push(call);
     if (call.url === "/api/time-tracking" && call.method === "PUT") {
+      if (rejectSave) return Response.json({ error: "INVALID_REQUEST" }, { status: 400 });
       current = { ...current, settings: { ...current.settings, ...(call.body as object) } };
       return Response.json(current);
     }
@@ -117,4 +118,23 @@ test("the last workday cannot be turned off", async () => {
   const host = await mount();
   await click(host.querySelector("[data-time-day='3']"));
   expect(puts("/api/time-tracking")).toEqual([]);
+});
+
+for (const lang of ["en", "uk"] as const) test(`${lang}: a 400 save refusal keeps the saved switch and shows an error`, async () => {
+  setLocale(lang);
+  serve(answer(), true);
+  const host = await mount();
+  await click(host.querySelector("[data-time-switch]"));
+  expect(host.querySelector("[data-time-tracking]")!.getAttribute("data-time-tracking")).toBe("off");
+  expect(host.querySelector("[role=alert]")?.textContent).toBe(translate(lang, "fork.time.saveFailed"));
+});
+
+for (const status of ["sending", "unknown"] as const) test(`${status} time and ticket writes visibly require checking TaskFlow`, async () => {
+  const data = answer();
+  data.days[0].entries[0].status = status;
+  data.ticketWrites = [{ status, title: "Settings screen", date: "2026-12-10", project: "game" }];
+  serve(data);
+  const host = await mount();
+  expect(host.querySelector("[data-time-entry=unknown]")?.textContent).toContain(translate("en", "fork.time.unknown"));
+  expect(host.querySelector("[data-time-ticket-writes]")?.textContent).toContain(translate("en", "fork.time.unknown"));
 });

@@ -4,8 +4,8 @@ import path from "node:path";
 
 import { statePath } from "@/lib/configDir";
 import { writeJsonDurably } from "@/lib/state/durableJson";
-import { FileTransactionBusyError, withFileTransactionSync } from "@/lib/state/fileTransaction";
-import { validRunAt, validWorkdays } from "./schedule";
+import { FileTransactionBusyError, withFileTransactionAsync } from "@/lib/state/fileTransaction";
+import { addDays, localDate, validRunAt, validWorkdays } from "./schedule";
 
 /*
  * Time tracking's installation settings (docs/design/time-tracking.md §2): one
@@ -124,41 +124,48 @@ export function validTimeTrackingChange(change: Record<string, unknown>): change
 }
 
 /**
- * The operator's write, under the file's lock. Turning tracking on for the
- * first time closes everything before today, so it never logs days another
+ * The operator's write, under the file's lock. Every transition to enabled
+ * closes everything before today, so it never logs days another
  * tool or the operator may already have logged. False when the write failed.
  */
-export function writeTimeTrackingSettings(change: TimeTrackingSettingsChange, now = new Date(), today?: string, file = timeTrackingSettingsFile()): TimeTrackingSettings | false {
+export async function writeTimeTrackingSettings(change: TimeTrackingSettingsChange, now = new Date(), today?: string, file = timeTrackingSettingsFile()): Promise<TimeTrackingSettings | false> {
   try {
-    return withFileTransactionSync(file, "time tracking settings are busy", () => {
+    return await withFileTransactionAsync(file, "time tracking settings are busy", () => {
       const current = readTimeTrackingSettings(file);
       const next: TimeTrackingSettings = { ...current, ...change, changedAt: now.toISOString() };
-      if (next.enabled && !current.enabled && next.closedThrough === null && today) {
-        const yesterday = new Date(`${today}T00:00:00Z`);
-        yesterday.setUTCDate(yesterday.getUTCDate() - 1);
-        next.closedThrough = yesterday.toISOString().slice(0, 10);
+      if (next.enabled && !current.enabled) {
+        const yesterday = addDays(today ?? localDate(now, null), -1);
+        next.closedThrough = [current.closedThrough, next.closedThrough, yesterday].filter((value): value is string => !!value).sort().at(-1)!;
       }
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
       writeJsonDurably(file, { schemaVersion: 1, ...next });
       return next;
-    });
+    }, { waitMs: 2_000 });
   } catch (error) {
-    if (error instanceof FileTransactionBusyError) return false;
+    logPersistenceFailure("settings-write", error);
     return false;
   }
 }
 
 /** The tracker's own advance: everything through `date` is closed. Never moves it back. */
-export function advanceClosedThrough(date: string, file = timeTrackingSettingsFile()): boolean {
+export async function advanceClosedThrough(date: string, file = timeTrackingSettingsFile()): Promise<boolean> {
   try {
-    return withFileTransactionSync(file, "time tracking settings are busy", () => {
+    return await withFileTransactionAsync(file, "time tracking settings are busy", () => {
       const current = readTimeTrackingSettings(file);
       if (current.closedThrough && current.closedThrough >= date) return true;
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
       writeJsonDurably(file, { schemaVersion: 1, ...current, closedThrough: date });
       return true;
-    });
-  } catch {
+    }, { waitMs: 2_000 });
+  } catch (error) {
+    logPersistenceFailure("settings-advance", error);
     return false;
   }
+}
+
+/** Never log exception messages, paths, submitted values or server bodies. */
+export function logPersistenceFailure(operation: string, error: unknown): void {
+  const code = (error as NodeJS.ErrnoException | null)?.code;
+  const safeCodes = new Set(["EACCES", "EPERM", "ENOSPC", "EIO", "EROFS", "ENOENT", "ENOTDIR", "EISDIR", "EMFILE", "ENFILE"]);
+  console.error(`[time-tracking] ${operation} failed`, { name: error instanceof FileTransactionBusyError ? "FileTransactionBusyError" : "Error", code: typeof code === "string" && safeCodes.has(code) ? code : "UNKNOWN" });
 }

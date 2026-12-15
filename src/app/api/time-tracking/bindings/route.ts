@@ -26,7 +26,7 @@ export async function PUT(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: "INVALID_REQUEST", message: "taskId and a ticket key (or null) are required" }, { status: 400, headers });
   }
   try {
-    mutateLedger(ledger => {
+    await mutateLedger(ledger => {
       const current = ledger.bindings[taskId];
       if (ticket === null) { delete ledger.bindings[taskId]; return; }
       ledger.bindings[taskId] = { ticket, source: "operator", project: current?.project ?? "", title: current?.title ?? "", at: new Date().toISOString() };

@@ -1,17 +1,17 @@
 import { bindTask, taskTitle, type BindableTask, type TicketMatcher } from "./bind";
-import { type Ledger, type LedgerDay, type LedgerRun, type TaskBinding } from "./ledger";
+import { type Ledger, type LedgerDay, type LedgerRun, type TaskBinding, type TicketWrite } from "./ledger";
 import { planEntries, resolveCommit, type AttributedCommit, type TaskSession, type TrackedRepository } from "./plan";
 import { addDays, dueWorkdays, localDate, previousWorkday, workdayWindow, type WorkSchedule } from "./schedule";
 import type { TimeTrackingSettings } from "./settings";
 import { TaskflowError, type TaskflowClient, type TicketInfo } from "./taskflowClient";
-import { ticketCandidates, ticketPrefix } from "./tickets";
+import { ticketCandidates, ticketPrefix, validTicketKey } from "./tickets";
 
 /*
  * One pass of time tracking (docs/design/time-tracking.md §3–§6): every
  * workday whose cutoff passed and that is not closed yet, oldest first. A
  * day's plan is made once and kept in the ledger; then each entry is sent.
- * A day closes when nothing of it is left to send. When the ticket system is
- * unreachable the pass stops, and the next one resumes from the same entry.
+ * A day closes when nothing of it is left to send. Failed reads leave its
+ * plan open; ambiguous writes remain visible without automatic retry.
  */
 
 export interface RunPorts {
@@ -27,8 +27,8 @@ export interface RunPorts {
   historyKeys: (root: string) => Promise<string[]>;
   matcher: (project: string) => TicketMatcher | null;
   readLedger: () => Ledger;
-  mutateLedger: <T>(change: (ledger: Ledger) => T) => T;
-  advanceClosedThrough: (date: string) => boolean;
+  mutateLedger: <T>(change: (ledger: Ledger) => T) => T | Promise<T>;
+  advanceClosedThrough: (date: string) => boolean | Promise<boolean>;
   now: () => Date;
   timeZone: () => string | null;
 }
@@ -38,38 +38,36 @@ export interface RunResult extends LedgerRun {
 }
 
 class Unreachable extends Error {}
+class UnknownWrite extends Error {}
+class RefusedWrite extends Error {}
 
 function retryable(error: unknown): boolean {
   return error instanceof TaskflowError && (error.status === "unreachable" || error.status === 429 || error.status >= 500);
 }
 
 function errorText(error: unknown): string {
-  return error instanceof TaskflowError ? `${error.status}: ${error.message}`.slice(0, 200) : "failed";
+  return error instanceof TaskflowError ? `api-${error.status}` : "failed";
 }
 
-let inFlight: Promise<RunResult> | null = null;
-
-/** One pass at a time: a second caller shares the pass already running. */
+/** Durable per-write claims are the authority, including across bundles/processes. */
 export function runTimeTracking(ports: RunPorts, options: { includeToday?: boolean } = {}): Promise<RunResult> {
-  if (inFlight) return inFlight;
-  inFlight = runOnce(ports, options).finally(() => { inFlight = null; });
-  return inFlight;
+  return runOnce(ports, options);
 }
 
 async function runOnce(ports: RunPorts, options: { includeToday?: boolean }): Promise<RunResult> {
   const settings = ports.settings();
   const now = ports.now();
-  const finish = (run: Omit<RunResult, "at">): RunResult => {
+  const finish = async (run: Omit<RunResult, "at">): Promise<RunResult> => {
     const result = { at: now.toISOString(), ...run };
     const { logged: _logged, ...stored } = result;
     void _logged;
-    ports.mutateLedger(ledger => { ledger.lastRun = stored; });
+    await ports.mutateLedger(ledger => { ledger.lastRun = stored; });
     return result;
   };
   if (!settings.enabled) return { at: now.toISOString(), outcome: "skipped", detail: "disabled", days: [], logged: 0 };
   if (!settings.baseUrl) return finish({ outcome: "skipped", detail: "no-base-url", days: [], logged: 0 });
-  const apiKey = ports.apiKey();
-  if (!apiKey) return finish({ outcome: "skipped", detail: "no-token", days: [], logged: 0 });
+  const key = ports.apiKey();
+  if (!key) return finish({ outcome: "skipped", detail: "no-token", days: [], logged: 0 });
 
   const schedule: WorkSchedule = { workdays: settings.workdays, runAt: settings.runAt, timeZone: ports.timeZone() };
   const today = localDate(now, schedule.timeZone);
@@ -77,7 +75,7 @@ async function runOnce(ports: RunPorts, options: { includeToday?: boolean }): Pr
   /* Nothing due is most wakes: no write, so the last pass that did something stays shown. */
   if (!due.length) return { at: now.toISOString(), outcome: "ok", days: [], logged: 0 };
 
-  const client = ports.client(settings.baseUrl, apiKey);
+  const client = ports.client(settings.baseUrl, key);
   const known = new Map<string, TicketInfo | null>();
   const ticket = async (key: string): Promise<TicketInfo | null> => {
     if (known.has(key)) return known.get(key)!;
@@ -87,7 +85,7 @@ async function runOnce(ports: RunPorts, options: { includeToday?: boolean }): Pr
     known.set(key, info);
     if (info?.projectSlug) {
       const slug = info.projectSlug;
-      if (ports.readLedger().prefixSlugs[ticketPrefix(key)] !== slug) ports.mutateLedger(ledger => { ledger.prefixSlugs[ticketPrefix(key)] = slug; });
+      if (ports.readLedger().prefixSlugs[ticketPrefix(key)] !== slug) await ports.mutateLedger(ledger => { ledger.prefixSlugs[ticketPrefix(key)] = slug; });
     }
     return info;
   };
@@ -103,43 +101,100 @@ async function runOnce(ports: RunPorts, options: { includeToday?: boolean }): Pr
         sessions ??= await ports.sessions();
         day = await planDay(date, settings, schedule, ports, client, sessions, ticket, exists);
         const planned = day;
-        ports.mutateLedger(ledger => { ledger.days[date] ??= planned; });
+        await ports.mutateLedger(ledger => { ledger.days[date] ??= planned; });
         day = ports.readLedger().days[date];
       }
       const sent = await sendDay(date, day, client, ports);
       logged += sent.logged;
-      if (sent.unreachable) return finish({ outcome: done.length || logged ? "partial" : "failed", detail: "unreachable", days: done, logged });
-      ports.advanceClosedThrough(date);
+      if (sent.blocked) return finish({ outcome: done.length || logged ? "partial" : "failed", detail: sent.blocked, days: done, logged });
+      if (!await ports.advanceClosedThrough(date)) throw new Error("settings advance failed");
       done.push(date);
     }
   } catch (error) {
-    if (error instanceof Unreachable) return finish({ outcome: done.length || logged ? "partial" : "failed", detail: "unreachable", days: done, logged });
+    if (error instanceof UnknownWrite) return finish({ outcome: done.length || logged ? "partial" : "failed", detail: "unknown", days: done, logged });
+    if (error instanceof RefusedWrite) return finish({ outcome: done.length || logged ? "partial" : "failed", detail: "ticket-failed", days: done, logged });
+    if (error instanceof Unreachable || retryable(error)) return finish({ outcome: done.length || logged ? "partial" : "failed", detail: "unreachable", days: done, logged });
     return finish({ outcome: done.length ? "partial" : "failed", detail: error instanceof TaskflowError ? `api-${error.status}` : "error", days: done, logged });
   }
   return finish({ outcome: "ok", days: done, logged });
 }
 
-async function sendDay(date: string, day: LedgerDay, client: TaskflowClient, ports: RunPorts): Promise<{ logged: number; unreachable: boolean }> {
+async function sendDay(date: string, day: LedgerDay, client: TaskflowClient, ports: RunPorts): Promise<{ logged: number; blocked?: string }> {
   let logged = 0;
   for (let index = 0; index < day.entries.length; index += 1) {
-    const entry = day.entries[index];
-    if (entry.status !== "pending") continue;
+    // Read and claim in the same transaction. A stale plan or another module's
+    // snapshot cannot authorize a second POST. No lock spans the network await.
+    const entry = await ports.mutateLedger(ledger => {
+      const stored = ledger.days[date]?.entries[index];
+      if (!stored || stored.status !== "pending") return null;
+      stored.status = "sending";
+      return structuredClone(stored);
+    });
+    if (!entry) continue;
+    let answer;
     try {
-      const answer = await client.logTime(entry.ticket, { minutes: entry.minutes, description: entry.description, date });
-      ports.mutateLedger(ledger => {
-        const stored = ledger.days[date]?.entries[index];
-        if (stored) Object.assign(stored, { status: "logged", logId: answer.id, loggedAt: answer.loggedAt ?? undefined, error: undefined });
-      });
-      logged += 1;
+      answer = await client.logTime(entry.ticket, { minutes: entry.minutes, description: entry.description, date });
     } catch (error) {
-      if (retryable(error)) return { logged, unreachable: true };
-      ports.mutateLedger(ledger => {
-        const stored = ledger.days[date]?.entries[index];
-        if (stored) Object.assign(stored, { status: "failed", error: errorText(error) });
+      // 429 explicitly refuses admission; all transport/5xx/invalid answers
+      // may follow acceptance. Never infer nondelivery from a lost response.
+      const status = error instanceof TaskflowError && error.status === 429 ? "pending"
+        : terminalRefusal(error) ? "failed" : "unknown";
+      await ports.mutateLedger(ledger => {
+        Object.assign(ledger.days[date].entries[index], { status, error: errorText(error) });
       });
+      if (status !== "failed") return { logged, blocked: status === "pending" ? "unreachable" : "unknown" };
+      continue;
     }
+    // A persistence failure after POST must leave the durable claim in place.
+    // It is never caught as an API refusal and reset to pending.
+    await ports.mutateLedger(ledger => {
+      Object.assign(ledger.days[date].entries[index], { status: "logged", logId: answer.id, loggedAt: answer.loggedAt ?? undefined, error: undefined });
+    });
+    logged += 1;
   }
-  return { logged, unreachable: false };
+  const entries = ports.readLedger().days[date].entries;
+  const blocked = entries.some(entry => entry.status === "sending" || entry.status === "unknown") ? "unknown"
+    : entries.some(entry => entry.status === "pending") ? "unreachable" : undefined;
+  return { logged, blocked };
+}
+
+function terminalRefusal(error: unknown): boolean {
+  return error instanceof TaskflowError && typeof error.status === "number" && error.status >= 400 && error.status < 500 && error.status !== 429;
+}
+
+/** Both task and repository ticket creation use this durable admission. */
+async function createTicketOnce(
+  key: string, metadata: Pick<TicketWrite, "date" | "project" | "title">,
+  input: Parameters<TaskflowClient["createTicket"]>[0], client: TaskflowClient, ports: RunPorts,
+): Promise<string> {
+  const claim = await ports.mutateLedger(ledger => {
+    const existing = ledger.ticketWrites[key];
+    if (existing) return { admitted: false, write: existing };
+    const write: TicketWrite = { ...metadata, status: "sending" };
+    ledger.ticketWrites[key] = write;
+    return { admitted: true, write };
+  });
+  if (!claim.admitted) {
+    if (claim.write.status === "created") return claim.write.ticket!;
+    if (claim.write.status === "failed") throw new RefusedWrite();
+    throw new UnknownWrite();
+  }
+  let ticket: string;
+  try {
+    ticket = await client.createTicket(input);
+    if (!validTicketKey(ticket)) throw new TaskflowError(200, "invalid ticket key");
+  }
+  catch (error) {
+    await ports.mutateLedger(ledger => {
+      if (error instanceof TaskflowError && error.status === 429) delete ledger.ticketWrites[key];
+      else Object.assign(ledger.ticketWrites[key], { status: terminalRefusal(error) ? "failed" : "unknown", error: errorText(error) });
+    });
+    if (error instanceof TaskflowError && error.status === 429) throw new Unreachable();
+    if (terminalRefusal(error)) throw new RefusedWrite();
+    throw new UnknownWrite();
+  }
+  await ports.mutateLedger(ledger => { Object.assign(ledger.ticketWrites[key], { status: "created", ticket }); });
+  return ticket;
 }
 
 async function planDay(
@@ -204,11 +259,11 @@ async function planDay(
         exists,
         openTickets: async () => slug ? ticketsOf(slug) : null,
         match: ports.matcher(group.repository.project),
-        create: settings.autoCreateTickets && slug ? (title, description, sprintId) => client.createTicket({ projectSlug: slug, title, description, sprintId }) : null,
+        create: settings.autoCreateTickets && slug ? (title, description, sprintId) => createTicketOnce(`task:${taskId}`, { date, project: group.repository.project, title }, { projectSlug: slug, title, description, sprintId }, client, ports) : null,
         defaultTicket: group.repository.defaultTicket,
         now: () => ports.now().toISOString(),
       });
-      if (binding) { const kept = binding; ports.mutateLedger(ledger => { ledger.bindings[taskId] ??= kept; }); }
+      if (binding) { const kept = binding; binding = await ports.mutateLedger(ledger => ledger.bindings[taskId] ??= kept); }
     }
     const label = task ? taskTitle(task.text) : undefined;
     for (const item of group.commits) {
@@ -228,10 +283,10 @@ async function planDay(
       const subjects = group.commits.map(item => `- ${item.commit.subject}`);
       const name = root.split("/").filter(Boolean).at(-1) ?? "";
       const title = `${group.commits[0].commit.subject}`.slice(0, 200) || `${name} work ${date}`;
-      const sprint = (await ticketsOf(slug).catch(() => [])).find(info => info.sprint?.status === "ACTIVE")?.sprint?.id;
-      key = await client.createTicket({ projectSlug: slug, title, description: [`Work in ${name} on ${date}.`, subjects.join("\n"), "Created by Delegatus time tracking."].join("\n\n"), sprintId: sprint });
+      const sprint = (await ticketsOf(slug)).find(info => info.sprint?.status === "ACTIVE")?.sprint?.id;
+      key = await createTicketOnce(`repo:${memo}`, { date, project: group.repository.project, title }, { projectSlug: slug, title, description: [`Work in ${name} on ${date}.`, subjects.join("\n"), "Created by Delegatus time tracking."].join("\n\n"), sprintId: sprint }, client, ports);
       const created = key;
-      ports.mutateLedger(ledger => { ledger.repoTickets[memo] ??= created; });
+      await ports.mutateLedger(ledger => { ledger.repoTickets[memo] ??= created; });
     }
     for (const item of group.commits) { item.ticket = key; item.via = "created"; }
   }

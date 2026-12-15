@@ -51,7 +51,7 @@ export async function bindTask(task: BindableTask, ports: BindPorts): Promise<Ta
   for (const key of ticketCandidates(`${task.text}\n${task.details ?? ""}`)) {
     if (await ports.exists(key)) return { ...base, ticket: key, source: "text" };
   }
-  const tickets = await ports.openTickets().catch(() => null);
+  const tickets = await ports.openTickets();
   if (tickets?.length && ports.match) {
     const open = tickets.filter(ticket => !ticket.done).map(ticket => ({ key: ticket.key, title: ticket.title }));
     const picked = open.length ? await ports.match({ title, text: task.text }, open).catch(() => null) : null;

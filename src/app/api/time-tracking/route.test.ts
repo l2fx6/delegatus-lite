@@ -3,12 +3,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test, setSystemTime } from "bun:test";
 import { NextRequest } from "next/server";
 
+import { operatorTimeZone } from "@/lib/operator/settings";
+import { addDays, localDate } from "@/lib/timeTracking/schedule";
 import { mutateLedger, readLedger } from "@/lib/timeTracking/ledger";
 import type { TimeTrackingResponse } from "./route";
 import { GET, PUT } from "./route";
+import { POST as RUN } from "./run/route";
 import { PUT as BIND } from "./bindings/route";
 
 /*
@@ -22,6 +25,7 @@ const saved: Record<string, string | undefined> = {};
 let root = "";
 
 beforeEach(() => {
+  setSystemTime(new Date("2026-12-15T23:30:00Z"));
   root = fs.mkdtempSync(path.join(os.tmpdir(), "llv-time-route-"));
   for (const name of SAVED) saved[name] = process.env[name];
   process.env.XDG_CONFIG_HOME = path.join(root, "config");
@@ -30,6 +34,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  setSystemTime();
   for (const name of SAVED) { if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name]; }
   fs.rmSync(root, { recursive: true, force: true });
 });
@@ -61,7 +66,7 @@ describe("time tracking settings", () => {
     const answer = await read();
     expect(answer.settings.enabled).toBe(true);
     expect(answer.settings.closedThrough).not.toBeNull();
-    expect(answer.settings.closedThrough! < new Date().toISOString().slice(0, 10)).toBe(true);
+    expect(answer.settings.closedThrough).toBe(addDays(localDate(new Date(), operatorTimeZone()), -1));
   });
 
   test("a six-day week, another hour and hours a day are kept", async () => {
@@ -92,7 +97,7 @@ describe("time tracking settings", () => {
 
 describe("task bindings", () => {
   test("the operator's ticket replaces the stored one, and null forgets it", async () => {
-    mutateLedger(ledger => { ledger.bindings["task-1"] = { ticket: "TSK-1", source: "matched", project: "game", title: "Bombs", at: "2026-12-10T00:00:00.000Z" }; });
+    await mutateLedger(ledger => { ledger.bindings["task-1"] = { ticket: "TSK-1", source: "matched", project: "game", title: "Bombs", at: "2026-12-10T00:00:00.000Z" }; });
     const bind = (ticket: string | null) => BIND(request("/api/time-tracking/bindings", { method: "PUT", body: { taskId: "task-1", ticket } }));
     expect((await bind("TSK-9")).status).toBe(200);
     expect(readLedger().bindings["task-1"]).toMatchObject({ ticket: "TSK-9", source: "operator", title: "Bombs" });
@@ -100,4 +105,11 @@ describe("task bindings", () => {
     expect((await bind(null)).status).toBe(200);
     expect(readLedger().bindings["task-1"]).toBeUndefined();
   });
+});
+
+for (const [name, method, handler] of [["read", "GET", GET], ["settings", "PUT", PUT], ["bindings", "PUT", BIND], ["run", "POST", RUN]] as const) test(`${name}: rejects hostile cross-site requests before any state or external write`, async () => {
+  const response = await handler(request(`/api/time-tracking/${name}`, { method, ...(method !== "GET" ? { body: { enabled: true, taskId: "task-1", ticket: "TSK-1" } } : {}), headers: { host: "127.0.0.1:8890", origin: "https://elsewhere.example", "sec-fetch-site": "cross-site" } }));
+  expect(response.status).toBeGreaterThanOrEqual(400);
+  expect(readLedger().days).toEqual({});
+  expect((await read()).settings.enabled).toBe(false);
 });

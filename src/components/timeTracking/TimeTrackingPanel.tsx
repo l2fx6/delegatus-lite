@@ -105,7 +105,7 @@ export function TimeTrackingPanel({ project }: { project: string }) {
 
       <section className="flex flex-col gap-1 border-t border-border pt-2" data-time-global="">
         <ProjectSettingRow variant="inline" label={t("fork.time.enabled")} enabled={s.enabled} disabled={false} failed={failed}
-          hint={failed ? t("fork.time.failed") : t(s.enabled ? "fork.time.enabled.on" : "fork.time.enabled.off", { time: s.runAt })}
+          hint={failed ? t("fork.time.saveFailed") : t(s.enabled ? "fork.time.enabled.on" : "fork.time.enabled.off", { time: s.runAt })}
           switchProps={{ "data-time-switch": "", onClick: () => void save({ enabled: !s.enabled }) }} />
         <TextSetting label={t("fork.time.baseUrl")} placeholder="https://tracker.example.com" value={s.baseUrl} data="base-url" onSave={value => save({ baseUrl: value.trim().replace(/\/+$/, "") })} />
         <div className="flex items-center gap-2" data-time-token={state.token}>
@@ -128,12 +128,12 @@ export function TimeTrackingPanel({ project }: { project: string }) {
             })}
           </div>
         </div>
-        <div className="flex items-center gap-2">
-          <label className="flex min-w-0 flex-1 items-center gap-2 text-secondary">{t("fork.time.runAt")}
-            <input type="time" className={`${FIELD} w-24`} defaultValue={s.runAt} key={s.runAt} data-time-run-at=""
+        <div className="flex flex-col gap-2">
+          <label className="flex items-center justify-between gap-2 text-secondary">{t("fork.time.runAt")}
+            <input type="time" className={`${FIELD} w-32 shrink-0`} defaultValue={s.runAt} key={s.runAt} data-time-run-at=""
               onBlur={event => { if (event.target.value && event.target.value !== s.runAt) void save({ runAt: event.target.value }); }} />
           </label>
-          <label className="flex items-center gap-2 text-secondary">{t("fork.time.hours")}
+          <label className="flex items-center justify-between gap-2 text-secondary">{t("fork.time.hours")}
             <input type="number" min={0.25} max={24} step={0.25} className={`${FIELD} w-16`} defaultValue={s.hoursPerDay} key={s.hoursPerDay} data-time-hours=""
               onBlur={event => { const value = Number(event.target.value); if (value && value !== s.hoursPerDay) void save({ hoursPerDay: Math.round(value * 4) / 4 }); }} />
           </label>
@@ -145,10 +145,16 @@ export function TimeTrackingPanel({ project }: { project: string }) {
           onSave={value => save({ extraAuthorEmails: value.split(/[\s,]+/).filter(Boolean) })} />
       </section>
 
+      {failed ? <p role="alert" className="text-danger">{t("fork.time.saveFailed")}</p> : null}
+      {state.ticketWrites?.length ? <section className="flex flex-col gap-1 border-t border-border pt-2" data-time-ticket-writes="">
+        {state.ticketWrites.map((write, index) => <p key={index} className="text-danger" data-time-ticket-write={write.status}>
+          {write.date} · {write.title}: {t(write.status === "failed" ? "fork.time.ticketFailed" : "fork.time.unknown")}
+        </p>)}
+      </section> : null}
       <section className="flex flex-col gap-1 border-t border-border pt-2" data-time-history="">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-col items-start gap-2">
           <span className="min-w-0 flex-1 text-[11px] text-muted" data-time-last-run={run?.outcome ?? "never"}>
-            {run ? t(`fork.time.run.${run.outcome}` as Parameters<typeof t>[0], { at: new Date(run.at).toLocaleString(), detail: run.detail ?? "" }) : t("fork.time.run.never")}
+            {run?.detail === "unknown" ? t("fork.time.unknown") : run ? t(`fork.time.run.${run.outcome}` as Parameters<typeof t>[0], { at: new Date(run.at).toLocaleString(), detail: run.detail ?? "" }) : t("fork.time.run.never")}
           </span>
           <button type="button" className={BUTTON} disabled={running || !s.enabled} data-time-run="" onClick={() => void runNow()}>
             {running ? t("fork.time.running") : t("fork.time.runNow")}
@@ -160,10 +166,11 @@ export function TimeTrackingPanel({ project }: { project: string }) {
               <span className="font-normal text-muted"> · {t("fork.time.commits", { count: day.commits })}{day.untracked ? ` · ${t("fork.time.untracked", { count: day.untracked })}` : ""}</span>
             </span>
             {day.entries.map((entry, index) => (
-              <span key={index} className={`flex gap-2 pl-2 ${entry.status === "failed" ? "text-danger" : entry.status === "pending" ? "text-muted" : "text-secondary"}`} data-time-entry={entry.status}>
+              <span key={index} className={`flex flex-wrap gap-2 pl-2 ${entry.status === "failed" ? "text-danger" : entry.status === "pending" ? "text-muted" : "text-secondary"}`} data-time-entry={entry.status === "sending" ? "unknown" : entry.status}>
                 <span className="w-16 shrink-0 font-mono">{entry.ticket}</span>
                 <span className="w-10 shrink-0 text-right font-mono">{hours(entry.minutes)}</span>
                 <span className="min-w-0 flex-1 truncate" title={entry.error ?? entry.description}>{entry.description}</span>
+                {entry.status === "unknown" || entry.status === "sending" ? <span className="text-danger">{t("fork.time.unknown")}</span> : null}
               </span>
             ))}
           </div>
