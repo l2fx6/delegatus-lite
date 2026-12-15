@@ -56,6 +56,7 @@ export async function runAttemptTempSweep(ports: Pick<AttemptTempSweepOptions, "
   const store = new AttemptTempStore();
   try {
     const report = await sweepAttemptTemps(store, {
+      excludeStateScratch: true,
       state: attemptTempState, mode, scan: ports.scan,
       maxRoots: (() => {
         try { return JSON.parse(fs.readFileSync(statePath("disk-pressure-report.json"), "utf8")).episode ? 32 : undefined; }

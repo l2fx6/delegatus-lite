@@ -520,3 +520,17 @@ test("a destination link swapped after hashing cannot authorize retirement", asy
     expect(fs.readFileSync(path.join(f.root, "outside-capture.png"), "utf8")).toBe("prototype bytes");
   } finally { lstat.mockRestore(); f.store.close(); }
 });
+
+test("production leaves state scratch to artifact retention and forgets only already removed roots", async () => {
+  const f = fixture();
+  const scratch = path.join(f.root, "scratch"), directory = path.join(scratch, "llv-stage-owned");
+  fs.mkdirSync(directory, { recursive: true }); fs.writeFileSync(path.join(directory, "data"), "payload");
+  f.store.register({ directory, pipelineId: null, launchId: "fixed-launch", retainUntilClose: false, createdAt: NOW - 4 * 86400000 });
+  try {
+    const report = await f.sweep("closed", { excludeStateScratch: true });
+    expect(report.removed).toBe(0); expect(fs.existsSync(directory)).toBeTrue(); expect(f.store.has(directory)).toBeTrue();
+    fs.rmSync(directory, { recursive: true });
+    await f.sweep("closed", { excludeStateScratch: true, now: () => NOW + 60_000 });
+    expect(f.store.has(directory)).toBeFalse();
+  } finally { f.store.close(); }
+});

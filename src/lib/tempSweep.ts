@@ -30,7 +30,7 @@ import { OWNED_TEMP_PREFIX } from "@/lib/tempDirs";
  *   `llv-gate` admission slots are never
  *   candidates. A name Delegatus did not choose is never touched, however old.
  * - **Only direct children of the temp roots it uses**: `/tmp`, `/var/tmp`,
- *   this process's temp dir and the Viewer's `scratch` directory. Never a root
+ *   this process's temp dir. State scratch uses artifact retention instead. Never a root
  *   itself, never a symlink, never a directory another user owns.
  * - **Only when stale**: every descendant is inspected for modification time,
  *   and change time on directories and single-link files, with a 24 h floor.
@@ -260,7 +260,7 @@ export function writableRoots(roots: string[], check: (root: string) => void = (
   });
 }
 
-/** The roots one sweep visits: this process's temp dirs and scratch directory,
+/** The roots one OS-temp sweep visits: this process's temp dirs,
     and `/tmp` and `/var/tmp` of every other mount namespace a Delegatus agent
     runs in. */
 export function sweepRoots(scan: ProcessScan, ownRoots: string[], procRoot = "/proc"): TempSweepRoot[] {
@@ -889,8 +889,8 @@ export async function runTempSweepInHelper(env: NodeJS.ProcessEnv = process.env,
     console.error("[temp sweep] skipped: the agent registry could not be read", error instanceof Error ? error.message : String(error));
     return null;
   }
-  const scratch = realDirectory(statePath("scratch"));
-  const candidates = ports.roots ?? sweepRoots(scanProcesses(), [...ownTempRoots(env), ...(scratch ? [scratch] : [])]);
+  // Durable state scratch has its own age/Git policy, independent of /tmp.
+  const candidates = ports.roots ?? sweepRoots(scanProcesses(), ownTempRoots(env));
   const writable = new Set(writableRoots(candidates.filter(root => !root.via).map(root => root.path)));
   const view = await openHostTempRoots(candidates, env);
   const roots = view.roots.filter(root => root.via || writable.has(root.path));
@@ -928,6 +928,28 @@ const sweepHost = globalThis as typeof globalThis & {
   __llvAttemptPressureStop?: () => void;
 };
 
+/** One failed cleanup must not prevent the other from freeing disk space. */
+export async function runCleanupSteps(ports: {
+  artifacts?: () => Promise<unknown>;
+  temp?: () => Promise<unknown>;
+  log?: (label: string, error: unknown) => void;
+} = {}): Promise<void> {
+  const log = ports.log ?? console.error;
+  const steps = [
+    ["[artifact retention] failed", ports.artifacts ?? (async () => {
+      const { runArtifactRetention } = await import("@/lib/state/artifactRetention");
+      return runArtifactRetention(tempSweepMode() === "dry-run");
+    })],
+    ["[temp sweep] failed", ports.temp ?? (() => runTempSweep())],
+  ] as const;
+  const failures: unknown[] = [];
+  for (const [label, step] of steps) {
+    try { await step(); }
+    catch (error) { log(label, error); failures.push(error); }
+  }
+  if (failures.length) throw new AggregateError(failures, "cleanup steps failed");
+}
+
 /** Starts the hourly sweep once per process, from the release that owns
     traffic. Each sweep is scheduled when the previous one has finished, so two
     never overlap. */
@@ -940,7 +962,7 @@ export function startTempSweep(ports: {
   if (sweepHost.__llvTempSweepTimer) return;
   if (tempSweepMaxAgeMs() === null || tempSweepMode() === null) return;
   const schedule = ports.schedule ?? ((callback, delayMs) => setTimeout(callback, delayMs));
-  const sweep = ports.sweep ?? (() => runTempSweep());
+  const sweep = ports.sweep ?? (() => runCleanupSteps());
   let running = false;
   const arm = (delayMs: number) => {
     const timer = schedule(() => {

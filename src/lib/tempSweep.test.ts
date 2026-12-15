@@ -10,6 +10,7 @@ import {
   isOwnedTempName,
   recordTempSweep,
   runTempSweep,
+  runCleanupSteps,
   scanProcesses,
   startTempSweep,
   stopTempSweep,
@@ -945,4 +946,22 @@ test("a failed production sweep records a fresh failed report before refusing", 
   const status = tempSweepStatus();
   expect(status?.failed).toBeTrue();
   expect(status?.errors).toBe(1);
+});
+
+test.each([[false, false], [true, false], [false, true], [true, true]])("cleanup steps remain independent (artifact failure=%s, temp failure=%s)", async (artifactFails, tempFails) => {
+  const calls: string[] = [], logged: Array<[string, unknown]> = [];
+  const artifactError = Object.assign(new Error("fixture cursor write: ENOSPC"), { code: "ENOSPC" });
+  const tempError = new Error("fixture OS-temp inspection refused");
+  const tick = runCleanupSteps({
+    artifacts: async () => { calls.push("artifacts"); if (artifactFails) throw artifactError; },
+    temp: async () => { calls.push("temp"); if (tempFails) throw tempError; },
+    log: (label, error) => { logged.push([label, error]); },
+  });
+  if (artifactFails || tempFails) {
+    const error = await tick.then(() => null, error => error);
+    expect(error).toBeInstanceOf(AggregateError);
+    expect(error.errors).toEqual([...(artifactFails ? [artifactError] : []), ...(tempFails ? [tempError] : [])]);
+  } else await tick;
+  expect(calls).toEqual(["artifacts", "temp"]);
+  expect(logged).toEqual([...(artifactFails ? [["[artifact retention] failed", artifactError]] : []), ...(tempFails ? [["[temp sweep] failed", tempError]] : [])]);
 });
