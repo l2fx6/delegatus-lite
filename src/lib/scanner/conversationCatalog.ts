@@ -77,15 +77,9 @@ export class ExpiredConversationCatalogCursorError extends Error {
 }
 
 export function replaceConversationCatalog(entries: ConversationCatalogEntry[]): void {
-  const byPath = new Map<string, ConversationCatalogEntry>();
-  const projects = new Set<string>();
-  for (const entry of entries) {
-    byPath.set(entry.path, entry);
-    projects.add(entry.project);
-  }
   catalogStore.__llvConversationCatalog = entries;
-  catalogStore.__llvConversationByPath = byPath;
-  catalogStore.__llvConversationProjects = projects;
+  catalogStore.__llvConversationByPath = new Map(entries.map(entry => [entry.path, entry]));
+  catalogStore.__llvConversationProjects = new Set(entries.map(entry => entry.project));
   catalogStore.__llvConversationCatalogGeneration = (catalogStore.__llvConversationCatalogGeneration ?? 0) + 1;
 }
 
@@ -134,8 +128,7 @@ function rememberPagination(items: ConversationCatalogEntry[], authorityScope = 
   const snapshots = paginationSnapshots();
   const snapshot = (catalogStore.__llvConversationPaginationSequence ?? 0) + 1;
   catalogStore.__llvConversationPaginationSequence = snapshot;
-  // The matching/sorted array is already owned by this new snapshot.
-  snapshots.set(snapshot, { items, total: items.length, authorityScope });
+  snapshots.set(snapshot, { items: [...items], total: items.length, authorityScope });
   let retainedRows = [...snapshots.values()].reduce((total, page) => total + page.items.length, 0);
   while ((snapshots.size > MAX_PAGINATION_SNAPSHOTS || retainedRows > MAX_PAGINATION_ROWS) && snapshots.size > 1) {
     const oldest = snapshots.keys().next().value!;
@@ -178,13 +171,11 @@ export function paginateConversationCatalog(
     }
   } else {
     const terms = (options.query ?? "").trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-    const matching: ConversationCatalogEntry[] = [];
-    for (const entry of catalog) {
-      if ((!options.project || entry.project === options.project) && matchesQuery(entry, terms)) {
-        matching.push(entry.firstPrompt ? { ...entry, firstPrompt: "" } : entry);
-      }
-    }
-    matching.sort((left, right) => right.mtime - left.mtime || left.path.localeCompare(right.path));
+    const matching = catalog
+      .filter((entry) => !options.project || entry.project === options.project)
+      .filter((entry) => matchesQuery(entry, terms))
+      .sort((left, right) => right.mtime - left.mtime || left.path.localeCompare(right.path))
+      .map((entry) => entry.firstPrompt ? { ...entry, firstPrompt: "" } : entry);
     snapshotId = rememberPagination(matching, options.authorityScope);
     offset = 0;
     snapshot = paginationSnapshots().get(snapshotId)!;
