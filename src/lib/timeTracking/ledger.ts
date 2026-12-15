@@ -171,4 +171,3 @@ export async function mutateLedger<T>(change: (ledger: Ledger) => T, file = ledg
     throw error;
   }
 }
-

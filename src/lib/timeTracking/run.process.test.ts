@@ -39,7 +39,7 @@ for (const kind of ["log", "task", "repo"] as const) for (const mode of ["parall
   try {
     for (const name of ["home", "config", "tmp", "state/time-tracking"]) fs.mkdirSync(path.join(root, name), { recursive: true });
     fs.writeFileSync(path.join(root, "state/time-tracking/settings.json"), JSON.stringify({ schemaVersion: 1, ...DEFAULT_TIME_TRACKING, closedThrough: "2026-12-09" }));
-    const env = { ...process.env, HOME: path.join(root, "home"), XDG_CONFIG_HOME: path.join(root, "config"), TMPDIR: path.join(root, "tmp"), LLV_STATE_DIR: path.join(root, "state"), PROBE_ORIGIN: server.url.origin };
+    const env: NodeJS.ProcessEnv = { ...process.env, HOME: path.join(root, "home"), XDG_CONFIG_HOME: path.join(root, "config"), TMPDIR: path.join(root, "tmp"), LLV_STATE_DIR: path.join(root, "state"), PROBE_ORIGIN: server.url.origin };
     delete env.LLV_STATE_OWNER;
     const launch = (crash = false) => {
       const child = Bun.spawn([process.execPath, fixture, kind, crash ? "crash" : "normal"], { env, stdout: "pipe", stderr: "pipe" });
