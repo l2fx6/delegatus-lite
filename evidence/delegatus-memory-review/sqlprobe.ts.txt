@@ -1,0 +1,10 @@
+import { Database } from "bun:sqlite";
+const mode = process.argv[2];
+const rss0 = process.memoryUsage().rss;
+const db = new Database(mode === "mem" ? ":memory:" : mode === "file" ? process.env.TMPDIR + "/probe-" + process.pid + ".db" : "");
+if (process.argv[3]) db.exec("PRAGMA temp_store=" + process.argv[3]); db.exec("PRAGMA cache_size=-2048"); db.exec("PRAGMA mmap_size=0");
+db.exec("CREATE TABLE t (i INTEGER PRIMARY KEY, p TEXT)");
+const pad = "x".repeat(4000);
+db.transaction(() => { const q = db.query("INSERT INTO t VALUES (?,?)"); for (let i = 0; i < 50000; i++) q.run(i, pad + i); })();
+Bun.gc(true);
+console.log(JSON.stringify({ mode, sqlite: db.query("select sqlite_version() v").get(), list: db.query("PRAGMA database_list").all(), temp_store: db.query("PRAGMA temp_store").get(), rssDeltaMiB: ((process.memoryUsage().rss - rss0)/1048576).toFixed(1) }));

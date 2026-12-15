@@ -1,0 +1,53 @@
+{
+  "at": "2026-12-15T13:48:00.147420+00:00",
+  "status": "Corrected builder checks; independent exact-head review still required. Supersedes the original 4341ce9a9 check receipt.",
+  "baseRevision": "843037f49d452ae0fd74224ae9d9add5c0e05fb5",
+  "rejectedRevision": "4341ce9a9debf5397cfe8c7238d2c77ef8ed9410",
+  "measuredCodeRevision": "1f8effc20bc3e2bbf5fdf7df9d6f82580ebd2f23",
+  "sourceHashes": {
+    "src/lib/scanner/conversationCatalog.ts": "61926e40c47dcd258a8313aa09e6f95cf8ee2e63e0198595243c6e757bd2f3fc",
+    "src/lib/scanner/caches.ts": "06584ab2a41df84ac8082c81e47f90a49c50424e19b7852dcd1756acc34d701a",
+    "src/lib/scanner/filesResponseWorker.ts": "4f20b7c39193fcb3c75cd7383560b55a4e35398e47e3f77f50c0d67a1ca80be6",
+    "src/lib/scanner/filesResponseMemory.fixture.ts": "63deb7a019cdfdc812e46ff2b69cecb08c864b372ac1c9e2f41d05e8842e6fd2"
+  },
+  "isolation": "Private HOME, XDG_CONFIG_HOME, TMPDIR, LLV_STATE_DIR and provider homes per run; LLV_STATE_OWNER absent; closed control URL; serial checks.",
+  "checks": [
+    {
+      "command": "bun run test src/lib/scanner/caches.test.ts src/lib/scanner/conversationCatalog.test.ts src/lib/scanner/catalogMemory.test.ts src/lib/scanner/filesResponseWorker.test.ts src/lib/scanner/filesResponseWorker.lock.test.ts src/app/api/files/response.perf.test.ts",
+      "exit": 0,
+      "output": "22 pass; 1 existing skip; 0 fail; 119 assertions; 23 tests across 6 files; 3.50s"
+    },
+    {
+      "command": "bun run test src/lib/scanner/caches.test.ts src/lib/scanner/conversationCatalog.test.ts",
+      "revision": "4341ce9a9debf5397cfe8c7238d2c77ef8ed9410",
+      "purpose": "deliberate negative control against rejected implementation; test files copied to a disposable export",
+      "exit": 1,
+      "output": "12 pass; 2 fail: shared map identity/entries and unencoded published catalog identity"
+    },
+    {
+      "command": "bunx eslint <8 touched TypeScript files>",
+      "exit": 0,
+      "output": "no diagnostics"
+    },
+    {
+      "command": "git diff --check",
+      "exit": 0,
+      "output": "no diagnostics"
+    },
+    {
+      "command": "scripts/measure-memory-comparison.py --base <base-export> --candidate <feature-worktree> --reviewed <rejected-export> --output <evidence>",
+      "exit": 0,
+      "output": "3 fresh processes per revision; original reviewer prefix unchanged; RSS, heap, page/cursor latency, source/input hashes, load and native time traces preserved"
+    }
+  ],
+  "notRun": [
+    "full suite",
+    "build",
+    "typecheck",
+    "minimum SQLite rerun: new SQLite storage removed; no SQL changed"
+  ],
+  "wrapper": "scripts/gate-slot.sh references missing scripts/owned-runner.ts; its own queued probe was stopped by recorded command-owner identity. Heavy checks ran directly and serially.",
+  "privacy": "Full publication gate/fingerprints absent in fork. Remaining project static/canonical/mailbox detectors and bound launch hooks retained.",
+  "measurementRecordSha256": "43f2f27b88b3055892eee2cf597e2194fbfb5907ee30049a343ce188c3338c5f",
+  "historicalRawScannerArtifact": "evidence/delegatus-memory.json is retained unchanged for audit, not proof of Viewer or production memory savings."
+}
