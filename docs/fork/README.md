@@ -17,7 +17,7 @@
 - `src/components/kanban/KanbanBoard.tsx` — спільний guard і `isKey` для клавіш дошки й картки; виклик `useForkBoardActions`, яким дошка віддає палітрі «нова задача», «новий агент» і перемикач місця.
 - `src/components/search/GlobalSearch.tsx` — початковий запит із палітри (`takeSearchSeed`) для режиму «шукати в повідомленнях…».
 - `src/components/conversation/OwnMessageSteps.tsx` — ⌥↑/⌥↓ у заповненому полі лишаються macOS.
-- `src/components/ComposerBar.tsx` — налаштування Enter, підказка надсилання.
+- `src/components/ComposerBar.tsx` — налаштування Enter, підказка надсилання; кнопка мікрофона `ForkMicButton` (локальне диктування, див. `dictation.md`).
 - `src/components/headerMenu/HeaderMenu.tsx` — рядок налаштування й рядок «Клавіші» в меню ⋯.
 - `src/components/decisions/DecisionCard.tsx`, `src/components/prototypeReview/PrototypeReview.tsx` — підказка ⌘↩ на кнопці.
 
