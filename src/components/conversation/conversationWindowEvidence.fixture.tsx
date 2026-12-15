@@ -19,6 +19,21 @@ import { setLocale, useLocale, type Locale } from "@/lib/i18n";
 
 const params = new URLSearchParams(location.search);
 
+/* Hold only the fixture's synthetic microphone permission result. The real
+   hook enters starting and stays there until the canonical driver releases
+   it; acquisition then continues through Chromium's fake media device. */
+if (params.get("holdMic") === "1") {
+  const acquire = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+  const control = window as Window & { releaseEvidenceMicrophone?: (failure?: "denied" | "noMic") => void };
+  navigator.mediaDevices.getUserMedia = constraints => new Promise((resolve, reject) => {
+    control.releaseEvidenceMicrophone = failure => {
+      delete control.releaseEvidenceMicrophone;
+      if (failure) reject(new DOMException("Synthetic microphone unavailable", failure === "denied" ? "NotAllowedError" : "NotFoundError"));
+      else void acquire(constraints).then(resolve, reject);
+    };
+  });
+}
+
 type ConversationWindowCase = "voice-dictation";
 
 /* The fork's microphone (docs/fork/dictation.md) in the production composer.

@@ -95,7 +95,7 @@ describe("voice dictation in the production composer", () => {
       },
     });
     const browser = await chromium.launch(LAUNCH);
-    const frames: object[] = [];
+    const frames: { file: string; lang: Locale; theme: string; view: { width: number; height: number; touch: boolean }; state: string }[] = [];
     const metrics: object[] = [];
     try {
       for (const lang of ["en", "uk"] as const) for (const theme of ["light", "dark"] as const) for (const view of [
@@ -108,12 +108,13 @@ describe("voice dictation in the production composer", () => {
         response = { text: voice.spoken };
         status = 200;
         posts.length = 0;
-        const { context, page, pageErrors } = await openFixture(browser, `${served.base}?case=voice-dictation&lang=${lang}`, view, theme, lang, "reduce", view.touch, 1, new Date("2026-12-15T12:00:00Z"));
+        const { context, page, pageErrors } = await openFixture(browser, `${served.base}?case=voice-dictation&holdMic=1&lang=${lang}`, view, theme, lang, "reduce", view.touch, 1, new Date("2026-12-15T12:00:00Z"));
         const act = (control: Locator) => view.touch ? control.tap() : control.click();
         let sequence = 0;
         const shot = async (state: string) => {
           // Keep the real post-tap pointer state, including any sticky :hover.
           const file = `${lang}-${theme}-w${view.width}-${++sequence}-${state}.png`;
+          if (state === "connecting") await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
           const measured = await page.evaluate(() => {
             const box = (el: Element) => {
               const b = el.getBoundingClientRect();
@@ -147,21 +148,31 @@ describe("voice dictation in the production composer", () => {
               };
               return contrast(blend(style.color), blend(effectiveBackground(el)));
             };
-            const controls = Array.from(document.querySelectorAll("[data-fork-dictation] button, button[data-fork-dictation]")).map(el => ({ label: el.getAttribute("aria-label"), ...box(el) }));
+            const controls = Array.from(document.querySelectorAll("[data-evidence-case] button")).map(el => ({ label: el.getAttribute("aria-label"), ...box(el) }));
             const tips = Array.from(document.querySelectorAll('[role="tooltip"]')).map(el => ({ ...box(el), text: el.textContent, ranges: textBoxes(el) }));
             const stop = document.querySelector("[data-fork-dictation-stop]");
-            const busy = document.querySelector('[data-fork-dictation="transcribing"]');
+            const busy = document.querySelector('[data-fork-dictation="transcribing"], [data-fork-dictation="starting"]');
             const toggle = document.querySelector("[data-fork-dictation-polish]");
             const notice = document.querySelector('[data-testid="composer-status"]');
             return {
               width: innerWidth, height: innerHeight, docWidth: document.documentElement.scrollWidth, controls, tips,
               timerContrast: stop ? visibleContrast(stop) : null,
+              noticeContrast: notice ? visibleContrast(notice) : null,
               spinnerContrast: busy ? visibleContrast(busy) : null,
               toggle: toggle ? { color: getComputedStyle(toggle).color, background: getComputedStyle(toggle).backgroundColor, pressed: toggle.getAttribute("aria-pressed") } : null,
               notice: notice ? { text: notice.textContent, ...box(notice), ranges: textBoxes(notice) } : null,
             };
           });
           expect(measured.docWidth).toBeLessThanOrEqual(view.width);
+          for (const c of measured.controls) {
+            expect(c.x).toBeGreaterThanOrEqual(0); expect(c.right).toBeLessThanOrEqual(view.width);
+            expect(c.y).toBeGreaterThanOrEqual(0); expect(c.bottom).toBeLessThanOrEqual(view.height);
+          }
+          for (let i = 0; i < measured.controls.length; i++) for (let j = i + 1; j < measured.controls.length; j++) {
+            const a = measured.controls[i]!, b = measured.controls[j]!;
+            const overlap = Math.max(0, Math.min(a.right, b.right) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.y, b.y));
+            expect(overlap).toBe(0);
+          }
           for (const tip of measured.tips) {
             expect(tip.w).toBeLessThanOrEqual(320);
             for (const r of [tip, ...tip.ranges]) { expect(r.x).toBeGreaterThanOrEqual(0); expect(r.right).toBeLessThanOrEqual(view.width); expect(r.y).toBeGreaterThanOrEqual(0); expect(r.bottom).toBeLessThanOrEqual(view.height); }
@@ -174,6 +185,10 @@ describe("voice dictation in the production composer", () => {
           if (measured.spinnerContrast !== null) expect(measured.spinnerContrast).toBeGreaterThanOrEqual(3);
           if (view.touch) for (const c of measured.controls) expect(c.h).toBeGreaterThanOrEqual(44);
           await page.screenshot({ path: path.join(out, file), fullPage: true });
+          if (state === "connecting") {
+            expect(measured.notice?.text).toBe(translate(lang, "mic.connecting"));
+            expect(measured.noticeContrast).toBeGreaterThanOrEqual(4.5);
+          }
           frames.push({ file, lang, theme, view, state }); metrics.push({ file, ...measured });
         };
         const field = page.locator("textarea").first();
@@ -189,7 +204,22 @@ describe("voice dictation in the production composer", () => {
           await page.reload(); await field.waitFor();
           await page.waitForFunction(draft => document.querySelector<HTMLTextAreaElement>("textarea")?.value === draft, voice.draft);
         };
-        const start = async () => { await act(idle); await recording.waitFor(); };
+        let capturedConnecting = false;
+        const start = async () => {
+          await act(idle);
+          const connecting = page.locator('[data-fork-dictation="starting"]');
+          await connecting.waitFor();
+          expect(await connecting.isDisabled()).toBe(true);
+          expect(await connecting.getAttribute("aria-busy")).toBe("true");
+          expect(await connecting.getAttribute("aria-label")).toBe(translate(lang, "mic.connecting"));
+          if (!capturedConnecting) { await shot("connecting"); capturedConnecting = true; }
+          await page.evaluate(() => {
+            const control = window as Window & { releaseEvidenceMicrophone?: (failure?: "denied" | "noMic") => void };
+            if (!control.releaseEvidenceMicrophone) throw new Error("synthetic microphone is not held");
+            control.releaseEvidenceMicrophone();
+          });
+          await recording.waitFor();
+        };
         const stop = async () => {
           // Real synthetic audio is gathered; no operator device or real transcription.
           await page.waitForFunction(() => /0:0[1-9]/.test(document.querySelector('[data-fork-dictation="recording"]')?.textContent ?? ""));
@@ -258,8 +288,14 @@ describe("voice dictation in the production composer", () => {
           }
           for (const error of ["denied", "noMic"] as const) {
             await fresh();
-            await page.evaluate(name => { navigator.mediaDevices.getUserMedia = async () => { throw new DOMException("Synthetic microphone unavailable", name); }; }, error === "denied" ? "NotAllowedError" : "NotFoundError");
-            await act(idle); await notice.waitFor();
+            await act(idle);
+            await page.locator('[data-fork-dictation="starting"]').waitFor();
+            await page.evaluate(failure => {
+              const control = window as Window & { releaseEvidenceMicrophone?: (failure?: "denied" | "noMic") => void };
+              if (!control.releaseEvidenceMicrophone) throw new Error("synthetic microphone is not held");
+              control.releaseEvidenceMicrophone(failure);
+            }, error);
+            await idle.waitFor(); await notice.waitFor();
             expect(await notice.textContent()).toBe(translate(lang, `fork.dictation.error.${error}`)); await shot(`error-${error}`);
           }
           await fresh(); const count = posts.length;
@@ -273,6 +309,10 @@ describe("voice dictation in the production composer", () => {
           expect(pageErrors).toEqual([]);
         } finally { release?.(); await context.close(); }
       }
+      const connectingFrames = frames.filter(frame => frame.state === "connecting");
+      expect(connectingFrames).toHaveLength(16);
+      expect(new Set(connectingFrames.map(frame => `${frame.lang}/${frame.theme}/${frame.view.width}`)).size).toBe(16);
+      expect(frames).toHaveLength(292); // The existing 276 states plus one connecting frame per combination.
       fs.writeFileSync(path.join(out, "frames.json"), JSON.stringify({ case: "voice-dictation", fixture: FIXTURE, frames }, null, 2));
       fs.writeFileSync(path.join(out, "metrics.json"), JSON.stringify(metrics, null, 2));
     } finally { release?.(); await browser.close(); served.stop(); fs.rmSync(work, { recursive: true, force: true }); }

@@ -131,6 +131,16 @@ export function ForkMicButton({ composer, disabled, buttonClassName }: {
     if (error) setStatus({ kind: "err", text: t(ERROR_KEY[error]) });
   }, [error, setStatus, t]);
 
+  /* Microphone permission and device setup can take time. The disabled
+     button's accessible label alone is not visible feedback. Clear only
+     this status when initialization ends, preserving any newer message. */
+  useEffect(() => {
+    if (phase !== "starting") return;
+    const connectingStatus = { kind: "info" as const, text: t("mic.connecting") };
+    setStatus(connectingStatus);
+    return () => setStatus(current => current === connectingStatus ? null : current);
+  }, [phase, setStatus, t]);
+
   /* A phone has no hover to read the tidy toggle's hint from, so while it
      records the status line says what the toggle does and where it stands. */
   useEffect(() => {
