@@ -118,6 +118,8 @@ export type AttemptTempSweepOptions = {
   capBytes?: number;
   mode?: "on" | "dry-run";
   onRetired?: (count: number, bytes: number) => void;
+  /** Production state scratch is owned by artifact retention, not settlement. */
+  excludeStateScratch?: boolean;
 };
 export async function sweepAttemptTemps(store: AttemptTempStore, options: AttemptTempSweepOptions) {
   // Serving generations may overlap. One process-shared owner must retain the
@@ -127,7 +129,7 @@ export async function sweepAttemptTemps(store: AttemptTempStore, options: Attemp
 
 async function sweepOwnedAttemptTemps(store: AttemptTempStore, options: AttemptTempSweepOptions) {
   const now = options.now ?? Date.now;
-  const adoption = store.adopt(now());
+  const adoption = options.excludeStateScratch ? { adopted: 0, errors: 0 } : store.adopt(now());
   const capBytes = options.capBytes ?? DEFAULT_ATTEMPT_TEMP_CAP_BYTES;
   const report = { adopted: adoption.adopted, checked: 0, removed: 0, removedBytes: 0, held: 0, liveHeldBytes: 0, errors: adoption.errors, bytes: store.bytes(), capBytes, overCapBytes: 0 };
   const budget = Math.max(1, Math.min(32, options.maxRoots ?? (store.bytes() > capBytes ? 32 : 4)));
@@ -139,6 +141,12 @@ async function sweepOwnedAttemptTemps(store: AttemptTempStore, options: AttemptT
     // Persist fairness before the first await; a killed helper resumes elsewhere.
     store.defer(owner.directory, now() + 60_000);
     try {
+      const scratch = path.join(path.dirname(store.filename), "scratch");
+      if (options.excludeStateScratch && owner.directory.startsWith(scratch + path.sep)) {
+        if (!fs.existsSync(owner.directory)) store.forget(owner.directory);
+        else report.held++;
+        continue;
+      }
       const stat = fs.lstatSync(owner.directory, { throwIfNoEntry: false });
       if (stat && (!stat.isDirectory() || stat.isSymbolicLink() || `${stat.dev}:${stat.ino}` !== owner.identity)) { report.held++; continue; }
       const bytes = stat ? await allocatedAttemptBytes(owner.directory) : owner.bytes;
