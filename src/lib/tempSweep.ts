@@ -928,6 +928,28 @@ const sweepHost = globalThis as typeof globalThis & {
   __llvAttemptPressureStop?: () => void;
 };
 
+/** One failed cleanup must not prevent the other from freeing disk space. */
+export async function runCleanupSteps(ports: {
+  artifacts?: () => Promise<unknown>;
+  temp?: () => Promise<unknown>;
+  log?: (label: string, error: unknown) => void;
+} = {}): Promise<void> {
+  const log = ports.log ?? console.error;
+  const steps = [
+    ["[artifact retention] failed", ports.artifacts ?? (async () => {
+      const { runArtifactRetention } = await import("@/lib/state/artifactRetention");
+      return runArtifactRetention(tempSweepMode() === "dry-run");
+    })],
+    ["[temp sweep] failed", ports.temp ?? (() => runTempSweep())],
+  ] as const;
+  const failures: unknown[] = [];
+  for (const [label, step] of steps) {
+    try { await step(); }
+    catch (error) { log(label, error); failures.push(error); }
+  }
+  if (failures.length) throw new AggregateError(failures, "cleanup steps failed");
+}
+
 /** Starts the hourly sweep once per process, from the release that owns
     traffic. Each sweep is scheduled when the previous one has finished, so two
     never overlap. */
@@ -940,11 +962,7 @@ export function startTempSweep(ports: {
   if (sweepHost.__llvTempSweepTimer) return;
   if (tempSweepMaxAgeMs() === null || tempSweepMode() === null) return;
   const schedule = ports.schedule ?? ((callback, delayMs) => setTimeout(callback, delayMs));
-  const sweep = ports.sweep ?? (async () => {
-    const { runArtifactRetention } = await import("@/lib/state/artifactRetention");
-    await runArtifactRetention(tempSweepMode() === "dry-run");
-    return runTempSweep();
-  });
+  const sweep = ports.sweep ?? (() => runCleanupSteps());
   let running = false;
   const arm = (delayMs: number) => {
     const timer = schedule(() => {

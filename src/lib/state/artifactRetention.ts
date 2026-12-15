@@ -71,7 +71,7 @@ async function inspect(root: string, candidate: string, deadline: number, cutoff
   async function visit(directory: string): Promise<void> {
     await physical(root, directory);
     const original = await fs.lstat(directory);
-    newestDirectory = Math.max(newestDirectory, original.mtimeMs);
+    newestDirectory = Math.max(newestDirectory, original.mtimeMs, original.ctimeMs);
     if (directory === candidate) { tree.bytes += original.blocks * 512; allocated.add(`${original.dev}:${original.ino}`); }
     const entries = await fs.opendir(directory);
     try {
@@ -87,20 +87,20 @@ async function inspect(root: string, candidate: string, deadline: number, cutoff
         }
         // A link is only an entry in this tree, never its target.
         if (stat.isSymbolicLink()) {
-          tree.newest = Math.max(tree.newest, stat.mtimeMs);
+          tree.newest = Math.max(tree.newest, stat.mtimeMs, stat.ctimeMs);
           if (tree.newest >= cutoff) throw new Error("recent-file");
           continue;
         }
         if (stat.isDirectory()) await visit(file);
         else if (stat.isFile()) {
-          tree.newest = Math.max(tree.newest, stat.mtimeMs);
+          tree.newest = Math.max(tree.newest, stat.mtimeMs, stat.ctimeMs);
           if (tree.newest >= cutoff) throw new Error("recent-file");
         } else throw new Error("special-file");
       }
     } finally { await entries.close().catch(() => undefined); }
     await physical(root, directory);
     const final = await fs.lstat(directory);
-    if (original.ino !== final.ino || original.dev !== final.dev || original.mtimeMs !== final.mtimeMs)
+    if (original.ino !== final.ino || original.dev !== final.dev || original.mtimeMs !== final.mtimeMs || original.ctimeMs !== final.ctimeMs)
       throw new Error("tree-changed");
   }
   await visit(candidate);
@@ -116,11 +116,13 @@ async function checkoutProof(root: string, candidate: string, checkout: string, 
   if ((await git(checkout, ["status", "--porcelain=v1", "--untracked-files=all"], deadline)).trim())
     throw new Error("uncommitted-or-untracked");
   const head = (await git(checkout, ["rev-parse", "HEAD"], deadline)).trim();
-  const remote = await git(checkout, ["ls-remote", "--heads", "origin"], deadline);
+  const remote = await git(checkout, ["ls-remote", "--heads", "--tags", "origin"], deadline);
+  const publishedRefs = remote.trim().split("\n").map(line => line.split(/\s+/))
+    .filter(([sha, ref]) => /^[a-f0-9]{40,64}$/.test(sha) && ref?.startsWith("refs/"));
+  const publishedTips = [...new Set(publishedRefs.map(([sha]) => sha))];
   let pushed = false;
-  for (const line of remote.trim().split("\n")) {
-    const sha = line.split(/\s+/)[0];
-    if (!/^[a-f0-9]{40,64}$/.test(sha)) continue;
+  for (const [sha, ref] of publishedRefs) {
+    if (!ref.startsWith("refs/heads/")) continue;
     try { await git(checkout, ["merge-base", "--is-ancestor", head, sha], deadline); pushed = true; break; }
     catch { /* Missing remote objects or a non-ancestor cannot prove preservation. */ }
   }
@@ -129,6 +131,14 @@ async function checkoutProof(root: string, candidate: string, checkout: string, 
   const marker = path.join(checkout, ".git");
   const stat = await fs.lstat(marker);
   if (stat.isDirectory()) {
+    // Removing a full clone also removes every local ref, reflog and object.
+    // Explicit fsck roots are current origin branches/tags, not local refs or
+    // index: unpublished branches, reflog-only commits and loose recovery
+    // objects must all keep the clone. Any incomplete proof also retains it.
+    if ((await git(checkout, ["for-each-ref", "--format=%(refname)", "refs/stash"], deadline)).trim())
+      throw new Error("local-stash");
+    if ((await git(checkout, ["fsck", "--full", "--unreachable", "--no-reflogs", "--no-cache", ...publishedTips], deadline)).trim())
+      throw new Error("unpublished-local-git-data");
     // A clone's metadata may back other worktrees. Removing that clone must
     // not orphan a checkout in another deletion unit or outside state.
     const registrations = await git(checkout, ["worktree", "list", "--porcelain"], deadline);
