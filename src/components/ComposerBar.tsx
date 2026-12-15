@@ -18,6 +18,7 @@ import { Hint } from "./Hint";
 import { useEnterInsertsNewline } from "@/fork/prefs/enterNewline";
 import { modSymbol } from "@/fork/keys/match";
 import { ImagePickerButton, ImagePreviewStrip } from "./imageAttachments";
+import { ForkMicButton } from "@/fork/dictation/MicButton";
 import { Z } from "@/components/layers";
 
 /**
@@ -573,9 +574,12 @@ export function ComposerBar({
     </Hint>
   ) : null;
 
+  const mic = <ForkMicButton composer={composer} disabled={fieldsDisabled} buttonClassName={iconBtn} />;
+
   /* The controls sit inline at the field's right edge. */
   const controls = (
     <>
+      {mic}
       {isMobile ? null : stopControl}
       {sendControl}
     </>
@@ -593,6 +597,7 @@ export function ComposerBar({
       )}
       <div data-mobile2-tools-actions className="ml-auto flex shrink-0 items-center gap-0.5">
         {picker}
+        {mic}
         {sendControl}
       </div>
     </div>
