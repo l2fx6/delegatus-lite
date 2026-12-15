@@ -43,26 +43,35 @@ export function dictationRange(draft: string, chosen: { start: number; end: numb
 /* The Haiku pass is the operator's choice per browser, on until turned off.
    Other tabs follow through the storage event. */
 const POLISH_KEY = "delegatus.fork.dictation.polish";
+let memoryPolish: boolean | undefined;
 const polishListeners = new Set<() => void>();
 
 function subscribePolish(listener: () => void): () => void {
   polishListeners.add(listener);
-  window.addEventListener("storage", listener);
+  const storage = (event: StorageEvent) => {
+    if (event.key !== POLISH_KEY && event.key !== null) return;
+    memoryPolish = undefined;
+    listener();
+  };
+  window.addEventListener("storage", storage);
   return () => {
     polishListeners.delete(listener);
-    window.removeEventListener("storage", listener);
+    window.removeEventListener("storage", storage);
   };
 }
 
 function readPolish(): boolean {
+  if (memoryPolish !== undefined) return memoryPolish;
   try {
-    return window.localStorage.getItem(POLISH_KEY) !== "0";
+    memoryPolish = window.localStorage.getItem(POLISH_KEY) !== "0";
+    return memoryPolish;
   } catch {
-    return true;
+    return memoryPolish ?? true;
   }
 }
 
 function writePolish(on: boolean): void {
+  memoryPolish = on;
   try {
     window.localStorage.setItem(POLISH_KEY, on ? "1" : "0");
   } catch { /* storage blocked: the setting lasts until reload */ }

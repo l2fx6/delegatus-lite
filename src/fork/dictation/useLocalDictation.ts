@@ -21,8 +21,18 @@ const MIN_RECORDING_MS = 400;
    busy board can delay the batches but never drop them. */
 const TAP_SOURCE = `
 class DelegatusDictationTap extends AudioWorkletProcessor {
-  constructor() { super(); this.buf = new Float32Array(4096); this.n = 0; }
+  constructor() {
+    super(); this.buf = new Float32Array(4096); this.n = 0; this.done = false;
+    this.port.onmessage = event => {
+      if (event.data !== "flush") return;
+      this.done = true;
+      if (this.n) this.port.postMessage(this.buf.slice(0, this.n));
+      this.n = 0;
+      this.port.postMessage("flushed");
+    };
+  }
   process(inputs) {
+    if (this.done) return false;
     const ch = inputs[0] && inputs[0][0];
     if (ch) {
       for (let i = 0; i < ch.length; i++) {
@@ -41,6 +51,9 @@ interface Recording {
   context: AudioContext;
   chunks: Float32Array[];
   startedAt: number;
+  tap: AudioWorkletNode;
+  stopping?: boolean;
+  abortFlush?: () => void;
 }
 
 export interface LocalDictation {
@@ -77,22 +90,45 @@ export function useLocalDictation({ onText, polish }: { onText: DictatedText; po
     const current = recording.current;
     recording.current = null;
     if (!current) return null;
+    current.abortFlush?.();
+    current.tap.port.close();
     current.stream.getTracks().forEach((track) => track.stop());
     void current.context.close().catch(() => undefined);
     return current;
   }, []);
 
   const stop = useCallback(async () => {
-    const done = release();
-    if (!done) return;
+    const done = recording.current;
+    if (!done || done.stopping) return;
+    done.stopping = true;
     const run = generation.current;
     const duration = performance.now() - done.startedAt;
     if (duration < MIN_RECORDING_MS) {
+      release();
       setPhase("idle");
       return;
     }
     setPhase("transcribing");
     try {
+      done.stream.getTracks().forEach(track => track.stop());
+      // FIFO port delivery puts every full/partial batch before the ack.
+      // Cancellation rejects this wait; a stalled processor has one bound.
+      await new Promise<void>((resolve, reject) => {
+        const finish = (error?: Error) => {
+          clearTimeout(deadline);
+          done.abortFlush = undefined;
+          error ? reject(error) : resolve();
+        };
+        const deadline = setTimeout(() => finish(new Error("audio flush timed out")), 1000);
+        done.abortFlush = () => finish(new Error("audio flush cancelled"));
+        done.tap.port.onmessage = (event: MessageEvent<Float32Array | string>) => {
+          if (event.data === "flushed") finish();
+          else if (event.data instanceof Float32Array) done.chunks.push(event.data);
+        };
+        done.tap.port.postMessage("flush");
+      });
+      if (run !== generation.current) return;
+      if (recording.current === done) release();
       const total = done.chunks.reduce((sum, chunk) => sum + chunk.length, 0);
       const joined = new Float32Array(total);
       let offset = 0;
@@ -115,6 +151,7 @@ export function useLocalDictation({ onText, polish }: { onText: DictatedText; po
     } catch {
       if (run === generation.current) setError("failed");
     } finally {
+      if (recording.current === done) release();
       if (run === generation.current) setPhase("idle");
     }
   }, [release]);
@@ -148,7 +185,8 @@ export function useLocalDictation({ onText, polish }: { onText: DictatedText; po
       stream.getTracks().forEach((track) => track.stop());
       return;
     }
-    const context = new AudioContext();
+    let context: AudioContext | undefined;
+    let tap: AudioWorkletNode;
     const chunks: Float32Array[] = [];
     const take = (batch: Float32Array) => {
       chunks.push(batch);
@@ -157,6 +195,7 @@ export function useLocalDictation({ onText, polish }: { onText: DictatedText; po
       setLevel(Math.min(1, Math.sqrt(sum / batch.length) * 6));
     };
     try {
+      context = new AudioContext();
       const source = context.createMediaStreamSource(stream);
       const url = URL.createObjectURL(new Blob([TAP_SOURCE], { type: "text/javascript" }));
       try {
@@ -164,7 +203,8 @@ export function useLocalDictation({ onText, polish }: { onText: DictatedText; po
       } finally {
         URL.revokeObjectURL(url);
       }
-      const tap = new AudioWorkletNode(context, "delegatus-dictation-tap", { numberOfOutputs: 1, outputChannelCount: [1] });
+      if (run !== generation.current) throw new Error("capture cancelled");
+      tap = new AudioWorkletNode(context, "delegatus-dictation-tap", { numberOfOutputs: 1, outputChannelCount: [1] });
       tap.port.onmessage = (event: MessageEvent<Float32Array>) => take(event.data);
       source.connect(tap);
       /* The node only runs while something pulls it; its output is silence. */
@@ -172,7 +212,7 @@ export function useLocalDictation({ onText, polish }: { onText: DictatedText; po
       if (context.state === "suspended") await context.resume();
     } catch {
       stream.getTracks().forEach((track) => track.stop());
-      void context.close().catch(() => undefined);
+      void context?.close().catch(() => undefined);
       if (run === generation.current) {
         setError("failed");
         setPhase("idle");
@@ -184,7 +224,7 @@ export function useLocalDictation({ onText, polish }: { onText: DictatedText; po
       void context.close().catch(() => undefined);
       return;
     }
-    recording.current = { stream, context, chunks, startedAt: performance.now() };
+    recording.current = { stream, context, tap, chunks, startedAt: performance.now() };
     setPhase("recording");
     void fetch("/api/transcribe?warm=1", { method: "POST" }).catch(() => undefined);
   }, []);

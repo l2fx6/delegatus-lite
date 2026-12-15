@@ -52,6 +52,14 @@ export function acceptPolished(raw: string, answer: string | null | undefined): 
     .join(" ");
   if (!text) return null;
   if (text.length > raw.length * 1.25 + 20) return null;
+  // A cleanup may drop filler/repeats, but must remain grounded in the
+  // spoken vocabulary. Unknown wording is safer left as recognition.
+  const words = (value: string) => value.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  const source = new Set(words(raw));
+  const rewritten = words(text);
+  if (!rewritten.length) return null;
+  const retained = rewritten.filter(word => source.has(word)).length;
+  if (retained / rewritten.length < 0.8) return null;
   return text;
 }
 

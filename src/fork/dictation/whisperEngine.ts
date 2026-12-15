@@ -115,7 +115,7 @@ interface Running {
   ready: Promise<boolean>;
 }
 
-class WhisperEngine {
+export class WhisperEngine {
   private running: Running | null = null;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   /* whisper-server answers one request at a time; queueing here keeps a
@@ -224,6 +224,16 @@ class WhisperEngine {
         "--host", "127.0.0.1", "--port", String(running.port),
       ], { cwd: os.tmpdir(), stdio: "ignore" });
       running.proc = proc;
+      let failed = false;
+      const ended = () => {
+        failed = true;
+        if (this.running === running) this.running = null;
+      };
+      proc.once("error", () => {
+        ended();
+        // A failed spawn owns no child, including no event-loop lifetime.
+        proc.unref();
+      });
       proc.once("exit", () => {
         if (this.running === running) this.running = null;
       });
@@ -234,18 +244,21 @@ class WhisperEngine {
       }
       const deadline = Date.now() + START_TIMEOUT_MS;
       while (Date.now() < deadline) {
-        if (proc.exitCode !== null || proc.signalCode !== null) return false;
+        if (failed || this.running !== running || proc.exitCode !== null || proc.signalCode !== null) return false;
         try {
           const response = await fetch(`http://127.0.0.1:${running.port}/`, { signal: AbortSignal.timeout(500) });
           await response.body?.cancel();
-          return true;
+          return !failed && this.running === running;
         } catch {
           await new Promise((resolve) => setTimeout(resolve, 100));
         }
       }
       proc.kill("SIGTERM");
       return false;
-    })().catch(() => false);
+    })().catch(() => false).then(ready => {
+      if (!ready && this.running === running) this.running = null;
+      return ready;
+    });
     this.running = running;
     return running;
   }

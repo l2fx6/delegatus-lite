@@ -206,6 +206,7 @@ describe("voice dictation in the production composer", () => {
         };
         let capturedConnecting = false;
         const start = async () => {
+          await page.evaluate(() => { (window as Window & { evidenceAudioSamples: number }).evidenceAudioSamples = 0; });
           await act(idle);
           const connecting = page.locator('[data-fork-dictation="starting"]');
           await connecting.waitFor();
@@ -219,10 +220,14 @@ describe("voice dictation in the production composer", () => {
             control.releaseEvidenceMicrophone();
           });
           await recording.waitFor();
+          // The fixture freezes performance.now; a delayed timer cannot skip
+          // this explicitly stepped value. Audio readiness is independent.
+          await page.evaluate(() => (window as Window & { advanceRecordingClock: () => void }).advanceRecordingClock());
+          await page.waitForFunction(() => /0:02/.test(document.querySelector('[data-fork-dictation="recording"]')?.textContent ?? ""));
         };
         const stop = async () => {
           // Real synthetic audio is gathered; no operator device or real transcription.
-          await page.waitForFunction(() => /0:0[1-9]/.test(document.querySelector('[data-fork-dictation="recording"]')?.textContent ?? ""));
+          await page.waitForFunction(samples => (window as Window & { evidenceAudioSamples: number }).evidenceAudioSamples >= samples, posts.length === 0 ? 96_000 : 24_576);
           await act(page.locator("[data-fork-dictation-stop]"));
           await page.locator('[data-fork-dictation="transcribing"]').waitFor();
           await page.waitForFunction(() => document.querySelector('[data-fork-dictation="transcribing"]')?.getAttribute("aria-busy") === "true");
@@ -237,7 +242,6 @@ describe("voice dictation in the production composer", () => {
           // The untouched production textarea reports 0, but nobody chose it.
           expect(await field.evaluate(el => (el as HTMLTextAreaElement).selectionStart)).toBe(0);
           await start();
-          await page.waitForFunction(() => /0:02/.test(document.querySelector('[data-fork-dictation="recording"]')?.textContent ?? ""));
           await shot("recording-timer");
           if (!view.touch) { await toggle.hover(); await page.getByRole("tooltip").waitFor(); await shot("polish-on-hint"); }
           if (view.touch) expect(await notice.textContent()).toBe(translate(lang, "fork.dictation.polish.statusOn"));
@@ -300,12 +304,27 @@ describe("voice dictation in the production composer", () => {
           }
           await fresh(); const count = posts.length;
           await start();
-          await page.waitForFunction(() => /0:01/.test(document.querySelector('[data-fork-dictation="recording"]')?.textContent ?? ""));
+          await page.waitForFunction(() => (window as Window & { evidenceAudioSamples: number }).evidenceAudioSamples >= 24_576);
           await act(recording.getByRole("button", { name: translate(lang, "mic.cancel") })); await idle.waitFor();
           await start();
-          await page.waitForFunction(() => /0:01/.test(document.querySelector('[data-fork-dictation="recording"]')?.textContent ?? ""));
+          await page.waitForFunction(() => (window as Window & { evidenceAudioSamples: number }).evidenceAudioSamples >= 24_576);
           await page.keyboard.press("Escape"); await idle.waitFor();
           expect(posts.length).toBe(count); expect(await field.inputValue()).toBe(voice.draft); await shot("cancelled");
+          // A denied persistence API must not undo the choice for this tab
+          // or leak a polish request on the following take.
+          await page.evaluate(() => {
+            Object.defineProperty(Storage.prototype, "getItem", { value() { throw new Error("synthetic storage denial"); } });
+            Object.defineProperty(Storage.prototype, "setItem", { value() { throw new Error("synthetic storage denial"); } });
+          });
+          response = { text: voice.spoken }; status = 200;
+          await start(); await act(toggle);
+          expect(await toggle.getAttribute("aria-pressed")).toBe("false");
+          await stop(); await answer();
+          expect(posts.at(-1)!.polish).toBeNull();
+          await start(); expect(await toggle.getAttribute("aria-pressed")).toBe("false");
+          await stop(); await answer(); expect(posts.at(-1)!.polish).toBeNull();
+          await start(); await act(toggle); expect(await toggle.getAttribute("aria-pressed")).toBe("true");
+          await stop(); await answer(); expect(posts.at(-1)!.polish).toBe("1");
           expect(pageErrors).toEqual([]);
         } finally { release?.(); await context.close(); }
       }

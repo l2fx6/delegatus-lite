@@ -23,6 +23,22 @@ const params = new URLSearchParams(location.search);
    hook enters starting and stays there until the canonical driver releases
    it; acquisition then continues through Chromium's fake media device. */
 if (params.get("holdMic") === "1") {
+  // Freeze only the recording clock; audio processing and browser rendering
+  // keep running. A delayed timer observes the same explicitly stepped time.
+  let recordingNow = 0;
+  Object.defineProperty(performance, "now", { value: () => recordingNow });
+  const evidence = window as Window & { advanceRecordingClock?: () => void; evidenceAudioSamples?: number };
+  evidence.advanceRecordingClock = () => { recordingNow += 2000; };
+  evidence.evidenceAudioSamples = 0;
+  const NativeTap = window.AudioWorkletNode;
+  window.AudioWorkletNode = class extends NativeTap {
+    constructor(context: BaseAudioContext, name: string, options?: AudioWorkletNodeOptions) {
+      super(context, name, options);
+      this.port.addEventListener("message", event => {
+        if (event.data instanceof Float32Array) evidence.evidenceAudioSamples! += event.data.length;
+      });
+    }
+  };
   const acquire = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
   const control = window as Window & { releaseEvidenceMicrophone?: (failure?: "denied" | "noMic") => void };
   navigator.mediaDevices.getUserMedia = constraints => new Promise((resolve, reject) => {
