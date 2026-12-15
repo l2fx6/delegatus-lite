@@ -1,0 +1,628 @@
+{
+  "startedAt": "2026-12-15T13:45:55.372777+00:00",
+  "baseRevision": "843037f49d452ae0fd74224ae9d9add5c0e05fb5",
+  "reviewedRevision": "4341ce9a9debf5397cfe8c7238d2c77ef8ed9410",
+  "candidateCodeRevision": "1f8effc20bc3e2bbf5fdf7df9d6f82580ebd2f23",
+  "sourceHashes": {
+    "base": {
+      "src/lib/scanner/conversationCatalog.ts": "61926e40c47dcd258a8313aa09e6f95cf8ee2e63e0198595243c6e757bd2f3fc",
+      "src/lib/scanner/caches.ts": "8aee0eae68f8f8a2f2b016f33da97d4a4e3fbab3e58b2f51d371d4e0eaa1a8de",
+      "src/lib/scanner/filesResponseWorker.ts": "e9e841a035f4286b698354e8a41fc45efb51b66c300afdacb190ce9f5814a426"
+    },
+    "corrected": {
+      "src/lib/scanner/conversationCatalog.ts": "61926e40c47dcd258a8313aa09e6f95cf8ee2e63e0198595243c6e757bd2f3fc",
+      "src/lib/scanner/caches.ts": "06584ab2a41df84ac8082c81e47f90a49c50424e19b7852dcd1756acc34d701a",
+      "src/lib/scanner/filesResponseWorker.ts": "4f20b7c39193fcb3c75cd7383560b55a4e35398e47e3f77f50c0d67a1ca80be6",
+      "src/lib/scanner/filesResponseMemory.fixture.ts": "63deb7a019cdfdc812e46ff2b69cecb08c864b372ac1c9e2f41d05e8842e6fd2"
+    },
+    "reviewed": {
+      "src/lib/scanner/conversationCatalog.ts": "cd31f74f4c55ffeeca2601a4b081406763e2a33fe5d7894aa6ef68532854ba06",
+      "src/lib/scanner/caches.ts": "c861cb3a32487df63a2ad0a0ee725b74dc64846c93cf51118b9a50bed1b8d0ab",
+      "src/lib/scanner/filesResponseWorker.ts": "64b4c648ab52f24cdd58e9a52748ea70a9233e881f5949f9431ba660f71cf043",
+      "src/lib/scanner/filesResponseMemory.fixture.ts": "9e9ad3d596fe83fa8d182d2ab477ffac367ecd21e0d50f35805c7d568a431dd1"
+    }
+  },
+  "probeSha256": "ec5333e6a77c9f24f7dbf3423a2901599e6633d93784175cc6c34f6cfb3ac7e3",
+  "cursorTraceSha256": "7f03c3bb72cf047b74ce2156224973fad4b31f342b324df402d937e34d6beec5",
+  "bun": "1.4.4",
+  "system": "Darwin",
+  "machine": "arm64",
+  "conditions": "Serial fresh processes. Exactly the original reviewer probe prefix: 10,000 fixed synthetic rows, released producer array, full GC, 25 first pages. After its original output, 25 validated cursor continuations. Every run isolates HOME/XDG/TMPDIR/LLV_STATE_DIR and provider homes; no LLV_STATE_OWNER; closed control URL. External load recorded, not controlled. No live Viewer savings claim.",
+  "runs": [
+    {
+      "revision": "base",
+      "at": "2026-12-15T13:45:55.394468+00:00",
+      "exit": 0,
+      "command": "/usr/bin/time -l bun <unchanged-review-probe+cursor-trace> <revision-export> 10000",
+      "loadBefore": [
+        8.14404296875,
+        7.64794921875,
+        11.236328125
+      ],
+      "loadAfter": [
+        8.14404296875,
+        7.64794921875,
+        11.236328125
+      ],
+      "stdout": "{\"root\":\"base\",\"rows\":10000,\"firstPageMs\":{\"min\":6.9,\"median\":8.28,\"max\":14.25},\"heapDeltaAfterPublishMiB\":5.28,\"rssDeltaAfterPublishMiB\":9.9,\"rssDeltaAfter16CursorsMiB\":18.5,\"kept\":0}\n{\"phase\":\"cursor-continuations\",\"requests\":25,\"timesMs\":[0.21820800000000418,0.012041000000010627,0.003540999999984251,0.007166999999981272,0.001958999999999378,0.001167000000009466,0.001167000000009466,0.0030830000000037217,0.0014590000000112013,0.001125000000001819,0.0013330000000451037,0.0014590000000112013,0.0012080000000196378,0.0013749999999959073,0.0028330000000096334,0.0013329999999882602,0.0014999999999645297,0.001458000000013726,0.0013329999999882602,0.001082999999994172,0.0012080000000196378,0.005415999999968335,0.0017090000000052896,0.0014159999999492356,0.0012919999999780885],\"heapDeltaMiB\":5.507104873657227,\"rssDeltaMiB\":18.468841552734375}\n",
+      "timeTrace": "        0.27 real         0.27 user         0.03 sys\n            81477632  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                5069  page reclaims\n                  84  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                  10  voluntary context switches\n                4662  involuntary context switches\n          3408582528  instructions retired\n          1024623141  cycles elapsed\n            58327712  peak memory footprint\n",
+      "samples": [
+        {
+          "root": "base",
+          "rows": 10000,
+          "firstPageMs": {
+            "min": 6.9,
+            "median": 8.28,
+            "max": 14.25
+          },
+          "heapDeltaAfterPublishMiB": 5.28,
+          "rssDeltaAfterPublishMiB": 9.9,
+          "rssDeltaAfter16CursorsMiB": 18.5,
+          "kept": 0
+        },
+        {
+          "phase": "cursor-continuations",
+          "requests": 25,
+          "timesMs": [
+            0.21820800000000418,
+            0.012041000000010627,
+            0.003540999999984251,
+            0.007166999999981272,
+            0.001958999999999378,
+            0.001167000000009466,
+            0.001167000000009466,
+            0.0030830000000037217,
+            0.0014590000000112013,
+            0.001125000000001819,
+            0.0013330000000451037,
+            0.0014590000000112013,
+            0.0012080000000196378,
+            0.0013749999999959073,
+            0.0028330000000096334,
+            0.0013329999999882602,
+            0.0014999999999645297,
+            0.001458000000013726,
+            0.0013329999999882602,
+            0.001082999999994172,
+            0.0012080000000196378,
+            0.005415999999968335,
+            0.0017090000000052896,
+            0.0014159999999492356,
+            0.0012919999999780885
+          ],
+          "heapDeltaMiB": 5.507104873657227,
+          "rssDeltaMiB": 18.468841552734375
+        }
+      ]
+    },
+    {
+      "revision": "corrected",
+      "at": "2026-12-15T13:45:55.678610+00:00",
+      "exit": 0,
+      "command": "/usr/bin/time -l bun <unchanged-review-probe+cursor-trace> <revision-export> 10000",
+      "loadBefore": [
+        8.14404296875,
+        7.64794921875,
+        11.236328125
+      ],
+      "loadAfter": [
+        8.14404296875,
+        7.64794921875,
+        11.236328125
+      ],
+      "stdout": "{\"root\":\"delegatus-lite-dlg15\",\"rows\":10000,\"firstPageMs\":{\"min\":6.81,\"median\":8.41,\"max\":14.27},\"heapDeltaAfterPublishMiB\":5.28,\"rssDeltaAfterPublishMiB\":9.1,\"rssDeltaAfter16CursorsMiB\":16.9,\"kept\":0}\n{\"phase\":\"cursor-continuations\",\"requests\":25,\"timesMs\":[0.05500000000000682,0.012124999999969077,0.004291999999963991,0.010708000000022366,0.003959000000008928,0.002999999999985903,0.0031250000000113687,0.07870799999994915,0.011957999999992808,0.0027079999999841675,0.0020000000000095497,0.0020000000000095497,0.0019169999999917309,0.0015000000000213731,0.001416000000006079,0.0012080000000196378,0.0012080000000196378,0.0013330000000451037,0.0013749999999959073,0.00487500000002683,0.001458000000013726,0.001209000000017113,0.0012499999999704414,0.001167000000009466,0.0013339999999857355],\"heapDeltaMiB\":5.503095626831055,\"rssDeltaMiB\":15.250091552734375}\n",
+      "timeTrace": "        0.28 real         0.28 user         0.03 sys\n            73957376  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                4638  page reclaims\n                  57  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   5  voluntary context switches\n                4868  involuntary context switches\n          3317038397  instructions retired\n          1025185757  cycles elapsed\n            51757752  peak memory footprint\n",
+      "samples": [
+        {
+          "root": "delegatus-lite-dlg15",
+          "rows": 10000,
+          "firstPageMs": {
+            "min": 6.81,
+            "median": 8.41,
+            "max": 14.27
+          },
+          "heapDeltaAfterPublishMiB": 5.28,
+          "rssDeltaAfterPublishMiB": 9.1,
+          "rssDeltaAfter16CursorsMiB": 16.9,
+          "kept": 0
+        },
+        {
+          "phase": "cursor-continuations",
+          "requests": 25,
+          "timesMs": [
+            0.05500000000000682,
+            0.012124999999969077,
+            0.004291999999963991,
+            0.010708000000022366,
+            0.003959000000008928,
+            0.002999999999985903,
+            0.0031250000000113687,
+            0.07870799999994915,
+            0.011957999999992808,
+            0.0027079999999841675,
+            0.0020000000000095497,
+            0.0020000000000095497,
+            0.0019169999999917309,
+            0.0015000000000213731,
+            0.001416000000006079,
+            0.0012080000000196378,
+            0.0012080000000196378,
+            0.0013330000000451037,
+            0.0013749999999959073,
+            0.00487500000002683,
+            0.001458000000013726,
+            0.001209000000017113,
+            0.0012499999999704414,
+            0.001167000000009466,
+            0.0013339999999857355
+          ],
+          "heapDeltaMiB": 5.503095626831055,
+          "rssDeltaMiB": 15.250091552734375
+        }
+      ]
+    },
+    {
+      "revision": "reviewed",
+      "at": "2026-12-15T13:45:55.974820+00:00",
+      "exit": 0,
+      "command": "/usr/bin/time -l bun <unchanged-review-probe+cursor-trace> <revision-export> 10000",
+      "loadBefore": [
+        8.14404296875,
+        7.64794921875,
+        11.236328125
+      ],
+      "loadAfter": [
+        8.14404296875,
+        7.64794921875,
+        11.236328125
+      ],
+      "stdout": "{\"root\":\"reviewed\",\"rows\":10000,\"firstPageMs\":{\"min\":22.07,\"median\":35.62,\"max\":50.42},\"heapDeltaAfterPublishMiB\":0.23,\"rssDeltaAfterPublishMiB\":16.2,\"rssDeltaAfter16CursorsMiB\":40,\"kept\":0}\n{\"phase\":\"cursor-continuations\",\"requests\":25,\"timesMs\":[0.08887500000003001,0.03737499999999727,0.030666999999994005,0.03608299999996234,0.03258299999993142,0.02387500000008913,0.02549999999996544,0.02654100000006565,0.03374999999994088,0.027082999999947788,0.025958000000059656,0.026208999999994376,0.031042000000070402,0.03420899999991889,0.045541999999954896,0.03270800000007057,0.022291999999993095,0.022708000000079664,0.02287499999999909,0.022667000000069493,0.025541999999973086,0.023416999999994914,0.025541999999973086,0.021457999999938693,0.02241700000001856],\"heapDeltaMiB\":0.4763317108154297,\"rssDeltaMiB\":37.50011444091797}\n",
+      "timeTrace": "        0.96 real         0.88 user         0.10 sys\n           110624768  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n               17960  page reclaims\n                  61  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   8  voluntary context switches\n               11509  involuntary context switches\n          8166291289  instructions retired\n          3208380051  cycles elapsed\n            79610576  peak memory footprint\n",
+      "samples": [
+        {
+          "root": "reviewed",
+          "rows": 10000,
+          "firstPageMs": {
+            "min": 22.07,
+            "median": 35.62,
+            "max": 50.42
+          },
+          "heapDeltaAfterPublishMiB": 0.23,
+          "rssDeltaAfterPublishMiB": 16.2,
+          "rssDeltaAfter16CursorsMiB": 40,
+          "kept": 0
+        },
+        {
+          "phase": "cursor-continuations",
+          "requests": 25,
+          "timesMs": [
+            0.08887500000003001,
+            0.03737499999999727,
+            0.030666999999994005,
+            0.03608299999996234,
+            0.03258299999993142,
+            0.02387500000008913,
+            0.02549999999996544,
+            0.02654100000006565,
+            0.03374999999994088,
+            0.027082999999947788,
+            0.025958000000059656,
+            0.026208999999994376,
+            0.031042000000070402,
+            0.03420899999991889,
+            0.045541999999954896,
+            0.03270800000007057,
+            0.022291999999993095,
+            0.022708000000079664,
+            0.02287499999999909,
+            0.022667000000069493,
+            0.025541999999973086,
+            0.023416999999994914,
+            0.025541999999973086,
+            0.021457999999938693,
+            0.02241700000001856
+          ],
+          "heapDeltaMiB": 0.4763317108154297,
+          "rssDeltaMiB": 37.50011444091797
+        }
+      ]
+    },
+    {
+      "revision": "corrected",
+      "at": "2026-12-15T13:45:56.947035+00:00",
+      "exit": 0,
+      "command": "/usr/bin/time -l bun <unchanged-review-probe+cursor-trace> <revision-export> 10000",
+      "loadBefore": [
+        8.14404296875,
+        7.64794921875,
+        11.236328125
+      ],
+      "loadAfter": [
+        8.14404296875,
+        7.64794921875,
+        11.236328125
+      ],
+      "stdout": "{\"root\":\"delegatus-lite-dlg15\",\"rows\":10000,\"firstPageMs\":{\"min\":5.19,\"median\":7.12,\"max\":10.76},\"heapDeltaAfterPublishMiB\":5.28,\"rssDeltaAfterPublishMiB\":10,\"rssDeltaAfter16CursorsMiB\":18.7,\"kept\":0}\n{\"phase\":\"cursor-continuations\",\"requests\":25,\"timesMs\":[0.046875,0.037499999999994316,0.009375000000005684,0.024750000000011596,0.004541000000017448,0.003250000000008413,0.0030830000000037217,0.004833000000019183,0.003250000000008413,0.0029159999999990305,0.0028340000000071086,0.0031250000000113687,0.0027499999999918145,0.0029169999999965057,0.002666000000004942,0.0029169999999965057,0.0029580000000066775,0.0028750000000172804,0.0029159999999990305,0.0030000000000143245,0.004166999999995369,0.0029159999999990305,0.0028330000000096334,0.0029159999999990305,0.0027919999999994616],\"heapDeltaMiB\":5.501935958862305,\"rssDeltaMiB\":17.96881866455078}\n",
+      "timeTrace": "        0.23 real         0.27 user         0.03 sys\n            83574784  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                5210  page reclaims\n                  79  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   1  voluntary context switches\n                3566  involuntary context switches\n          3459694540  instructions retired\n           975650338  cycles elapsed\n            59671200  peak memory footprint\n",
+      "samples": [
+        {
+          "root": "delegatus-lite-dlg15",
+          "rows": 10000,
+          "firstPageMs": {
+            "min": 5.19,
+            "median": 7.12,
+            "max": 10.76
+          },
+          "heapDeltaAfterPublishMiB": 5.28,
+          "rssDeltaAfterPublishMiB": 10,
+          "rssDeltaAfter16CursorsMiB": 18.7,
+          "kept": 0
+        },
+        {
+          "phase": "cursor-continuations",
+          "requests": 25,
+          "timesMs": [
+            0.046875,
+            0.037499999999994316,
+            0.009375000000005684,
+            0.024750000000011596,
+            0.004541000000017448,
+            0.003250000000008413,
+            0.0030830000000037217,
+            0.004833000000019183,
+            0.003250000000008413,
+            0.0029159999999990305,
+            0.0028340000000071086,
+            0.0031250000000113687,
+            0.0027499999999918145,
+            0.0029169999999965057,
+            0.002666000000004942,
+            0.0029169999999965057,
+            0.0029580000000066775,
+            0.0028750000000172804,
+            0.0029159999999990305,
+            0.0030000000000143245,
+            0.004166999999995369,
+            0.0029159999999990305,
+            0.0028330000000096334,
+            0.0029159999999990305,
+            0.0027919999999994616
+          ],
+          "heapDeltaMiB": 5.501935958862305,
+          "rssDeltaMiB": 17.96881866455078
+        }
+      ]
+    },
+    {
+      "revision": "base",
+      "at": "2026-12-15T13:45:57.187517+00:00",
+      "exit": 0,
+      "command": "/usr/bin/time -l bun <unchanged-review-probe+cursor-trace> <revision-export> 10000",
+      "loadBefore": [
+        8.14404296875,
+        7.64794921875,
+        11.236328125
+      ],
+      "loadAfter": [
+        8.14404296875,
+        7.64794921875,
+        11.236328125
+      ],
+      "stdout": "{\"root\":\"base\",\"rows\":10000,\"firstPageMs\":{\"min\":5.7,\"median\":7.04,\"max\":10.58},\"heapDeltaAfterPublishMiB\":5.28,\"rssDeltaAfterPublishMiB\":11.3,\"rssDeltaAfter16CursorsMiB\":17.5,\"kept\":0}\n{\"phase\":\"cursor-continuations\",\"requests\":25,\"timesMs\":[0.06070900000000279,0.00929099999999039,0.0028329999999812117,0.005915999999984933,0.002332999999993035,0.0017909999999972115,0.0016669999999976426,0.003375000000005457,0.0015410000000031232,0.0014170000000035543,0.0014170000000035543,0.0015410000000031232,0.0015840000000082455,0.001458000000013726,0.0014170000000035543,0.0019169999999917309,0.0015840000000082455,0.0016660000000001673,0.0012920000000065102,0.0014999999999929514,0.0014590000000112013,0.00433400000000006,0.0018330000000048585,0.0015420000000005984,0.0016250000000184173],\"heapDeltaMiB\":5.504125595092773,\"rssDeltaMiB\":15.734420776367188}\n",
+      "timeTrace": "        0.23 real         0.25 user         0.03 sys\n            71352320  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                4479  page reclaims\n                  58  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                3116  involuntary context switches\n          3312697624  instructions retired\n           934100096  cycles elapsed\n            48759432  peak memory footprint\n",
+      "samples": [
+        {
+          "root": "base",
+          "rows": 10000,
+          "firstPageMs": {
+            "min": 5.7,
+            "median": 7.04,
+            "max": 10.58
+          },
+          "heapDeltaAfterPublishMiB": 5.28,
+          "rssDeltaAfterPublishMiB": 11.3,
+          "rssDeltaAfter16CursorsMiB": 17.5,
+          "kept": 0
+        },
+        {
+          "phase": "cursor-continuations",
+          "requests": 25,
+          "timesMs": [
+            0.06070900000000279,
+            0.00929099999999039,
+            0.0028329999999812117,
+            0.005915999999984933,
+            0.002332999999993035,
+            0.0017909999999972115,
+            0.0016669999999976426,
+            0.003375000000005457,
+            0.0015410000000031232,
+            0.0014170000000035543,
+            0.0014170000000035543,
+            0.0015410000000031232,
+            0.0015840000000082455,
+            0.001458000000013726,
+            0.0014170000000035543,
+            0.0019169999999917309,
+            0.0015840000000082455,
+            0.0016660000000001673,
+            0.0012920000000065102,
+            0.0014999999999929514,
+            0.0014590000000112013,
+            0.00433400000000006,
+            0.0018330000000048585,
+            0.0015420000000005984,
+            0.0016250000000184173
+          ],
+          "heapDeltaMiB": 5.504125595092773,
+          "rssDeltaMiB": 15.734420776367188
+        }
+      ]
+    },
+    {
+      "revision": "reviewed",
+      "at": "2026-12-15T13:45:57.432360+00:00",
+      "exit": 0,
+      "command": "/usr/bin/time -l bun <unchanged-review-probe+cursor-trace> <revision-export> 10000",
+      "loadBefore": [
+        8.14404296875,
+        7.64794921875,
+        11.236328125
+      ],
+      "loadAfter": [
+        8.14404296875,
+        7.64794921875,
+        11.236328125
+      ],
+      "stdout": "{\"root\":\"reviewed\",\"rows\":10000,\"firstPageMs\":{\"min\":17.09,\"median\":20.14,\"max\":102.02},\"heapDeltaAfterPublishMiB\":0.23,\"rssDeltaAfterPublishMiB\":15.4,\"rssDeltaAfter16CursorsMiB\":44.9,\"kept\":0}\n{\"phase\":\"cursor-continuations\",\"requests\":25,\"timesMs\":[0.05366700000001856,0.034708000000023276,0.02508299999999508,0.03495799999996052,0.028583999999909793,0.02575000000001637,0.023541000000022905,0.024999999999977263,0.024375000000077307,0.021875000000022737,0.02504199999998491,0.02791700000000219,0.04208300000004783,0.03274999999996453,0.023749999999949978,0.024042000000008557,0.019915999999966516,0.023000000000024556,0.02445799999998144,0.022916000000009262,0.022708999999963453,0.023042000000032203,0.024499999999989086,0.018790999999964697,0.024042000000008557],\"heapDeltaMiB\":0.47733020782470703,\"rssDeltaMiB\":39.70319366455078}\n",
+      "timeTrace": "        0.70 real         0.63 user         0.08 sys\n           109576192  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n               17925  page reclaims\n                  65  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                7941  involuntary context switches\n          8051195443  instructions retired\n          2474508069  cycles elapsed\n            83903112  peak memory footprint\n",
+      "samples": [
+        {
+          "root": "reviewed",
+          "rows": 10000,
+          "firstPageMs": {
+            "min": 17.09,
+            "median": 20.14,
+            "max": 102.02
+          },
+          "heapDeltaAfterPublishMiB": 0.23,
+          "rssDeltaAfterPublishMiB": 15.4,
+          "rssDeltaAfter16CursorsMiB": 44.9,
+          "kept": 0
+        },
+        {
+          "phase": "cursor-continuations",
+          "requests": 25,
+          "timesMs": [
+            0.05366700000001856,
+            0.034708000000023276,
+            0.02508299999999508,
+            0.03495799999996052,
+            0.028583999999909793,
+            0.02575000000001637,
+            0.023541000000022905,
+            0.024999999999977263,
+            0.024375000000077307,
+            0.021875000000022737,
+            0.02504199999998491,
+            0.02791700000000219,
+            0.04208300000004783,
+            0.03274999999996453,
+            0.023749999999949978,
+            0.024042000000008557,
+            0.019915999999966516,
+            0.023000000000024556,
+            0.02445799999998144,
+            0.022916000000009262,
+            0.022708999999963453,
+            0.023042000000032203,
+            0.024499999999989086,
+            0.018790999999964697,
+            0.024042000000008557
+          ],
+          "heapDeltaMiB": 0.47733020782470703,
+          "rssDeltaMiB": 39.70319366455078
+        }
+      ]
+    },
+    {
+      "revision": "base",
+      "at": "2026-12-15T13:45:58.145996+00:00",
+      "exit": 0,
+      "command": "/usr/bin/time -l bun <unchanged-review-probe+cursor-trace> <revision-export> 10000",
+      "loadBefore": [
+        8.14404296875,
+        7.64794921875,
+        11.236328125
+      ],
+      "loadAfter": [
+        8.13232421875,
+        7.6533203125,
+        11.21728515625
+      ],
+      "stdout": "{\"root\":\"base\",\"rows\":10000,\"firstPageMs\":{\"min\":4.78,\"median\":5.21,\"max\":11.18},\"heapDeltaAfterPublishMiB\":5.28,\"rssDeltaAfterPublishMiB\":10.1,\"rssDeltaAfter16CursorsMiB\":17.7,\"kept\":0}\n{\"phase\":\"cursor-continuations\",\"requests\":25,\"timesMs\":[0.02637500000000159,0.005415999999996757,0.002166999999985819,0.005124999999992497,0.0016250000000184173,0.0017909999999972115,0.0012089999999886913,0.002459000000015976,0.0012920000000065102,0.0012080000000196378,0.0012920000000065102,0.001167000000009466,0.001125000000001819,0.0010419999999840002,0.001165999999983569,0.001165999999983569,0.0012499999999988631,0.0012499999999988631,0.001125000000001819,0.0010420000000124219,0.001207999999991216,0.0038340000000118835,0.0013749999999959073,0.0012089999999886913,0.001291000000009035],\"heapDeltaMiB\":5.505990982055664,\"rssDeltaMiB\":18.656341552734375}\n",
+      "timeTrace": "        0.17 real         0.20 user         0.03 sys\n            85852160  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                5366  page reclaims\n                  57  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                2982  involuntary context switches\n          3428624655  instructions retired\n           818172709  cycles elapsed\n            60965560  peak memory footprint\n",
+      "samples": [
+        {
+          "root": "base",
+          "rows": 10000,
+          "firstPageMs": {
+            "min": 4.78,
+            "median": 5.21,
+            "max": 11.18
+          },
+          "heapDeltaAfterPublishMiB": 5.28,
+          "rssDeltaAfterPublishMiB": 10.1,
+          "rssDeltaAfter16CursorsMiB": 17.7,
+          "kept": 0
+        },
+        {
+          "phase": "cursor-continuations",
+          "requests": 25,
+          "timesMs": [
+            0.02637500000000159,
+            0.005415999999996757,
+            0.002166999999985819,
+            0.005124999999992497,
+            0.0016250000000184173,
+            0.0017909999999972115,
+            0.0012089999999886913,
+            0.002459000000015976,
+            0.0012920000000065102,
+            0.0012080000000196378,
+            0.0012920000000065102,
+            0.001167000000009466,
+            0.001125000000001819,
+            0.0010419999999840002,
+            0.001165999999983569,
+            0.001165999999983569,
+            0.0012499999999988631,
+            0.0012499999999988631,
+            0.001125000000001819,
+            0.0010420000000124219,
+            0.001207999999991216,
+            0.0038340000000118835,
+            0.0013749999999959073,
+            0.0012089999999886913,
+            0.001291000000009035
+          ],
+          "heapDeltaMiB": 5.505990982055664,
+          "rssDeltaMiB": 18.656341552734375
+        }
+      ]
+    },
+    {
+      "revision": "corrected",
+      "at": "2026-12-15T13:45:58.327159+00:00",
+      "exit": 0,
+      "command": "/usr/bin/time -l bun <unchanged-review-probe+cursor-trace> <revision-export> 10000",
+      "loadBefore": [
+        8.13232421875,
+        7.6533203125,
+        11.21728515625
+      ],
+      "loadAfter": [
+        8.13232421875,
+        7.6533203125,
+        11.21728515625
+      ],
+      "stdout": "{\"root\":\"delegatus-lite-dlg15\",\"rows\":10000,\"firstPageMs\":{\"min\":4.44,\"median\":5.48,\"max\":8.55},\"heapDeltaAfterPublishMiB\":5.28,\"rssDeltaAfterPublishMiB\":9.8,\"rssDeltaAfter16CursorsMiB\":17.2,\"kept\":0}\n{\"phase\":\"cursor-continuations\",\"requests\":25,\"timesMs\":[0.02383299999999622,0.007083999999991875,0.002541000000007898,0.005291999999997188,0.001958999999999378,0.002375000000000682,0.0013339999999857355,0.0027499999999918145,0.0015829999999823485,0.0015840000000082455,0.0015000000000213731,0.0015830000000107702,0.0013329999999882602,0.0014169999999751326,0.0013749999999959073,0.0014170000000035543,0.0013749999999959073,0.0014999999999929514,0.0012919999999780885,0.0013749999999959073,0.0024579999999900792,0.001333000000016682,0.001291000000009035,0.0014159999999776574,0.0015830000000107702],\"heapDeltaMiB\":5.50526237487793,\"rssDeltaMiB\":16.406341552734375}\n",
+      "timeTrace": "        0.17 real         0.21 user         0.02 sys\n            83263488  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n                5208  page reclaims\n                  57  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                2960  involuntary context switches\n          3360106437  instructions retired\n           817472258  cycles elapsed\n            59015840  peak memory footprint\n",
+      "samples": [
+        {
+          "root": "delegatus-lite-dlg15",
+          "rows": 10000,
+          "firstPageMs": {
+            "min": 4.44,
+            "median": 5.48,
+            "max": 8.55
+          },
+          "heapDeltaAfterPublishMiB": 5.28,
+          "rssDeltaAfterPublishMiB": 9.8,
+          "rssDeltaAfter16CursorsMiB": 17.2,
+          "kept": 0
+        },
+        {
+          "phase": "cursor-continuations",
+          "requests": 25,
+          "timesMs": [
+            0.02383299999999622,
+            0.007083999999991875,
+            0.002541000000007898,
+            0.005291999999997188,
+            0.001958999999999378,
+            0.002375000000000682,
+            0.0013339999999857355,
+            0.0027499999999918145,
+            0.0015829999999823485,
+            0.0015840000000082455,
+            0.0015000000000213731,
+            0.0015830000000107702,
+            0.0013329999999882602,
+            0.0014169999999751326,
+            0.0013749999999959073,
+            0.0014170000000035543,
+            0.0013749999999959073,
+            0.0014999999999929514,
+            0.0012919999999780885,
+            0.0013749999999959073,
+            0.0024579999999900792,
+            0.001333000000016682,
+            0.001291000000009035,
+            0.0014159999999776574,
+            0.0015830000000107702
+          ],
+          "heapDeltaMiB": 5.50526237487793,
+          "rssDeltaMiB": 16.406341552734375
+        }
+      ]
+    },
+    {
+      "revision": "reviewed",
+      "at": "2026-12-15T13:45:58.508515+00:00",
+      "exit": 0,
+      "command": "/usr/bin/time -l bun <unchanged-review-probe+cursor-trace> <revision-export> 10000",
+      "loadBefore": [
+        8.13232421875,
+        7.6533203125,
+        11.21728515625
+      ],
+      "loadAfter": [
+        8.13232421875,
+        7.6533203125,
+        11.21728515625
+      ],
+      "stdout": "{\"root\":\"reviewed\",\"rows\":10000,\"firstPageMs\":{\"min\":18.09,\"median\":19.81,\"max\":22.96},\"heapDeltaAfterPublishMiB\":0.23,\"rssDeltaAfterPublishMiB\":15.3,\"rssDeltaAfter16CursorsMiB\":41.7,\"kept\":0}\n{\"phase\":\"cursor-continuations\",\"requests\":25,\"timesMs\":[0.07141699999999673,0.036791999999991276,0.028915999999981068,0.03674999999998363,0.03370800000004692,0.024750000000040018,0.026041999999961263,0.03087500000003729,0.028125000000045475,0.029541999999992186,0.026874999999904503,0.028249999999957254,0.030207999999902313,0.033208999999942534,0.04337499999996908,0.032291999999984,0.02604200000007495,0.024332999999955973,0.027500000000031832,0.02691600000002836,0.028500000000008185,0.027500000000031832,0.02825000000007094,0.02262499999994816,0.023584000000028027],\"heapDeltaMiB\":0.47504234313964844,\"rssDeltaMiB\":36.781341552734375}\n",
+      "timeTrace": "        0.57 real         0.62 user         0.07 sys\n           124846080  maximum resident set size\n                   0  average shared memory size\n                   0  average unshared data size\n                   0  average unshared stack size\n               18798  page reclaims\n                  61  page faults\n                   0  swaps\n                   0  block input operations\n                   0  block output operations\n                   0  messages sent\n                   0  messages received\n                   0  signals received\n                   0  voluntary context switches\n                6432  involuntary context switches\n          8105098800  instructions retired\n          2415730863  cycles elapsed\n            89899704  peak memory footprint\n",
+      "samples": [
+        {
+          "root": "reviewed",
+          "rows": 10000,
+          "firstPageMs": {
+            "min": 18.09,
+            "median": 19.81,
+            "max": 22.96
+          },
+          "heapDeltaAfterPublishMiB": 0.23,
+          "rssDeltaAfterPublishMiB": 15.3,
+          "rssDeltaAfter16CursorsMiB": 41.7,
+          "kept": 0
+        },
+        {
+          "phase": "cursor-continuations",
+          "requests": 25,
+          "timesMs": [
+            0.07141699999999673,
+            0.036791999999991276,
+            0.028915999999981068,
+            0.03674999999998363,
+            0.03370800000004692,
+            0.024750000000040018,
+            0.026041999999961263,
+            0.03087500000003729,
+            0.028125000000045475,
+            0.029541999999992186,
+            0.026874999999904503,
+            0.028249999999957254,
+            0.030207999999902313,
+            0.033208999999942534,
+            0.04337499999996908,
+            0.032291999999984,
+            0.02604200000007495,
+            0.024332999999955973,
+            0.027500000000031832,
+            0.02691600000002836,
+            0.028500000000008185,
+            0.027500000000031832,
+            0.02825000000007094,
+            0.02262499999994816,
+            0.023584000000028027
+          ],
+          "heapDeltaMiB": 0.47504234313964844,
+          "rssDeltaMiB": 36.781341552734375
+        }
+      ]
+    }
+  ],
+  "finishedAt": "2026-12-15T13:45:59.089117+00:00"
+}

@@ -14,11 +14,23 @@ This retains the simplest useful portion of the work. Complete inventory members
 
 ## Fair retained-catalog measurement
 
-The primary probe is the reviewer's unchanged `evidence/delegatus-memory-review/catalog-bench-fair.ts`. It synthesizes the same 10,000 fixed rows, releases the producer array, performs full GC, publishes the catalog, then requests the first page 25 times while retaining frozen cursors under the product's existing eviction policy. It records total process RSS, JS heap and first-page latency. Its historical field `rssDeltaAfter16CursorsMiB` names the post-25-request observation; the 20,000-row budget actually retains at most two 10,000-row snapshots in this load.
+The primary probe is the reviewer's unchanged `evidence/delegatus-memory-review/catalog-bench-fair.ts.txt`. It synthesizes the same 10,000 fixed rows, releases the producer array, performs full GC, publishes the catalog, then requests the first page 25 times while retaining frozen cursors under the product's existing eviction policy. It records total process RSS, JS heap and first-page latency. Its historical field `rssDeltaAfter16CursorsMiB` names the post-25-request observation; the 20,000-row budget actually retains at most two 10,000-row snapshots in this load.
 
 `scripts/measure-memory-comparison.py` runs that exact probe prefix against scratch exports of base and the reviewed revision, and the corrected code, with three fresh processes per revision. Only after the original probe's output does it append 25 validated cursor continuations with individual latency samples. `/usr/bin/time -l` supplies an independent direct process trace. The record includes full revisions, source and probe hashes, timestamps, load before/after, raw successful output and trace. Every process gets isolated HOME, XDG_CONFIG_HOME, TMPDIR, LLV_STATE_DIR and provider homes; LLV_STATE_OWNER is absent and the control URL is closed. Runs are serial; external machine load is recorded rather than represented as controlled.
 
-The corrected code's measurements and verification receipt are recorded after the implementation commit. The final report supplies their exact source revision and results. No live process, live transcript corpus, settings or account is sampled by these probes.
+The final code measurement ran 2026-12-15 13:45:55–13:45:59 UTC on macOS arm64 and Bun 1.4.4 at code revision `1f8effc20bc3e2bbf5fdf7df9d6f82580ebd2f23`. The report-only commit preserves those production source hashes. Base is `843037f49d452ae0fd74224ae9d9add5c0e05fb5`; rejected is `4341ce9a9debf5397cfe8c7238d2c77ef8ed9410`. One-minute load was 8.13–8.14. No live process, transcript corpus, setting or account is sampled.
+
+| Direct catalog operation | Base, three runs | Rejected SQLite, three runs | Corrected arrays, three runs |
+| --- | --- | --- | --- |
+| JS heap growth after publication, MiB | 5.28 / 5.28 / 5.28 | 0.23 / 0.23 / 0.23 | 5.28 / 5.28 / 5.28 |
+| RSS growth after publication, MiB | 9.9 / 11.3 / 10.1 | 16.2 / 15.4 / 15.3 | 9.1 / 10.0 / 9.8 |
+| RSS growth after 25 first-page/cursor creations, MiB | 18.5 / 17.5 / 17.7 | 40.0 / 44.9 / 41.7 | 16.9 / 18.7 / 17.2 |
+| First-page median within each run, ms | 8.28 / 7.04 / 5.21 | 35.62 / 20.14 / 19.81 | 8.41 / 7.12 / 5.48 |
+| Cursor-continuation median within each run, ms | 0.00146 / 0.00163 / 0.00125 | 0.02621 / 0.02446 / 0.02825 | 0.00200 / 0.00296 / 0.00150 |
+
+Median RSS growth is 10.1 MiB after publication and 17.7 MiB after first-page requests on base, versus 9.8 and 17.2 MiB corrected. First-page medians are 7.04 and 7.12 ms, with overlapping ranges and variable external load. The restored catalog source is byte-identical to base; these timings establish no speed gain and the small positive timing offset is reported rather than rounded into an improvement. Cursor timings are direct library operations, not HTTP response times. The rejected design's native allocation and per-request re-encoding are gone.
+
+[The final raw record](../../evidence/delegatus-memory-review/fair.json) preserves every successful output, all 25 cursor timings per run and the native process traces. Exploratory allocation variants and their unfavorable/noisy results remain in the private evidence folder and Git history; none is represented as the final measurement.
 
 ## Historical evidence and process ownership
 
@@ -30,7 +42,7 @@ The migration worker remains out of scope for retirement. It reconciles inventor
 
 ## Checks and release boundary
 
-Only explicit focused test files and touched-file lint are run for this correction. No full test suite, build or typecheck is authorized in this round. The repository heavy wrapper is missing `scripts/owned-runner.ts`; its isolated probe queued under high load, was stopped by its recorded command-owner identity, and cannot execute the requested command. Checks therefore run directly and serially in scratch. The complete publication gate/fingerprints are also absent in this fork; the remaining project static, canonical-text and mailbox detectors plus the session's bound Git guard are retained.
+Final focused checks: **22 pass, 1 existing skip, 0 fail**, 119 assertions across six explicit files. The two new storage/module-sharing regressions deliberately fail on rejected head `4341ce9a9` (12 pass, 2 fail) and pass on the corrected source. The worker regression observes actual child-exit events across idle retirement, request failure and fresh parent-process restarts. Touched-file ESLint passes with no diagnostics. Exact commands and outcomes are in `evidence/delegatus-memory-checks.json`. Only explicit focused test files and touched-file lint are run for this correction. No full test suite, build or typecheck is authorized in this round. The repository heavy wrapper is missing `scripts/owned-runner.ts`; its isolated probe queued under high load, was stopped by its recorded command-owner identity, and cannot execute the requested command. Checks therefore run directly and serially in scratch. The complete publication gate/fingerprints are also absent in this fork; the remaining project static, canonical-text and mailbox detectors plus the session's bound Git guard are retained.
 
 Before removal, the shared-path audit was checked against the original implementation: `projectCatalog.ts` and `fileScanWorker.ts` publish complete current inventories; list/search, workspace and MCP permission readers, project creation and project deletion consume the existing snapshot and keyed lookup APIs. Array restoration changes none of those interfaces, defaults, ownership overlays or access gates. The six capped maps are owned by `describe.ts` and `codexNative.ts` and contain recomputable identity-keyed metadata. The added child-exit observer is used only by the fixture and focused worker tests and observes only a handle created by this worker pool.
 

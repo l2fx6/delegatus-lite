@@ -34,7 +34,7 @@ for name in ("base", "candidate", "output"):
 parser.add_argument("--reviewed", type=Path)
 args = parser.parse_args()
 args.output.mkdir(parents=True, exist_ok=True)
-probe = Path(__file__).resolve().parent.parent / "evidence/delegatus-memory-review/catalog-bench-fair.ts"
+probe = Path(__file__).resolve().parent.parent / "evidence/delegatus-memory-review/catalog-bench-fair.ts.txt"
 probe_bytes = probe.read_bytes()
 repos = {"base": args.base.resolve(), "corrected": args.candidate.resolve()}
 if args.reviewed:

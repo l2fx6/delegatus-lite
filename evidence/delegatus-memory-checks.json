@@ -1,46 +1,31 @@
 {
-  "at": "2026-12-14T23:55:28.964078+00:00",
-  "base": "5ac200ae4e9d595293e33338d73a7332d05d7b61",
-  "isolation": "HOME, XDG_CONFIG_HOME, TMPDIR and LLV_STATE_DIR in private canonical temp roots; LLV_STATE_OWNER absent; LLV_VIEWER_CONTROL_URL closed; checks run serially",
-  "wrapper": {
-    "command": "bash scripts/gate-slot.sh bun -e <probe>",
-    "exit": 1,
-    "output": "error: Module not found scripts/owned-runner.ts",
-    "fallback": "direct serial isolated commands; no wrapper override"
+  "at": "2026-12-15T13:48:00.147420+00:00",
+  "status": "Corrected builder checks; independent exact-head review still required. Supersedes the original 4341ce9a9 check receipt.",
+  "baseRevision": "843037f49d452ae0fd74224ae9d9add5c0e05fb5",
+  "rejectedRevision": "4341ce9a9debf5397cfe8c7238d2c77ef8ed9410",
+  "measuredCodeRevision": "1f8effc20bc3e2bbf5fdf7df9d6f82580ebd2f23",
+  "sourceHashes": {
+    "src/lib/scanner/conversationCatalog.ts": "61926e40c47dcd258a8313aa09e6f95cf8ee2e63e0198595243c6e757bd2f3fc",
+    "src/lib/scanner/caches.ts": "06584ab2a41df84ac8082c81e47f90a49c50424e19b7852dcd1756acc34d701a",
+    "src/lib/scanner/filesResponseWorker.ts": "4f20b7c39193fcb3c75cd7383560b55a4e35398e47e3f77f50c0d67a1ca80be6",
+    "src/lib/scanner/filesResponseMemory.fixture.ts": "63deb7a019cdfdc812e46ff2b69cecb08c864b372ac1c9e2f41d05e8842e6fd2"
   },
+  "isolation": "Private HOME, XDG_CONFIG_HOME, TMPDIR, LLV_STATE_DIR and provider homes per run; LLV_STATE_OWNER absent; closed control URL; serial checks.",
   "checks": [
     {
-      "command": "bun run test src/lib/scanner/conversationCatalog.test.ts src/lib/scanner/catalogMemory.test.ts src/lib/scanner/describe.test.ts src/lib/scanner/conversationSearchProjection.test.ts src/lib/scanner/filesResponseWorker.test.ts src/lib/scanner/filesResponseWorker.lock.test.ts src/app/api/files/response.agentLabels.test.ts src/app/api/files/response.perf.test.ts src/lib/scanner/codexNative.test.ts src/lib/scanner/metadataHead.performance.test.ts src/lib/scanner/importBoundary.test.ts src/lib/team/workspaces.test.ts src/app/api/team/workspaces.routes.test.ts",
+      "command": "bun run test src/lib/scanner/caches.test.ts src/lib/scanner/conversationCatalog.test.ts src/lib/scanner/catalogMemory.test.ts src/lib/scanner/filesResponseWorker.test.ts src/lib/scanner/filesResponseWorker.lock.test.ts src/app/api/files/response.perf.test.ts",
       "exit": 0,
-      "output": "170 pass; 3 skip; 0 fail; 885 expect() calls; 173 tests across 13 files; 8.34s"
+      "output": "22 pass; 1 existing skip; 0 fail; 119 assertions; 23 tests across 6 files; 3.50s"
     },
     {
-      "command": "bun test --timeout=60000 --preload ./src/lib/state/minimumSqlite.preload.ts src/lib/scanner/conversationCatalog.test.ts src/lib/scanner/catalogMemory.test.ts src/lib/scanner/conversationSearchProjection.test.ts",
-      "exit": 0,
-      "output": "30 pass; 0 fail; 147 expect() calls; 30 tests across 3 files; 9.32s",
-      "sqlite": "3.39.4"
+      "command": "bun run test src/lib/scanner/caches.test.ts src/lib/scanner/conversationCatalog.test.ts",
+      "revision": "4341ce9a9debf5397cfe8c7238d2c77ef8ed9410",
+      "purpose": "deliberate negative control against rejected implementation; test files copied to a disposable export",
+      "exit": 1,
+      "output": "12 pass; 2 fail: shared map identity/entries and unencoded published catalog identity"
     },
     {
-      "command": "sh scripts/lite-tsc.sh --tsBuildInfoFile <scratch>/final.tsbuildinfo",
-      "exit": 0,
-      "output": "no diagnostics"
-    },
-    {
-      "command": "bunx eslint <all 12 touched TypeScript files>",
-      "files": [
-        "src/lib/scanner/catalogRows.ts",
-        "src/lib/scanner/caches.ts",
-        "src/lib/scanner/conversationCatalog.ts",
-        "src/lib/scanner/filesResponseWorker.ts",
-        "src/app/api/files/response.ts",
-        "src/app/api/files/response.perf.test.ts",
-        "src/lib/scanner/catalogMemory.test.ts",
-        "src/lib/scanner/conversationCatalog.test.ts",
-        "src/lib/scanner/filesResponseWorker.test.ts",
-        "src/lib/scanner/catalogMemory.fixture.ts",
-        "src/lib/scanner/filesResponseMemory.fixture.ts",
-        "scripts/measure-catalog-memory.ts"
-      ],
+      "command": "bunx eslint <8 touched TypeScript files>",
       "exit": 0,
       "output": "no diagnostics"
     },
@@ -50,22 +35,19 @@
       "output": "no diagnostics"
     },
     {
-      "command": "project staticSensitiveClasses + canonicalSensitiveText + mailboxPattern over all publication files",
+      "command": "scripts/measure-memory-comparison.py --base <base-export> --candidate <feature-worktree> --reviewed <rejected-export> --output <evidence>",
       "exit": 0,
-      "output": "0 findings; full publication gate and fingerprints absent in fork"
+      "output": "3 fresh processes per revision; original reviewer prefix unchanged; RSS, heap, page/cursor latency, source/input hashes, load and native time traces preserved"
     }
   ],
-  "baseComparison": {
-    "sameCheck": "bun run test src/lib/scanner/describe.test.ts",
-    "aliasTemp": {
-      "base": "54 pass, 2 skip, 7 fail",
-      "candidate": "same seven failures"
-    },
-    "canonicalTemp": {
-      "base": "61 pass, 2 skip, 0 fail",
-      "candidate": "same file passes in final focused command"
-    }
-  },
-  "measurementArtifactSha256": "4c2c7b51ce1002d106e31fb0690de21c38db2606259ebd4bf6a7e0c6b0969eb6",
-  "sourceHashesVerified": true
+  "notRun": [
+    "full suite",
+    "build",
+    "typecheck",
+    "minimum SQLite rerun: new SQLite storage removed; no SQL changed"
+  ],
+  "wrapper": "scripts/gate-slot.sh references missing scripts/owned-runner.ts; its own queued probe was stopped by recorded command-owner identity. Heavy checks ran directly and serially.",
+  "privacy": "Full publication gate/fingerprints absent in fork. Remaining project static/canonical/mailbox detectors and bound launch hooks retained.",
+  "measurementRecordSha256": "43f2f27b88b3055892eee2cf597e2194fbfb5907ee30049a343ce188c3338c5f",
+  "historicalRawScannerArtifact": "evidence/delegatus-memory.json is retained unchanged for audit, not proof of Viewer or production memory savings."
 }
