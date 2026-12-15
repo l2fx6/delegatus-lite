@@ -178,11 +178,13 @@ export function paginateConversationCatalog(
     }
   } else {
     const terms = (options.query ?? "").trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
-    const matching = catalog
-      .filter((entry) => !options.project || entry.project === options.project)
-      .filter((entry) => matchesQuery(entry, terms))
-      .sort((left, right) => right.mtime - left.mtime || left.path.localeCompare(right.path))
-      .map((entry) => entry.firstPrompt ? { ...entry, firstPrompt: "" } : entry);
+    const matching: ConversationCatalogEntry[] = [];
+    for (const entry of catalog) {
+      if ((!options.project || entry.project === options.project) && matchesQuery(entry, terms)) {
+        matching.push(entry.firstPrompt ? { ...entry, firstPrompt: "" } : entry);
+      }
+    }
+    matching.sort((left, right) => right.mtime - left.mtime || left.path.localeCompare(right.path));
     snapshotId = rememberPagination(matching, options.authorityScope);
     offset = 0;
     snapshot = paginationSnapshots().get(snapshotId)!;
