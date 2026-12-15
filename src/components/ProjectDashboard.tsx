@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, Bot, Check, Users, GitMerge, MessageSquarePlus, PanelRight } from "lucide-react";
+import { Archive, Bot, Check, Clock, Users, GitMerge, MessageSquarePlus, PanelRight } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { queueColumnOpen, useBoardState } from "@/hooks/useBoardState";
@@ -54,6 +54,7 @@ import { ArchiveRestore } from "./icons";
 import { ArchiveProjectButton, DeleteProjectButton } from "./ProjectTrash";
 import { AsksYouRow } from "./AsksYouRow";
 import { BridgeReportsRow } from "./BridgeReportsRow";
+import { TimeTrackingPanel } from "./timeTracking/TimeTrackingPanel";
 import { ShareProjectRow } from "./links/ShareProjectRow";
 import { LearnedRulesRow } from "./roleMemory/LearnedRules";
 import { SoundToggle } from "./SoundToggle";
@@ -1026,6 +1027,9 @@ function ProjectDashboardView({
               <BarMenuSection id="seat" title={t("dash.menu.seat")} icon={<Bot className="h-[15px] w-[15px] shrink-0" aria-hidden />} page>
                 <BridgeReportsRow project={project} variant="menu" />
                 <AsksYouRow variant="menu" />
+              </BarMenuSection>
+              <BarMenuSection id="time" title={t("fork.time.menu")} icon={<Clock className="h-[15px] w-[15px] shrink-0" aria-hidden />} page>
+                <TimeTrackingPanel project={project} />
               </BarMenuSection>
               <BarMenuSection id="project" title={t("dash.menu.project")} icon={<Archive className="h-[15px] w-[15px] shrink-0" aria-hidden />}>
                 {archived ? (

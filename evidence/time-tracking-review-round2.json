@@ -1,0 +1,436 @@
+{
+  "schemaVersion": 1,
+  "scope": "Second independent correctness review fixes",
+  "reviewedBase": "48f6180c193971f63f3933b7259f9d24d1857074",
+  "recordedAt": "2026-12-15T15:42:29.772063+00:00",
+  "priorEvidence": "evidence/time-tracking-review-fixes.json",
+  "revision": "Commit containing this new round record; changed sources identified by SHA-256.",
+  "sourceSha256": {
+    "docs/design/time-tracking.md": "058ae636bee145a2ee3ef2167dff2e61ff47e1bae820731c10e3779187a888d3",
+    "src/components/kanban/kanbanBoard.browser.test.tsx": "809c5f0580afec9c45ef5715588848b9d746395ecb497d0d09a7c68b3d99651c",
+    "src/components/timeTracking/TimeTrackingPanel.dom.test.tsx": "743a244b61254961389f0fdf100b3726ddc2ba4c8251c80289eeeb6ea1f4ab82",
+    "src/components/timeTracking/TimeTrackingPanel.tsx": "3296076a4f14c53ea43de5abb760ba31adae29267f1d746ecd7f74d55a80a016",
+    "src/lib/i18n/fork.en.ts": "feb58e503b87786993e3276b6d5ded67e4e246655199597868c841c13a5a186d",
+    "src/lib/i18n/fork.uk.ts": "d15dfc186ca831606d34c0cb10e56836a1d97a3f8369dafb1bc956362dfcddae",
+    "src/lib/timeTracking/taskflowClient.test.ts": "87d0571f4db4fc840daced8aa30a45a3abab7fe962bdd3bf8fb6be9e8796a791",
+    "src/lib/timeTracking/taskflowClient.ts": "56ab0370578085bd0ce49ec87dc26343e1c92064c9e4a6e70702f46bb7195e82"
+  },
+  "checks": [
+    {
+      "command": "bun test src/components/kanban/kanbanBoard.browser.test.tsx",
+      "passed": 1,
+      "failed": 0,
+      "assertions": 4884,
+      "at": "2026-12-15T15:37:35.411670+00:00",
+      "log": "check-src_components_kanban_kanbanBoard.browser.test.tsx.log",
+      "logSha256": "7edd5d378a619e3dc4cef052d2725c78152d90c28b3cdb68906a3273ec7b22e2"
+    },
+    {
+      "command": "bun test src/components/timeTracking/TimeTrackingPanel.dom.test.tsx",
+      "passed": 10,
+      "failed": 0,
+      "assertions": 41,
+      "at": "2026-12-15T15:39:03.000486+00:00",
+      "log": "check-src_components_timeTracking_TimeTrackingPanel.dom.test.tsx.log",
+      "logSha256": "ebc06354bc4fed7a43a6e5de3cbc74d39916b3ccc07b2f3b779018400a597d71"
+    },
+    {
+      "command": "bun test src/lib/i18n/fork.test.ts",
+      "passed": 5,
+      "failed": 0,
+      "assertions": 1383,
+      "at": "2026-12-15T15:39:03.418073+00:00",
+      "log": "check-src_lib_i18n_fork.test.ts.log",
+      "logSha256": "d67f32e0e4dfd2feca1c08c56ad37cf9ad108dd199f8fbdc6a6b76b749c61264"
+    },
+    {
+      "command": "bun test src/lib/timeTracking/run.process.test.ts",
+      "passed": 9,
+      "failed": 0,
+      "assertions": 45,
+      "at": "2026-12-15T15:39:02.422340+00:00",
+      "log": "check-src_lib_timeTracking_run.process.test.ts.log",
+      "logSha256": "53779a5ff5d3ba084cd910c093857009c544a7bdddec0a56dc0e3e624c765814"
+    },
+    {
+      "command": "bun test src/lib/timeTracking/run.test.ts",
+      "passed": 31,
+      "failed": 0,
+      "assertions": 86,
+      "at": "2026-12-15T15:39:02.299121+00:00",
+      "log": "check-src_lib_timeTracking_run.test.ts.log",
+      "logSha256": "bc1ac2d023e97228fc595625b29a31e1384c2a4dd52bfaf8cd6a6b218db47b47"
+    },
+    {
+      "command": "bun test src/lib/timeTracking/taskflowClient.test.ts",
+      "passed": 41,
+      "failed": 0,
+      "assertions": 183,
+      "at": "2026-12-15T15:39:49.124646+00:00",
+      "log": "check-src_lib_timeTracking_taskflowClient.test.ts.log",
+      "logSha256": "3815dcc5f9b84e999ad9445c389f0364b903afb1a1c6f1fc34b4635bc9b566c7"
+    }
+  ],
+  "reviewerRegressions": {
+    "command": "bun test src/lib/timeTracking/__review/independent.test.ts -t \"malformed 200\"",
+    "base": {
+      "revision": "48f6180c193971f63f3933b7259f9d24d1857074",
+      "passed": 0,
+      "failed": 2,
+      "log": "review-probes-base.log"
+    },
+    "head": {
+      "passed": 2,
+      "failed": 0,
+      "log": "review-probes-head.log"
+    },
+    "note": "Original two repros copied unchanged into scratch only."
+  },
+  "environment": {
+    "runtime": "Bun 1.4.4",
+    "isolated": [
+      "HOME",
+      "XDG_CONFIG_HOME",
+      "TMPDIR",
+      "LLV_STATE_DIR"
+    ],
+    "unset": [
+      "LLV_STATE_OWNER"
+    ],
+    "browserControlUrl": "http://127.0.0.1:1",
+    "frozenClock": "2026-12-10T20:00:00Z",
+    "deviceScaleFactor": 1,
+    "syntheticOnly": true,
+    "heavyAdmission": "Authorized direct sequential fallback; owned runner absent."
+  },
+  "renderedEvidence": {
+    "driver": "src/components/kanban/kanbanBoard.browser.test.tsx",
+    "artifactRoot": "Builder retained evidence root / round2",
+    "capture": "Actual viewport, fullPage false; scroll targets and all text ranges checked against internal scrollport.",
+    "allFramesInspected": true,
+    "popupBottom": 886,
+    "viewportHeight": 900,
+    "frames": [
+      {
+        "file": "time-tracking/en-dark-1280-bindings.png",
+        "sha256": "b729a6a447278143bacb50edde742b7cfaeec6e6ed4fa9e6c6ed14b191de8998",
+        "geometryFile": "time-tracking/en-dark-1280-bindings.json",
+        "geometrySha256": "51a7330493e9c90238675ef561173a628099112f009816152150909121e91b1a"
+      },
+      {
+        "file": "time-tracking/en-dark-1280-history.png",
+        "sha256": "cc82708447f7b7aac0a805175867d1793224a357f8e46d02e8500392c818e761",
+        "geometryFile": "time-tracking/en-dark-1280-history.json",
+        "geometrySha256": "3a25768dbbf7b0a7ebe9ffcb526566021b444304ad807983f63d426155d887b0"
+      },
+      {
+        "file": "time-tracking/en-dark-1280-save-error.png",
+        "sha256": "a4de245492c2ddf2b0b4f5915803b494be133103adbd6fe638952b185ea07279",
+        "geometryFile": "time-tracking/en-dark-1280-save-error.json",
+        "geometrySha256": "f00603e621e7ff914816bf9ebb2c0d4337b4bc6234fe847aa893d053c0fb8f01"
+      },
+      {
+        "file": "time-tracking/en-dark-1280-settings.png",
+        "sha256": "d059d0eabbabd08067b1a09e4e127eb9c0ebfa82f178506ef08d84374c3a740c",
+        "geometryFile": "time-tracking/en-dark-1280-settings.json",
+        "geometrySha256": "14d13219da853f05e5b537e7d101f29b4724b4876f377eb0493c57e1e2181e88"
+      },
+      {
+        "file": "time-tracking/en-dark-390-bindings.png",
+        "sha256": "aea0518cd251e501fd0a98ac358dfe8bc38d6e7a428c4b6bf09aab8c6a5aca18",
+        "geometryFile": "time-tracking/en-dark-390-bindings.json",
+        "geometrySha256": "7c7ff89542e48449e5b606dfbea858fcc571048ec15008f7fa2c365c43bb5cb1"
+      },
+      {
+        "file": "time-tracking/en-dark-390-history.png",
+        "sha256": "0feaac994c25e0226b3d1be0dece749103f47926172567fd66547623dfa2a618",
+        "geometryFile": "time-tracking/en-dark-390-history.json",
+        "geometrySha256": "639a64fd14c21b5cb9883fa65264b247a95f5b24be451f454262df318a4e9485"
+      },
+      {
+        "file": "time-tracking/en-dark-390-save-error.png",
+        "sha256": "151f290e969078a2b1e81defdf0f6b62903ba357edf8117c7bac5e06e257ccd5",
+        "geometryFile": "time-tracking/en-dark-390-save-error.json",
+        "geometrySha256": "6cfbc44caa493c2d8894acecd306de714c9a1ee5758672872b76065d8deac1bc"
+      },
+      {
+        "file": "time-tracking/en-dark-390-settings.png",
+        "sha256": "0da51dfeae506fa166c3a781b8256510f5541a6503bde6f10b9e838ae0bea73f",
+        "geometryFile": "time-tracking/en-dark-390-settings.json",
+        "geometrySha256": "b8593d7fc7ee90161e3630835e19a6f2c179166dda7cb681d13d6007345a9cf4"
+      },
+      {
+        "file": "time-tracking/en-dark-835-bindings.png",
+        "sha256": "168fde018e424094dcdf071f298831952eaf04f787b1885aa5c241961f8576e2",
+        "geometryFile": "time-tracking/en-dark-835-bindings.json",
+        "geometrySha256": "1528333a92dd2a70a53dd4521d68f8cd74c23d2e68a55dc627c63c8f5e4c2c4f"
+      },
+      {
+        "file": "time-tracking/en-dark-835-history.png",
+        "sha256": "c4533bad10228a96d7fc15a6bacd1bc68b3c306c44d9702faa566931e2a3590b",
+        "geometryFile": "time-tracking/en-dark-835-history.json",
+        "geometrySha256": "c150d6e911245c90f0637a04453c57f9f7eb982da30808f9b3ce7de912d2f1a7"
+      },
+      {
+        "file": "time-tracking/en-dark-835-save-error.png",
+        "sha256": "6b6371ff47334f1e43ee4ebd8cf5a3787e10fdce3a48cd5fac7a5627368b9ad0",
+        "geometryFile": "time-tracking/en-dark-835-save-error.json",
+        "geometrySha256": "9ffbf4a315bb99ecbf8991e9ba87f0a59e054357b8b4a1210f4d4a6fb02a0390"
+      },
+      {
+        "file": "time-tracking/en-dark-835-settings.png",
+        "sha256": "bb682a9b834c1dc9f8b8335d78429eb1094d800d0c38b67a5239ca98968fc8a0",
+        "geometryFile": "time-tracking/en-dark-835-settings.json",
+        "geometrySha256": "78b234489f18ec87843c750d6c54bd21219be85f1ab5783c0f104e693c984e51"
+      },
+      {
+        "file": "time-tracking/en-light-1280-bindings.png",
+        "sha256": "3bae1a92a271eb7bbebfd60be943946f56087bdc4b38f08f57411d60f79267ae",
+        "geometryFile": "time-tracking/en-light-1280-bindings.json",
+        "geometrySha256": "51a7330493e9c90238675ef561173a628099112f009816152150909121e91b1a"
+      },
+      {
+        "file": "time-tracking/en-light-1280-history.png",
+        "sha256": "af3edb1a4dc4b482fac7c11e1599577ce728b004155dce3f47f7ca6596e615cf",
+        "geometryFile": "time-tracking/en-light-1280-history.json",
+        "geometrySha256": "3a25768dbbf7b0a7ebe9ffcb526566021b444304ad807983f63d426155d887b0"
+      },
+      {
+        "file": "time-tracking/en-light-1280-save-error.png",
+        "sha256": "5c21452b6918f97c2f0dc592d51d146dc3a8f1d8cb8e36484ae77d90141862a3",
+        "geometryFile": "time-tracking/en-light-1280-save-error.json",
+        "geometrySha256": "f00603e621e7ff914816bf9ebb2c0d4337b4bc6234fe847aa893d053c0fb8f01"
+      },
+      {
+        "file": "time-tracking/en-light-1280-settings.png",
+        "sha256": "3a4ffdf50b2e8c61e4666f925f4a3fc84d0028065baf7a79c97c395d3fab7112",
+        "geometryFile": "time-tracking/en-light-1280-settings.json",
+        "geometrySha256": "14d13219da853f05e5b537e7d101f29b4724b4876f377eb0493c57e1e2181e88"
+      },
+      {
+        "file": "time-tracking/en-light-390-bindings.png",
+        "sha256": "1abb4c0e07a9ae294c9b21417c48ed7274255768aefd9ae3c2f801322a8cdc1e",
+        "geometryFile": "time-tracking/en-light-390-bindings.json",
+        "geometrySha256": "7c7ff89542e48449e5b606dfbea858fcc571048ec15008f7fa2c365c43bb5cb1"
+      },
+      {
+        "file": "time-tracking/en-light-390-history.png",
+        "sha256": "ff3a7e92a2a9f99465d9b1292201680a8bf51e107f680d87c1e725348e59c3da",
+        "geometryFile": "time-tracking/en-light-390-history.json",
+        "geometrySha256": "639a64fd14c21b5cb9883fa65264b247a95f5b24be451f454262df318a4e9485"
+      },
+      {
+        "file": "time-tracking/en-light-390-save-error.png",
+        "sha256": "f4982118475877cc4c2b7846a48693be54d3a257e5b2ba4cca697e7ac5708840",
+        "geometryFile": "time-tracking/en-light-390-save-error.json",
+        "geometrySha256": "6cfbc44caa493c2d8894acecd306de714c9a1ee5758672872b76065d8deac1bc"
+      },
+      {
+        "file": "time-tracking/en-light-390-settings.png",
+        "sha256": "8b3566bdd2671197f411a83a25439528383dcb2cdd245d46bfd4fe09d7ed3aa8",
+        "geometryFile": "time-tracking/en-light-390-settings.json",
+        "geometrySha256": "b8593d7fc7ee90161e3630835e19a6f2c179166dda7cb681d13d6007345a9cf4"
+      },
+      {
+        "file": "time-tracking/en-light-835-bindings.png",
+        "sha256": "503b9caeb42fb75dfeddb21dac9741cb373148ca25d930bb13eaf87eedf05d4e",
+        "geometryFile": "time-tracking/en-light-835-bindings.json",
+        "geometrySha256": "1528333a92dd2a70a53dd4521d68f8cd74c23d2e68a55dc627c63c8f5e4c2c4f"
+      },
+      {
+        "file": "time-tracking/en-light-835-history.png",
+        "sha256": "3fc0da6c4279d9f21afb2a992739ef5e620ec86f2bd28930633ab5c4c7cbb253",
+        "geometryFile": "time-tracking/en-light-835-history.json",
+        "geometrySha256": "c150d6e911245c90f0637a04453c57f9f7eb982da30808f9b3ce7de912d2f1a7"
+      },
+      {
+        "file": "time-tracking/en-light-835-save-error.png",
+        "sha256": "6aff9f6d1c9c114e3bd9be18db5cafd9c2f35ab0382a489429b1dfb4240e4d7c",
+        "geometryFile": "time-tracking/en-light-835-save-error.json",
+        "geometrySha256": "9ffbf4a315bb99ecbf8991e9ba87f0a59e054357b8b4a1210f4d4a6fb02a0390"
+      },
+      {
+        "file": "time-tracking/en-light-835-settings.png",
+        "sha256": "656c94f90acf0ba07055acf4d6fb0f9e762e96ccb7df15f4a183561bc789dfab",
+        "geometryFile": "time-tracking/en-light-835-settings.json",
+        "geometrySha256": "78b234489f18ec87843c750d6c54bd21219be85f1ab5783c0f104e693c984e51"
+      },
+      {
+        "file": "time-tracking/uk-dark-1280-bindings.png",
+        "sha256": "a1365b20867a8e3b59cf158bd5e5a5ce7843c8ecc37773e5ab774fc8bcd97a84",
+        "geometryFile": "time-tracking/uk-dark-1280-bindings.json",
+        "geometrySha256": "bdb4fbb179e0b882ce77e18db801c1880fe41a2d47021154fca43d51bc5025a2"
+      },
+      {
+        "file": "time-tracking/uk-dark-1280-history.png",
+        "sha256": "15b97a11d2d272777901581fd77d4b8e623cca3f8dbbdb6337d54188b23b360b",
+        "geometryFile": "time-tracking/uk-dark-1280-history.json",
+        "geometrySha256": "fb5e0e59fd375dec4cc554732c0e937eb93ffd60b6761f74c4d1138ea9346781"
+      },
+      {
+        "file": "time-tracking/uk-dark-1280-save-error.png",
+        "sha256": "c938074ad9ebec9973288c3d5ff854f7784a96b3a51fd21c9cb4977e91f3a462",
+        "geometryFile": "time-tracking/uk-dark-1280-save-error.json",
+        "geometrySha256": "3ec367130ea062a529d0d2c477fe1dabff435f2b929e60aea5078ac2db767370"
+      },
+      {
+        "file": "time-tracking/uk-dark-1280-settings.png",
+        "sha256": "9d6a6b4c4ca2f2f306a32e01280c35902cab10f6dc1ff3fba366dcb1118a43aa",
+        "geometryFile": "time-tracking/uk-dark-1280-settings.json",
+        "geometrySha256": "e093440b7524a30871e2a0ec27c459090c39b08f6591e3fcd4f13df925cf62cc"
+      },
+      {
+        "file": "time-tracking/uk-dark-390-bindings.png",
+        "sha256": "429d608cbcf70c54d742cc09d2261215f4452543f3ff29a1e07ba673b25c0ce1",
+        "geometryFile": "time-tracking/uk-dark-390-bindings.json",
+        "geometrySha256": "2c0225dafb413261b9af6325ec1b7ea330cccd5d518b73e5db7bc20fe2382e4a"
+      },
+      {
+        "file": "time-tracking/uk-dark-390-history.png",
+        "sha256": "15e7a8ce47a9ea83bfa1babda15f0d3f4bfc92bdbeae9ad8c9bf116dd93ed7a3",
+        "geometryFile": "time-tracking/uk-dark-390-history.json",
+        "geometrySha256": "929fa00cdbe1b648fba80bea5834b49393e7b1102a11fa92e99ac3781c735212"
+      },
+      {
+        "file": "time-tracking/uk-dark-390-save-error.png",
+        "sha256": "28208235e8c9bc6308aa40bcc84fc7339310b354fc0cb083b4037cc38c26ea63",
+        "geometryFile": "time-tracking/uk-dark-390-save-error.json",
+        "geometrySha256": "3e34c2997e0769500fe26653f64860d29fb44c453c1483043e52b6111ed881e4"
+      },
+      {
+        "file": "time-tracking/uk-dark-390-settings.png",
+        "sha256": "78f626c6fca7cd8a89beddb923934a3b3752f226dc92c734db7dfd27a318bea9",
+        "geometryFile": "time-tracking/uk-dark-390-settings.json",
+        "geometrySha256": "6b86ee8fece150ea4490252773a4500e504c384262b447eeed2c7f0626ba6309"
+      },
+      {
+        "file": "time-tracking/uk-dark-835-bindings.png",
+        "sha256": "29e5a4a59c63e99c2bb5060a2942e2f02e242c5aa9ee691de3040c4abd38c1d8",
+        "geometryFile": "time-tracking/uk-dark-835-bindings.json",
+        "geometrySha256": "637287ee46c06c730256a9db6f3172c2033e0837dfd48659428f9eb0e3ff5756"
+      },
+      {
+        "file": "time-tracking/uk-dark-835-history.png",
+        "sha256": "13ef31043fe36863d576a19bb32ecc404f3ebf5c6b157fe6b34eac372e86338b",
+        "geometryFile": "time-tracking/uk-dark-835-history.json",
+        "geometrySha256": "5e715a7ba3412dfba40a5bbda01b799ae6b50d6f3881c824c4ffab5542de7509"
+      },
+      {
+        "file": "time-tracking/uk-dark-835-save-error.png",
+        "sha256": "8f70976e73bb1a93ccad52da0152e92286ed280ca174cc72a01ab8b2a8fc90e9",
+        "geometryFile": "time-tracking/uk-dark-835-save-error.json",
+        "geometrySha256": "e4d69d2f7b42cea3acb659b4b8ee6a1415613edde4c062e21e50382df45b0394"
+      },
+      {
+        "file": "time-tracking/uk-dark-835-settings.png",
+        "sha256": "da9bea2e39a362fa5239cbc9c64251d7b8243aad6cef926108cc362ed367753e",
+        "geometryFile": "time-tracking/uk-dark-835-settings.json",
+        "geometrySha256": "7692be6003d8f1bfd8ec074ebd6b42558ae3a851a4c181e2c08325472dd57aec"
+      },
+      {
+        "file": "time-tracking/uk-light-1280-bindings.png",
+        "sha256": "6e6d69d5630e817912839ee3151c86e2842f38832c1b520d3afa20505f5d1c24",
+        "geometryFile": "time-tracking/uk-light-1280-bindings.json",
+        "geometrySha256": "bdb4fbb179e0b882ce77e18db801c1880fe41a2d47021154fca43d51bc5025a2"
+      },
+      {
+        "file": "time-tracking/uk-light-1280-history.png",
+        "sha256": "0f8b62726bcb87bfcff313b270c97fff5b5aeefcb0862cc27b5c4c34abc97fb2",
+        "geometryFile": "time-tracking/uk-light-1280-history.json",
+        "geometrySha256": "fb5e0e59fd375dec4cc554732c0e937eb93ffd60b6761f74c4d1138ea9346781"
+      },
+      {
+        "file": "time-tracking/uk-light-1280-save-error.png",
+        "sha256": "d45a3ea52d29b4d15b0cb3598cb17885493efb3e55cbba4b2235d03b83c2c227",
+        "geometryFile": "time-tracking/uk-light-1280-save-error.json",
+        "geometrySha256": "3ec367130ea062a529d0d2c477fe1dabff435f2b929e60aea5078ac2db767370"
+      },
+      {
+        "file": "time-tracking/uk-light-1280-settings.png",
+        "sha256": "533416f3947eca19704b4246f084b0e3516d17d4b45c6f005ac5a111aa6572ec",
+        "geometryFile": "time-tracking/uk-light-1280-settings.json",
+        "geometrySha256": "e093440b7524a30871e2a0ec27c459090c39b08f6591e3fcd4f13df925cf62cc"
+      },
+      {
+        "file": "time-tracking/uk-light-390-bindings.png",
+        "sha256": "66a1185c3025941fd505a9d42b22fdd004042df878fd5dea71c3f35f522497a5",
+        "geometryFile": "time-tracking/uk-light-390-bindings.json",
+        "geometrySha256": "2c0225dafb413261b9af6325ec1b7ea330cccd5d518b73e5db7bc20fe2382e4a"
+      },
+      {
+        "file": "time-tracking/uk-light-390-history.png",
+        "sha256": "f92fc4cc3e1ba8fe90527cdcd7e19b24dee28f0bedd276e87ef922b8cc0ee117",
+        "geometryFile": "time-tracking/uk-light-390-history.json",
+        "geometrySha256": "929fa00cdbe1b648fba80bea5834b49393e7b1102a11fa92e99ac3781c735212"
+      },
+      {
+        "file": "time-tracking/uk-light-390-save-error.png",
+        "sha256": "cbb93760f591996a634cb66048905afdf46321ef257b1cb07d3f9bccd47a3261",
+        "geometryFile": "time-tracking/uk-light-390-save-error.json",
+        "geometrySha256": "3e34c2997e0769500fe26653f64860d29fb44c453c1483043e52b6111ed881e4"
+      },
+      {
+        "file": "time-tracking/uk-light-390-settings.png",
+        "sha256": "b2fafc047d73daf7bad8499350d234dc51916ef8e64a63c78f5304b143c11fc5",
+        "geometryFile": "time-tracking/uk-light-390-settings.json",
+        "geometrySha256": "6b86ee8fece150ea4490252773a4500e504c384262b447eeed2c7f0626ba6309"
+      },
+      {
+        "file": "time-tracking/uk-light-835-bindings.png",
+        "sha256": "d3cf19ecc63589e26ec7c602c016b525b01e9191559a71629f9780ec96635475",
+        "geometryFile": "time-tracking/uk-light-835-bindings.json",
+        "geometrySha256": "637287ee46c06c730256a9db6f3172c2033e0837dfd48659428f9eb0e3ff5756"
+      },
+      {
+        "file": "time-tracking/uk-light-835-history.png",
+        "sha256": "b774a8d75b27dabfcee85fd5e9b78c7957e6e8f24ee1382a15f7c886b5fced05",
+        "geometryFile": "time-tracking/uk-light-835-history.json",
+        "geometrySha256": "5e715a7ba3412dfba40a5bbda01b799ae6b50d6f3881c824c4ffab5542de7509"
+      },
+      {
+        "file": "time-tracking/uk-light-835-save-error.png",
+        "sha256": "0e6976842fc46b3b797113f6263676280baa0bb5a56d453a0edd7d75ca861c2f",
+        "geometryFile": "time-tracking/uk-light-835-save-error.json",
+        "geometrySha256": "e4d69d2f7b42cea3acb659b4b8ee6a1415613edde4c062e21e50382df45b0394"
+      },
+      {
+        "file": "time-tracking/uk-light-835-settings.png",
+        "sha256": "764c280829e9119898ffba27f46cf421b5f7a562b932f0277d7a13efa1affc1a",
+        "geometryFile": "time-tracking/uk-light-835-settings.json",
+        "geometrySha256": "7692be6003d8f1bfd8ec074ebd6b42558ae3a851a4c181e2c08325472dd57aec"
+      }
+    ],
+    "widths": [
+      390,
+      835,
+      1280
+    ],
+    "locales": [
+      "en",
+      "uk"
+    ],
+    "themes": [
+      "light",
+      "dark"
+    ]
+  },
+  "lint": "pass",
+  "sourcePrivacy": "pass",
+  "privacyScannerSource": "707b7474b^:scripts/privacy-publication-gate.ts with committed known-value fingerprints",
+  "metadataPolicy": "Existing recorded branch-author metadata exception; no change to settings, hooks or published history.",
+  "notRun": [
+    "Whole-project types",
+    "Full suite",
+    "Next build",
+    "Live TaskFlow calls",
+    "Scheduler",
+    "Merge",
+    "Deploy"
+  ],
+  "deferred": [
+    "Task-card ticket chip",
+    "Manual external-log deduplication",
+    "Live model-picker validation"
+  ],
+  "requiredFollowUp": "Same independent reviewer rechecks final exact published head."
+}

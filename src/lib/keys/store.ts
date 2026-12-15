@@ -43,6 +43,7 @@ const KEY_WRITER: Record<FileKey, (value: string) => void> = {
   elevenlabs: (value) => writePrivate(configFilePath("elevenlabs-api-key"), `${value}\n`),
   soniox: (value) => writePrivate(configFilePath("soniox-api-key"), `${value}\n`),
   fishaudio: (value) => writePrivate(configFilePath("fishaudio-api-key"), `${value}\n`),
+  taskflow: (value) => writePrivate(configFilePath("taskflow-api-key"), `${value}\n`),
 };
 
 export type { KeyReading } from "./reading";

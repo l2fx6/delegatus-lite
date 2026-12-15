@@ -37,6 +37,7 @@ export type ViewerOperation = "pipelines.from-conversation.preview" | "pipelines
   | "hosts.retirement" | "self-update.retention" | "spawn-notice.prune" | "spawn-notice.sweep" | "spawn-notice.wait" | "delivery-progress.restore" | "delivery-progress.prune"
   | "resources.read" | "seat.panel" | "attention.read" | "pipelines.revalidate" | "runtime-journal.receipt-sweep"
   | "done.sweep" | "done.media" | "done.frame-source"
+  | "time-tracking.run"
   | "seat-tick.prepare" | "seat-tick.liveness" | "seat-tick.children" | "seat-tick.reports" | "seat-tick.worker-asks" | "seat-tick.rule-reports" | "seat-tick.check" | "seat-tick.payload" | "seat-tick.audit"
   | "state.document" | "tasks.proactive.admission"
   | "memory.search" | "memory.open"
