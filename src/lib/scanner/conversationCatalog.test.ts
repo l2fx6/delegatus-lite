@@ -125,6 +125,13 @@ test("search finds a conversation excluded by the scheme project and card caps",
   expect(result.items[0]?.firstPrompt).toBe("");
 });
 
+test("case and whitespace normalization preserve all-term search and project filtering", () => {
+  const catalog = [{ ...entry(1, "selected"), title: "БУРШТИН orchard", firstPrompt: "seedlings" }, entry(2, "foreign")];
+  expect(paginateConversationCatalog(catalog, { query: "  бурштин \n ORCHARD  ", project: "selected" }).items.map(row => row.path)).toEqual([catalog[0].path]);
+  expect(paginateConversationCatalog(catalog, { query: "БУРШТИН absent", project: "selected" }).items).toEqual([]);
+  expect(paginateConversationCatalog(catalog, { query: "seedlings", project: "foreign" }).items).toEqual([]);
+});
+
 test("a list page stats only the conversations returned on that page", async () => {
   const catalog = Array.from({ length: 12 }, (_, index) => entry(index + 1));
   const statPaths: string[] = [];
