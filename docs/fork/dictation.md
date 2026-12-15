@@ -103,3 +103,9 @@ shasum -a 256 ~/.cache/delegatus-lite/whisper/ggml-large-v3-turbo-q5_0.bin
   відповідь каже `polished: false`.
 - Точка монтування: `src/components/ComposerBar.tsx`, `ForkMicButton` стоїть
   перед Stop/Send на десктопі і перед Send у рядку інструментів на телефоні.
+- Рендерний доказ: кейс `voice-dictation` у драйвері вікна розмови
+  `src/components/conversation/conversationWindow.browser.test.tsx` (fixture
+  `conversationWindowEvidence.fixture.tsx`). Chromium отримує синтетичний
+  мікрофон, а `/api/transcribe` відповідає заглушка драйвера; знімки en/uk,
+  світла й темна тема, десктоп і телефон. Запуск: `LLV_CONVERSATION_BROWSER_TEST=1`
+  і `CHROME_BIN`, в ізольованих HOME, TMPDIR, XDG_CONFIG_HOME і LLV_STATE_DIR.

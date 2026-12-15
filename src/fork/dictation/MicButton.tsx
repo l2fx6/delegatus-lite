@@ -110,7 +110,10 @@ export function ForkMicButton({ composer, disabled, buttonClassName }: {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [phase, cancel]);
 
-  const ghost = `composer-ghost inline-flex shrink-0 items-center justify-center rounded-control text-muted hover:bg-sunken hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-40 ${buttonClassName}`;
+  /* The colour is a class of its own: `text-muted` sorts after `text-accent`
+     in the stylesheet, so a button carrying both draws muted. */
+  const ghostShape = `composer-ghost inline-flex shrink-0 items-center justify-center rounded-control hover:bg-sunken hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-40 ${buttonClassName}`;
+  const ghost = `${ghostShape} text-muted`;
 
   if (phase === "recording") {
     return (
@@ -127,7 +130,7 @@ export function ForkMicButton({ composer, disabled, buttonClassName }: {
             aria-pressed={polish}
             data-fork-dictation-polish={polish ? "on" : "off"}
             onClick={() => writePolish(!polish)}
-            className={`${ghost} ${polish ? "text-accent" : ""}`}
+            className={`${ghostShape} ${polish ? "text-accent" : "text-muted"}`}
           >
             <Sparkle className="h-4 w-4" fill={polish ? "currentColor" : "none"} aria-hidden />
           </button>
