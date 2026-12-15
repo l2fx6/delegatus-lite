@@ -138,7 +138,8 @@ function rememberPagination(items: ConversationCatalogEntry[], authorityScope = 
   return snapshot;
 }
 
-function matchesQuery(entry: ConversationCatalogEntry, terms: readonly string[]): boolean {
+function matchesQuery(entry: ConversationCatalogEntry, query: string): boolean {
+  const terms = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length) return true;
   const haystack = `${entry.title}\n${entry.firstPrompt}\n${entry.project}`.toLocaleLowerCase();
   return terms.every((term) => haystack.includes(term));
@@ -170,10 +171,9 @@ export function paginateConversationCatalog(
       throw new ExpiredConversationCatalogCursorError();
     }
   } else {
-    const terms = (options.query ?? "").trim().toLocaleLowerCase().split(/\s+/).filter(Boolean);
     const matching = catalog
       .filter((entry) => !options.project || entry.project === options.project)
-      .filter((entry) => matchesQuery(entry, terms))
+      .filter((entry) => matchesQuery(entry, options.query ?? ""))
       .sort((left, right) => right.mtime - left.mtime || left.path.localeCompare(right.path))
       .map((entry) => entry.firstPrompt ? { ...entry, firstPrompt: "" } : entry);
     snapshotId = rememberPagination(matching, options.authorityScope);
