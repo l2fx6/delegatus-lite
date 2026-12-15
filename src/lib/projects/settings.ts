@@ -11,6 +11,7 @@ import { translate, type Locale } from "@/lib/i18n/core";
 import { githubRepositoryOfRemote } from "@/lib/projects/githubRemote";
 import { canonicalProject, projectAliasKeys, projectAliasSnapshot, recordedProjectRemote } from "@/lib/projects/aliases";
 import { assertAgentMemoryMax, validAgentMemoryMax } from "@/lib/runtime/agentMemoryConfig";
+import { validTicketKey } from "@/lib/timeTracking/tickets";
 
 /*
  * Per-project settings (#2187 §4.1, docs/design/merge-policy-and-task-finishing.md).
@@ -89,9 +90,16 @@ interface ProjectSettingsEntry {
       voice relay delivers them. Absent reads as on. */
   bridgeReports?: StoredSwitch;
   reportTelegram?: ReportTelegramChoice;
+  /** Time tracking (docs/design/time-tracking.md §2): whether the project's
+      commits are logged. Absent reads as on. */
+  trackTime?: StoredSwitch;
+  /** The ticket-system project slug its work goes to; absent is learned from the tickets its commits name. */
+  ticketProject?: string;
+  /** The ticket that takes work no other ticket covers. */
+  defaultTicket?: string;
 }
 
-type ProjectSwitchName = "mergeOnReview" | "bridgeReports";
+type ProjectSwitchName = "mergeOnReview" | "bridgeReports" | "trackTime";
 
 export const REPORT_NAME_MAX_CHARS = 60;
 
@@ -100,7 +108,7 @@ interface ProjectSettingsFile {
   projects: Record<string, ProjectSettingsEntry>;
 }
 
-const DEFAULTS: Record<ProjectSwitchName, boolean> = { mergeOnReview: false, bridgeReports: true };
+const DEFAULTS: Record<ProjectSwitchName, boolean> = { mergeOnReview: false, bridgeReports: true, trackTime: true };
 
 const cache = cachedJsonFile(decodeProjects, "projects/settings");
 
@@ -152,6 +160,10 @@ function entryOf(value: unknown): ProjectSettingsEntry | null {
   }
   const telegram = reportTelegramOf((value as Record<string, unknown>).reportTelegram);
   if (telegram) entry.reportTelegram = telegram;
+  const ticketProject = (value as Record<string, unknown>).ticketProject;
+  if (validTicketProject(ticketProject) && ticketProject) entry.ticketProject = ticketProject;
+  const defaultTicket = (value as Record<string, unknown>).defaultTicket;
+  if (validTicketKey(defaultTicket)) entry.defaultTicket = defaultTicket;
   return entry;
 }
 
@@ -350,6 +362,43 @@ function setSwitchLocked(name: ProjectSwitchName, project: string, enabled: bool
  */
 export function setMergeOnReview(project: string, enabled: boolean, changedBy: string, now: string = new Date().toISOString()): MergeOnReviewSetting | null {
   return setSwitch("mergeOnReview", project, enabled, changedBy, now);
+}
+
+/** Whether the project's commits are logged by time tracking; on unless turned off. */
+export function trackTimeSetting(project: string): ProjectSwitchSetting {
+  return switchSetting(project, "trackTime");
+}
+
+export function setTrackTime(project: string, enabled: boolean, changedBy: string, now: string = new Date().toISOString()): ProjectSwitchSetting | null {
+  return setSwitch("trackTime", project, enabled, changedBy, now);
+}
+
+export function validTicketProject(value: unknown): value is string | null {
+  return value === null || (typeof value === "string" && /^[a-z0-9][a-z0-9_-]{0,99}$/.test(value));
+}
+
+/** The project's time-tracking targets: its ticket-system project and default ticket, null when unset. */
+export function projectTimeTargets(project: string): { ticketProject: string | null; defaultTicket: string | null } {
+  const projects = readProjects();
+  const key = project.trim();
+  const entry = projects[canonicalProject(key)] ?? projects[key];
+  return { ticketProject: entry?.ticketProject ?? null, defaultTicket: entry?.defaultTicket ?? null };
+}
+
+/** Set either target; null clears it. False on a refused value or a failed write. */
+export function setProjectTimeTargets(project: string, change: { ticketProject?: string | null; defaultTicket?: string | null }): boolean {
+  if (change.ticketProject !== undefined && !validTicketProject(change.ticketProject)) return false;
+  if (change.defaultTicket !== undefined && change.defaultTicket !== null && !validTicketKey(change.defaultTicket)) return false;
+  return underFileLock(() => {
+    const key = canonicalProject(project.trim());
+    if (!key) return false;
+    const projects: Record<string, ProjectSettingsEntry> = Object.assign(Object.create(null), readProjects());
+    const entry: ProjectSettingsEntry = { ...projects[key] };
+    if (change.ticketProject !== undefined) { if (change.ticketProject) entry.ticketProject = change.ticketProject; else delete entry.ticketProject; }
+    if (change.defaultTicket !== undefined) { if (change.defaultTicket) entry.defaultTicket = change.defaultTicket; else delete entry.defaultTicket; }
+    projects[key] = entry;
+    return writeProjects(projects);
+  }, false);
 }
 
 /** Turn the project's bridge reports on or off (#2146). Null on a failed write. */

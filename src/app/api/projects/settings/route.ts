@@ -8,9 +8,16 @@ import { githubRepositoryOfRemote } from "@/lib/projects/githubRemote";
 import { canonicalProject, recordedProjectRemote } from "@/lib/projects/aliases";
 import {
   bridgeReportsSetting,
+  projectTimeTargets,
   setBridgeReports,
+  setProjectTimeTargets,
+  setTrackTime,
+  trackTimeSetting,
+  validTicketProject,
   type BridgeReportsSetting,
+  type ProjectSwitchSetting,
 } from "@/lib/projects/settings";
+import { validTicketKey } from "@/lib/timeTracking/tickets";
 import { rejectCrossOrigin } from "@/lib/sameOrigin";
 import { recordTeamEvent, teamActor } from "@/lib/team";
 import path from "node:path";
@@ -35,6 +42,10 @@ export interface ProjectSettingsResponse {
   bridgeReports: BridgeReportsSetting;
   /** `<owner>/<repo>` of the project's recorded remote, null without one. */
   github: string | null;
+  /** Time tracking (docs/design/time-tracking.md §2): on unless turned off. */
+  trackTime: ProjectSwitchSetting;
+  ticketProject: string | null;
+  defaultTicket: string | null;
 }
 
 function answer(project: string): ProjectSettingsResponse {
@@ -48,6 +59,8 @@ function answer(project: string): ProjectSettingsResponse {
     agentMemoryMaxBytes: projectAgentMemoryMax(key),
     bridgeReports: bridgeReportsSetting(key),
     github: githubRepositoryOfRemote(recordedProjectRemote(key)),
+    trackTime: trackTimeSetting(key),
+    ...projectTimeTargets(key),
   };
 }
 
@@ -80,11 +93,19 @@ async function workspacePUT(request: NextRequest): Promise<NextResponse> {
   const memory = record?.agentMemoryMaxBytes;
   const name = record?.name;
   const archived = record?.archived;
+  const trackTime = record?.trackTime;
+  const ticketProject = record?.ticketProject;
+  const defaultTicket = record?.defaultTicket;
+  const timeOk = (trackTime === undefined || typeof trackTime === "boolean")
+    && (ticketProject === undefined || ticketProject === "" || validTicketProject(ticketProject))
+    && (defaultTicket === undefined || defaultTicket === null || defaultTicket === "" || validTicketKey(defaultTicket));
   if (!validAgentMemoryMax(memory)) return NextResponse.json({ error: "INVALID_REQUEST", message: "agentMemoryMaxBytes must be null or integer bytes from 1 GiB through 1 TiB" }, { status: 400, headers });
   const shapeOk = (name === undefined || validProjectName(name))
     && (archived === undefined || typeof archived === "boolean")
     && (bridge === undefined || typeof bridge === "boolean")
-    && (name !== undefined || archived !== undefined || bridge !== undefined || memory !== undefined);
+    && timeOk
+    && (name !== undefined || archived !== undefined || bridge !== undefined || memory !== undefined
+      || trackTime !== undefined || ticketProject !== undefined || defaultTicket !== undefined);
   if (!project || project.length > 256 || !shapeOk) {
     return NextResponse.json({ error: "INVALID_REQUEST", message: "project and a valid setting are required; name must be 1-80 characters or null, archived must be boolean" }, { status: 400, headers });
   }
@@ -102,6 +123,17 @@ async function workspacePUT(request: NextRequest): Promise<NextResponse> {
     const scope = requestWorkspaceScope(request);
     if (!requireOperatorAuthority(request).ok || (scope && (!scope.canAct(project) || !["owner", "manager"].includes(scope.access(project))))) {
       return NextResponse.json({ error: "project access changed", code: "workspace_denied" }, { status: 403, headers });
+    }
+  }
+  if (trackTime !== undefined || ticketProject !== undefined || defaultTicket !== undefined) {
+    const authority = requireOperatorAuthority(request);
+    if (!authority.ok) return NextResponse.json({ error: authority.error, code: "operator_only" }, { status: authority.status, headers });
+    const targets: { ticketProject?: string | null; defaultTicket?: string | null } = {};
+    if (ticketProject !== undefined) targets.ticketProject = (ticketProject as string | null) || null;
+    if (defaultTicket !== undefined) targets.defaultTicket = (defaultTicket as string | null) || null;
+    if ((typeof trackTime === "boolean" && !setTrackTime(project, trackTime, "operator"))
+      || (Object.keys(targets).length && !setProjectTimeTargets(project, targets))) {
+      return NextResponse.json({ error: "INTERNAL_ERROR", message: "could not persist the setting" }, { status: 500, headers });
     }
   }
   if (memory !== undefined) {
