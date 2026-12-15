@@ -31,12 +31,11 @@ import { GET as seatGet, POST as seatPost } from "./route";
  * The binding half — that the MCP tools actually forward that capability — is
  * proven in `src/lib/mcp/orchestratorTools.test.ts`.
  *
- * ROTATION is the deliberate exception (#1402), and the route itself is what
- * proves it here: the identical request that the seat route refuses as an agent
- * reaches the rotation command, which answers on its own terms.
- * The accepted end-to-end rotation, with the caller attributed, lives in
- * `src/lib/orchestrator/rotationAuthority.test.ts` — this file must not run a
- * real spawn.
+ * ROTATION admits one agent the seat route does not (#1402, narrowed by
+ * DLG-12): the seat it would replace. Any other agent is refused by the
+ * rotation command, as here. Every admitted and refused rotation caller,
+ * end to end, lives in `src/lib/orchestrator/rotationAuthority.test.ts` —
+ * this file must not run a real spawn.
  */
 
 let sandbox = "";
@@ -97,16 +96,17 @@ test("a capability-presenting agent is refused DESIGNATION at the seat route, an
   expect(pending).toBeNull();
 });
 
-test("REGRESSION (#1402): the same agent request is ADMITTED by the rotation route, which answers about the seat whoever asked", async () => {
+test("DLG-12: the same agent request is refused by the rotation route too, because it does not hold the project's seat", async () => {
   const rotate = await rotatePost(agentRequest("/api/orchestrator/rotate", {
     project: "proj-a",
+    mandate: "mine now",
     clientRequestId: "req_00000002",
   }));
 
-  /* Not 403 and not the operator-only sentence: nothing is designated for this
-     project, so the rotation command's own refusal is what comes back. */
-  expect(rotate.status).toBe(409);
-  expect(await rotate.json()).toMatchObject({ code: "no_incumbent" });
+  /* Not the operator-only sentence: rotation still names the agent, and
+     refuses it because it is not the seat it would replace. */
+  expect(rotate.status).toBe(403);
+  expect(await rotate.json()).toMatchObject({ code: "rotation_not_seat", triggeredBy: { kind: "agent", conversationId: "conversation_worker" } });
 
   const { active, pending } = orchestratorSeatFor("proj-a");
   expect(active).toBeNull();

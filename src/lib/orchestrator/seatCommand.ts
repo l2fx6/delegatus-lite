@@ -19,7 +19,7 @@ import { validExplicitProject } from "@/lib/accounts/migration/contracts";
 import { agentRegistry, identityMaterializationFence } from "@/lib/agent/registry";
 import { ensureOperatorSpawnCapability } from "@/lib/agent/operatorCapability";
 import { defaultModelFor, normalizeClaudeLaunchModel } from "@/lib/agent/models";
-import { internalServiceHeaders, rotationActor, type ViewerActor } from "@/lib/agent/operatorAuthority";
+import { internalServiceHeaders, requireOperatorAuthority, rotationActor, type ViewerActor } from "@/lib/agent/operatorAuthority";
 import { VIEWER_SPAWN_CAPABILITY_HEADER } from "@/lib/agent/spawnPolicy";
 import { startDeferredSpawnWork } from "@/lib/agent/spawnDeferral";
 import { deliverConversationMessage } from "@/lib/delivery";
@@ -1545,14 +1545,66 @@ const HANDOFF_NOTES_CAP = 2_000;
  *
  * Cross-origin rejection stays in the route, ahead of this: it is the perimeter.
  * Automatic-update admission can also defer fresh agent launches.
+ *
+ * Who may rotate (DLG-12): a rotation launches a seat with manager authority
+ * and the operator's own MCP servers, on a mandate the caller may write. So a
+ * caller that names no conversation must prove it is the operator with the
+ * credentials seat designation asks for (`requireOperatorAuthority`), and a
+ * caller that names one must be the seat it would replace
+ * ({@link rotationAgentRefusal}). The seat tick's own rotations call
+ * {@link executeOrchestratorRotation} in-process and never reach this.
  */
-export function handleOrchestratorRotationRequest(
+export async function handleOrchestratorRotationRequest(
   request: Pick<NextRequest, "headers">,
   rawBody: Record<string, unknown>,
   dependencies: SeatCommandDependencies = activeSeatCommandDependencies(),
   admission?: SeatLaunchAdmission,
 ): Promise<SeatCommandResult> {
-  return executeOrchestratorRotation(rawBody, dependencies, rotationActor(request), admission);
+  const actor = rotationActor(request);
+  if (actor.kind === "operator") {
+    const operator = requireOperatorAuthority(request);
+    if (!operator.ok) {
+      return { status: operator.status, body: { error: operator.error, code: "rotation_not_authorized", admission: "refused" } };
+    }
+  }
+  return executeOrchestratorRotation(rawBody, dependencies, actor, admission);
+}
+
+/**
+ * An agent rotates only the seat it holds (DLG-12). Any other agent — a
+ * worker, a replaced seat, another project's seat — is refused before
+ * anything is written, so no mandate or handoff note of its own reaches a
+ * successor. Work for another project goes to that project's seat
+ * (`send_message_to_orchestrator`), which can rotate itself.
+ *
+ * A retry of a rotation the caller started is still its own: once the
+ * successor is active the caller no longer holds the seat, and the replay is
+ * admitted only when the active seat's intent carries this request id and was
+ * recorded as triggered by this caller.
+ */
+function rotationAgentRefusal(
+  actor: ViewerActor | null,
+  incumbent: OrchestratorSeat | null,
+  clientRequestId: string,
+): SeatCommandResult | null {
+  if (actor?.kind !== "agent" || !actor.conversationId) return null;
+  const canonical = (id: string) => {
+    try { return agentRegistry().canonicalConversationId(id as `conversation_${string}`); }
+    catch { return id; }
+  };
+  const caller = canonical(actor.conversationId);
+  if (incumbent?.conversationId && canonical(incumbent.conversationId) === caller) return null;
+  const recordedBy = incumbent?.triggeredBy?.conversationId;
+  if (incumbent && incumbent.intent.clientRequestId === clientRequestId && recordedBy && canonical(recordedBy) === caller) return null;
+  return {
+    status: 403,
+    body: {
+      error: "only this project's designated orchestrator seat, the operator or Delegatus itself may rotate the seat; ask the seat (send_message_to_orchestrator) or the operator",
+      code: "rotation_not_seat",
+      admission: "refused",
+      triggeredBy: { kind: actor.kind, conversationId: actor.conversationId, seatEpoch: null },
+    },
+  };
 }
 
 let seatCommandDependenciesForTests: SeatCommandDependencies | null = null;
@@ -1664,6 +1716,10 @@ async function runOrchestratorRotation(
   const reconciliation = reconcilePendingSeatIntent(project, dependencies, 0, retryingSqliteRequestId);
   if (reconciliation) await reconciliation;
   const incumbent = orchestratorSeatFor(project).active;
+  /* Read after the repairs above, so the seat the caller is judged against
+     is the one this rotation would replace. */
+  const agentRefusal = rotationAgentRefusal(actor, incumbent, clientRequestId);
+  if (agentRefusal) return { ...agentRefusal, body: { ...agentRefusal.body, ...rollbackReport } };
   if (!incumbent?.conversationId) {
     return {
       status: 409,

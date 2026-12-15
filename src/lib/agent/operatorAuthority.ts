@@ -120,16 +120,24 @@ export interface ViewerActor {
  *
  * Nobody ever configured that ban. The operator's rule is that a control is a
  * CAPABILITY: their word is the trigger, and whoever acts on it must be able to
- * execute through the first-class tool. So rotation asks only who the caller is —
- * this function BANS NOBODY and cannot refuse. Its answer is attribution: the
- * rotation record carries the actor kind and the triggering conversation, so a
- * rotation nobody can be stopped from performing is still a rotation everybody can
- * see the author of.
+ * execute through the first-class tool. So this function asks only who the caller
+ * is and cannot refuse. Its answer is attribution: the rotation record carries the
+ * actor kind and the triggering conversation.
  *
- * The perimeter is unchanged and is not this function's job: `rejectCrossOrigin`
- * runs first in the route, exactly as it does for every other authority decision
- * here. Because the tool holds no second copy of the rule — it posts to the route
- * and inherits whatever the route decides — the two surfaces cannot drift again.
+ * Who is ADMITTED is decided by the rotation command with this answer
+ * (`handleOrchestratorRotationRequest`, DLG-12): a rotation launches a seat with
+ * manager authority and the operator's MCP servers on a mandate the caller may
+ * write, so "bans nobody" let any worker seat an orchestrator on its own
+ * instructions. Now an `agent` is admitted only when it holds the seat it would
+ * replace, and an `operator` (no conversation named) only with the credentials
+ * `requireOperatorAuthority` asks for. The seat the operator told to rotate still
+ * does it through the tool; Delegatus's own rotations run in-process.
+ *
+ * The perimeter is unchanged: `rejectCrossOrigin` runs first in the route. The
+ * tool holds no second copy of the route's rule — it posts to the route and
+ * inherits whatever the route decides; it adds one check of its own only for a
+ * session that posts no capability, which the route could not tell apart from
+ * the operator.
  */
 export function rotationActor(request: Pick<NextRequest, "headers">): ViewerActor {
   const conversationId = callerConversationId(request);
