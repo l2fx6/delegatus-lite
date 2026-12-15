@@ -18,9 +18,10 @@ import type { ApiError } from "@/lib/types";
    auto-rotation is enabled. The advisory remains a read.
 
    Authority lives there too, in ONE contract this route and the
-   `rotate_orchestrator` MCP tool share (#1402): the tool posts here, so
-   whatever actor reaches this route rotates, whichever surface it came from.
-   The contract bans nobody and names everybody — cross-origin is still refused
+   `rotate_orchestrator` MCP tool share (#1402): the tool posts here, so the
+   same actor gets the same answer whichever surface it came from. The contract
+   names everybody and admits the project's designated seat and the verified
+   operator (DLG-12); any other agent is refused. Cross-origin is refused
    below, because that is the perimeter and not an actor rule. */
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";

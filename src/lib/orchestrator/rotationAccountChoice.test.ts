@@ -5,6 +5,8 @@ import path from "node:path";
 
 import { NextRequest } from "next/server";
 
+import { soloBrowserSession } from "@/lib/agent/operatorSession";
+
 /**
  * THE ROTATION THE BINDING REFUSED (operator report, 2026-09-10).
  *
@@ -247,7 +249,9 @@ function dependencies(): { asks: SpawnAsk[]; resolved: string[] } {
 async function rotate(body: Record<string, unknown>): Promise<{ status: number; body: Record<string, unknown> }> {
   const response = await fetch(new URL("/api/orchestrator/rotate", origin), {
     method: "POST",
-    headers: { "content-type": "application/json", origin },
+    /* The operator's browser: rotation asks for a verified operator session
+       when the caller names no conversation (DLG-12). */
+    headers: { "content-type": "application/json", origin, cookie: `llv_operator=${soloBrowserSession()}` },
     body: JSON.stringify({ project: PROJECT, ...body }),
   });
   return { status: response.status, body: await response.json() as Record<string, unknown> };

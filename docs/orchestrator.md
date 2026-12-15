@@ -179,16 +179,25 @@ stay linked, and the successor's header links back. The mandate lands in the
 feed as a single folded **Mandate** card with the delivery's line count, and a
 rotation handoff as its second section.
 
-`rotate_orchestrator` performs the same rotation from any session, including
-the seat rotating itself when you say so from a phone, because the tool and
-`POST /api/orchestrator/rotate` share one authority contract: whatever actor
-reaches one reaches the other. What replaces a prohibition is a name. Every
+`rotate_orchestrator` performs the same rotation from your own session and
+from the seat itself, for example when you tell it to rotate from a phone,
+because the tool and `POST /api/orchestrator/rotate` share one authority
+contract. A rotation seats a new orchestrator on the mandate the caller
+writes, so only the project's designated seat, you and Delegatus itself
+(auto-rotation, login recovery, host recovery) may rotate. Any other agent,
+including another project's seat, a replaced seat or the seat's parallel
+self, is refused with `rotation_not_seat` (`deputy_cannot_rotate` for the
+parallel self) and nothing is written. A request that names no agent and
+carries no session or operator token is refused with
+`rotation_not_authorized`. Every
 rotation records who triggered it (operator or agent, the triggering
-conversation and the seat epoch it held) on the successor's designation and on
+conversation and the seat epoch it held; a rotation from your own session
+records as the operator) on the successor's designation and on
 the predecessor's revocation, so the lineage `get_orchestrator` reports carries
 both which seat replaced which and on whose word. Retrying the same idempotency
 key replays that record verbatim, so the name it answers with is always the one
-the rotation was recorded under, whoever sends the retry.
+the rotation was recorded under; an agent may retry only a rotation it
+started.
 
 ## What lives where
 
