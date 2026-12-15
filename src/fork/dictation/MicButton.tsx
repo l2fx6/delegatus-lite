@@ -1,9 +1,10 @@
 "use client";
 
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 
 import { Hint } from "@/components/Hint";
 import { Loader2, Mic, Sparkle, Square, X } from "@/components/icons";
+import { useIsMobile } from "@/hooks/useIsMobile";
 import type { UseComposerReturn } from "@/hooks/useComposer";
 import { useLocale } from "@/lib/i18n";
 import type { MessageKey } from "@/lib/i18n/core";
@@ -27,6 +28,16 @@ export function insertDictated(draft: string, spoken: string, start: number, end
   const tail = after && !/^\s/u.test(after) ? " " : "";
   const text = before + lead + spoken + tail + after;
   return { text, caret: before.length + lead.length + spoken.length };
+}
+
+/** Where the spoken text goes: the operator's caret or selection once they
+    have put one in the field, else the end of the draft. A field nobody has
+    clicked or typed into reports its caret at 0, which is not a place anyone
+    chose. */
+export function dictationRange(draft: string, chosen: { start: number; end: number } | null): { start: number; end: number } {
+  if (!chosen) return { start: draft.length, end: draft.length };
+  const clamp = (at: number) => Math.max(0, Math.min(at, draft.length));
+  return { start: clamp(Math.min(chosen.start, chosen.end)), end: clamp(Math.max(chosen.start, chosen.end)) };
 }
 
 /* The Haiku pass is the operator's choice per browser, on until turned off.
@@ -72,19 +83,42 @@ export function ForkMicButton({ composer, disabled, buttonClassName }: {
   buttonClassName: string;
 }) {
   const { t } = useLocale();
+  const phone = useIsMobile();
   const { setText, textRef, inputRef, setStatus } = composer;
 
   const polish = useSyncExternalStore(subscribePolish, readPolish, () => true);
+  const polishNote = useCallback((on: boolean) => t(on ? "fork.dictation.polish.on" : "fork.dictation.polish.off"), [t]);
+  const polishStatus = useCallback((on: boolean) => t(on ? "fork.dictation.polish.statusOn" : "fork.dictation.polish.statusOff"), [t]);
+
+  /* Whether the operator has put the caret in the field themselves: a press
+     on it or a key in it. Focus alone does not count, since the composer
+     focuses its field without the caret going anywhere. */
+  const chosenField = useRef<HTMLTextAreaElement | null>(null);
+  const fieldNode = composer.autosize.field;
+  useEffect(() => {
+    if (!fieldNode) return;
+    const mark = () => { chosenField.current = fieldNode; };
+    /* Follow the actual field, including a composer moved into another
+       document. A replacement field starts without a chosen caret. */
+    fieldNode.addEventListener("pointerdown", mark, true);
+    fieldNode.addEventListener("keydown", mark, true);
+    return () => {
+      fieldNode.removeEventListener("pointerdown", mark, true);
+      fieldNode.removeEventListener("keydown", mark, true);
+    };
+  }, [fieldNode]);
 
   const onText = useCallback((spoken: string, { unpolished }: { unpolished: boolean }) => {
     const field = inputRef.current;
     const draft = textRef.current;
-    const start = field?.selectionStart ?? draft.length;
-    const end = field?.selectionEnd ?? draft.length;
-    const { text, caret } = insertDictated(draft, spoken, start, end);
+    const chosen = field && chosenField.current === field ? { start: field.selectionStart, end: field.selectionEnd } : null;
+    const range = dictationRange(draft, chosen);
+    const { text, caret } = insertDictated(draft, spoken, range.start, range.end);
     setText(text);
     if (field) {
       field.focus();
+      /* The next phrase follows this one. */
+      chosenField.current = field;
       requestAnimationFrame(() => field.setSelectionRange(caret, caret));
     }
     if (unpolished) setStatus({ kind: "info", text: t("fork.dictation.unpolished") });
@@ -97,56 +131,85 @@ export function ForkMicButton({ composer, disabled, buttonClassName }: {
     if (error) setStatus({ kind: "err", text: t(ERROR_KEY[error]) });
   }, [error, setStatus, t]);
 
+  /* A phone has no hover to read the tidy toggle's hint from, so while it
+     records the status line says what the toggle does and where it stands. */
+  useEffect(() => {
+    if (phone && phase === "recording") setStatus({ kind: "info", text: polishStatus(polish) });
+  }, [phone, phase, polish, polishStatus, setStatus]);
+
+  const drop = useCallback(() => {
+    setStatus(null);
+    cancel();
+  }, [cancel, setStatus]);
+
   /* Esc while recording drops the take, wherever the focus is. */
   useEffect(() => {
     if (phase !== "recording") return;
     const onKey = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        cancel();
+        drop();
       }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [phase, cancel]);
+  }, [phase, drop]);
 
   /* The colour is a class of its own: `text-muted` sorts after `text-accent`
      in the stylesheet, so a button carrying both draws muted. */
-  const ghostShape = `composer-ghost inline-flex shrink-0 items-center justify-center rounded-control hover:bg-sunken hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 disabled:opacity-40 ${buttonClassName}`;
-  const ghost = `${ghostShape} text-muted`;
+  const ghostShape = `composer-ghost inline-flex shrink-0 items-center justify-center rounded-control hover:bg-sunken hover:text-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/40 ${buttonClassName}`;
+  const ghost = `${ghostShape} text-muted disabled:opacity-40`;
+  const height = phone ? "h-11" : "h-8";
 
   if (phase === "recording") {
     return (
       <span data-fork-dictation="recording" className="inline-flex shrink-0 items-center gap-0.5">
         <Hint label={t("mic.cancel")}>
-          <button type="button" aria-label={t("mic.cancel")} onClick={cancel} className={ghost}>
+          <button type="button" aria-label={t("mic.cancel")} onClick={drop} className={ghost}>
             <X className="h-4 w-4" aria-hidden />
           </button>
         </Hint>
-        <Hint label={t(polish ? "fork.dictation.polish.on" : "fork.dictation.polish.off")}>
+        <Hint label={polishNote(polish)} wrap>
           <button
             type="button"
             aria-label={t("fork.dictation.polish.toggle")}
             aria-pressed={polish}
             data-fork-dictation-polish={polish ? "on" : "off"}
-            onClick={() => writePolish(!polish)}
+            /* Touch can retain both :hover and :active after a tap. The state
+               owns the glyph and wash on a phone, even while those match. */
+            style={phone ? { color: polish ? "var(--color-accent)" : "var(--color-muted)", backgroundColor: "transparent" } : undefined}
+            onClick={() => {
+              writePolish(!polish);
+              setStatus({ kind: "info", text: polishStatus(!polish) });
+            }}
             className={`${ghostShape} ${polish ? "text-accent" : "text-muted"}`}
           >
             <Sparkle className="h-4 w-4" fill={polish ? "currentColor" : "none"} aria-hidden />
           </button>
         </Hint>
         <Hint label={t("mic.stopRecognize")}>
+          {/* The fill's text is the canvas colour: white on the dark theme's
+              light red reads under 3:1, the canvas reads 6.5:1 there and 5:1
+              on the light theme's red. */}
           <button
             type="button"
             aria-label={t("mic.stopRecognize")}
-            onClick={() => void stop()}
-            className="press-scale inline-flex h-8 shrink-0 items-center gap-1.5 rounded-control border border-danger bg-danger px-2 text-caption font-semibold tabular-nums text-white hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/50"
+            data-fork-dictation-stop
+            onClick={() => {
+              setStatus(null);
+              void stop();
+            }}
+            className={`press-scale inline-flex ${height} shrink-0 items-center gap-1.5 rounded-control border border-danger bg-danger px-2 text-caption font-semibold tabular-nums text-canvas focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-danger/50`}
           >
-            <span
-              aria-hidden
-              className="h-2 w-2 rounded-full bg-white transition-transform duration-75"
-              style={{ transform: `scale(${1 + dictation.level * 0.9})` }}
-            />
+            {/* The loudness dot grows inside a box of its own, so it never
+                reaches the fill's edge or the digits. */}
+            <span aria-hidden className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+              <span
+                data-fork-dictation-level
+                className="h-2 w-2 rounded-full bg-current transition-transform duration-75"
+                style={{ transform: `scale(${1 + Math.min(1, dictation.level) * 0.75})` }}
+              />
+            </span>
             {clock(dictation.elapsedMs)}
             <Square className="h-3 w-3" fill="currentColor" aria-hidden />
           </button>
@@ -155,23 +218,42 @@ export function ForkMicButton({ composer, disabled, buttonClassName }: {
     );
   }
 
-  const working = phase === "starting" || phase === "transcribing";
-  const label = phase === "transcribing" ? t("mic.recognizing") : phase === "starting" ? t("mic.connecting") : t(polish ? "fork.dictation.hintPolish" : "fork.dictation.hint");
+  if (phase === "transcribing") {
+    /* Said in words beside an accent spinner: the phrase is not in the field yet. */
+    const label = t("mic.recognizing");
+    return (
+      <span
+        role="status"
+        data-fork-dictation="transcribing"
+        aria-busy="true"
+        aria-label={label}
+        className={`inline-flex ${height} shrink-0 items-center gap-1.5 px-2 text-caption font-semibold text-accent`}
+      >
+        <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
+        <span>{label}</span>
+      </span>
+    );
+  }
+
+  const starting = phase === "starting";
+  const label = starting ? t("mic.connecting") : t(polish ? "fork.dictation.hintPolish" : "fork.dictation.hint");
   return (
-    <Hint label={label}>
+    <Hint label={label} wrap>
       <button
         type="button"
         data-fork-dictation={phase}
-        aria-label={working ? label : t("mic.dictate")}
-        aria-busy={working || undefined}
-        disabled={disabled || working}
+        /* The dark theme's muted ghost rule leaves a connecting microphone its accent. */
+        data-mic-phase={starting ? "starting" : undefined}
+        aria-label={starting ? label : t("mic.dictate")}
+        aria-busy={starting || undefined}
+        disabled={disabled || starting}
         onClick={() => {
           setStatus(null);
           void start();
         }}
-        className={ghost}
+        className={starting ? `${ghostShape} text-accent` : ghost}
       >
-        {working ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Mic className="h-4 w-4" aria-hidden />}
+        {starting ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden /> : <Mic className="h-4 w-4" aria-hidden />}
       </button>
     </Hint>
   );

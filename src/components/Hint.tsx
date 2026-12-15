@@ -8,6 +8,8 @@ import { TooltipBubble } from "@/components/TooltipBubble";
 export const SHOW_DELAY_MS = 150;
 /** The hint's bubble, for a surface that shows one without wrapping a control in `Hint`. */
 export const HINT_BUBBLE_CLASS = "hint-bubble whitespace-nowrap rounded-[7px] bg-primary px-2 py-1 text-[10.5px] font-semibold text-white shadow-1";
+/** The same bubble for a sentence or two: it wraps at 20rem, and never wider than the window. */
+export const HINT_WRAP_BUBBLE_CLASS = "hint-bubble w-max max-w-[min(20rem,calc(100vw-16px))] whitespace-normal rounded-[7px] bg-primary px-2 py-1 text-[10.5px] font-semibold leading-snug text-white shadow-1";
 
 /** Why the bubble is up, and whether the operator has already answered it. */
 interface HintState {
@@ -103,11 +105,14 @@ export function Hint({
   label,
   side = "top",
   align = "center",
+  wrap = false,
   children,
 }: {
   label: string;
   side?: "top" | "bottom";
   align?: "center" | "left" | "right";
+  /** A label longer than a few words: the bubble wraps instead of running out of the window. */
+  wrap?: boolean;
   children: ReactNode;
 }) {
   const anchorRef = useRef<HTMLSpanElement>(null);
@@ -197,7 +202,7 @@ export function Hint({
           anchorRef={anchorRef}
           side={side}
           align={align}
-          className={HINT_BUBBLE_CLASS}
+          className={wrap ? HINT_WRAP_BUBBLE_CLASS : HINT_BUBBLE_CLASS}
         >
           {label}
         </TooltipBubble>

@@ -26,7 +26,8 @@ type ConversationWindowCase = "voice-dictation";
    gives Chromium a synthetic microphone and answers `/api/transcribe` from
    its own fixture server, so the take this composer posts is the real WAV the
    hook encodes. The draft is there so the driver can put the caret inside it
-   and show where the spoken text lands. */
+   and show where the spoken text lands. A reload restores the untouched draft;
+   caret and selection cases use the real field, with no fixture insertion code. */
 const VOICE_DRAFT: Record<Locale, string> = {
   en: "Please review the release notes.",
   uk: "Перегляньте нотатки до релізу.",

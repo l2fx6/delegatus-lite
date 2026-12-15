@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { insertDictated } from "./MicButton";
+import { dictationRange, insertDictated } from "./MicButton";
 import { tidyTranscript } from "./tidy";
 import { encodeWav, isWav, resample, WHISPER_RATE } from "./wav";
 import { acceptPolished, polishPrompt, polishTranscript } from "./polish";
@@ -78,6 +78,18 @@ describe("language", () => {
   });
 });
 
+describe("dictationRange", () => {
+  test("an untouched draft appends, while an explicit zero remains zero", () => {
+    expect(dictationRange("draft", null)).toEqual({ start: 5, end: 5 });
+    expect(dictationRange("draft", { start: 0, end: 0 })).toEqual({ start: 0, end: 0 });
+    expect(dictationRange("", null)).toEqual({ start: 0, end: 0 });
+  });
+  test("a selection is ordered and bounded by the current draft", () => {
+    expect(dictationRange("draft", { start: 4, end: 1 })).toEqual({ start: 1, end: 4 });
+    expect(dictationRange("draft", { start: -2, end: 20 })).toEqual({ start: 0, end: 5 });
+  });
+});
+
 describe("insertDictated", () => {
   test("appends to the draft with one space and puts the caret after it", () => {
     expect(insertDictated("Привіт", "як справи", 6, 6)).toEqual({ text: "Привіт як справи", caret: 16 });
@@ -92,8 +104,8 @@ describe("insertDictated", () => {
 
 describe("whisperConfig", () => {
   test("defaults to the q5 turbo model in the cache and a five-minute unload", () => {
-    const config = whisperConfig({ PATH: "/usr/bin" }, "/home/op");
-    expect(config.model).toBe(`/home/op/.cache/delegatus-lite/whisper/${DEFAULT_MODEL_FILE}`);
+    const config = whisperConfig({ PATH: "/usr/bin" }, "/fixture-home");
+    expect(config.model).toBe(`/fixture-home/.cache/delegatus-lite/whisper/${DEFAULT_MODEL_FILE}`);
     expect(config.idleMs).toBe(300_000);
     expect(config.language).toBe("auto");
     expect(config.prompt).toBe(DEFAULT_PROMPT);
@@ -106,7 +118,7 @@ describe("whisperConfig", () => {
       DELEGATUS_WHISPER_IDLE_MS: "abc",
       DELEGATUS_WHISPER_PROMPT: " Delegatus ",
       DELEGATUS_WHISPER_BIN_DIR: "/opt/w",
-    }, "/home/op");
+    }, "/fixture-home");
     expect(config.model).toBe("/m.bin");
     expect(config.idleMs).toBe(300_000);
     expect(config.prompt).toBe("Delegatus");
@@ -114,11 +126,11 @@ describe("whisperConfig", () => {
   });
 
   test("an empty prompt turns the primer off", () => {
-    expect(whisperConfig({ DELEGATUS_WHISPER_PROMPT: "" }, "/home/op").prompt).toBe("");
+    expect(whisperConfig({ DELEGATUS_WHISPER_PROMPT: "" }, "/fixture-home").prompt).toBe("");
   });
 
   test("reads the LLV_ spelling the launcher folds DELEGATUS_ into", () => {
-    expect(whisperConfig({ LLV_WHISPER_MODEL: "/folded.bin" }, "/home/op").model).toBe("/folded.bin");
+    expect(whisperConfig({ LLV_WHISPER_MODEL: "/folded.bin" }, "/fixture-home").model).toBe("/folded.bin");
   });
 
   test("finds no binary in an empty search path", () => {

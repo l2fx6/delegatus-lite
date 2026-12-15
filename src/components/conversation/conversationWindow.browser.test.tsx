@@ -2,7 +2,7 @@ import { describe, expect } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { LaunchOptions } from "playwright-core";
+import type { LaunchOptions, Locator } from "playwright-core";
 
 import { translate, type Locale } from "@/lib/i18n";
 import { browserCase, caseChromium as chromium, openFixture, serveEvidenceFixture } from "@/components/kanban/issue1695BrowserHarness";
@@ -77,144 +77,204 @@ async function readTake(request: Request): Promise<TranscribePost> {
   };
 }
 
-describe("voice dictation in the composer (fork, docs/fork/dictation.md)", () => {
-  browserTest("idle, recording with its timer, the tidy toggle, transcribing, insertion at the caret and cancel, in en and uk, light and dark, desktop and phone", async () => {
+describe("voice dictation in the production composer", () => {
+  browserTest("voice states, insertion intentions and actual touch feedback across locales, themes and widths", async () => {
     const out = evidenceDir("voice-dictation");
     const work = fs.mkdtempSync(path.join(os.tmpdir(), "voice-dictation-"));
-    let spoken = "";
-    let warms = 0;
+    let response: { text?: string; polished?: boolean; unavailable?: string } = {};
+    let status = 200;
     const posts: TranscribePost[] = [];
-    /* Each take's answer waits for the driver, so the transcribing state stays on screen to be framed. */
     let release: (() => void) | null = null;
     const served = await serveEvidenceFixture(work, FIXTURE, {
       "/api/transcribe": async (request: Request) => {
-        if (new URL(request.url).searchParams.get("warm") === "1") {
-          warms++;
-          return Response.json({ text: "" });
-        }
+        if (new URL(request.url).searchParams.get("warm") === "1") return Response.json({ text: "" });
         posts.push(await readTake(request));
         await new Promise<void>((resolve) => { release = resolve; });
         release = null;
-        return Response.json({ text: spoken });
+        return Response.json(response, { status });
       },
     });
     const browser = await chromium.launch(LAUNCH);
-    const frames: { file: string; lang: Locale; theme: string; view: string; state: string }[] = [];
+    const frames: object[] = [];
+    const metrics: object[] = [];
     try {
       for (const lang of ["en", "uk"] as const) for (const theme of ["light", "dark"] as const) for (const view of [
-        { name: "desktop", width: 1000, height: 520, touch: false },
-        { name: "phone", width: 390, height: 844, touch: true },
+        { width: 1440, height: 900, touch: false },
+        { width: 1000, height: 700, touch: false },
+        { width: 700, height: 800, touch: false },
+        { width: 390, height: 844, touch: true },
       ]) {
         const voice = VOICE[lang];
-        spoken = voice.spoken;
-        warms = 0;
+        response = { text: voice.spoken };
+        status = 200;
         posts.length = 0;
-        const { context, page, pageErrors } = await openFixture(browser, `${served.base}?case=voice-dictation&lang=${lang}`, { width: view.width, height: view.height }, theme, lang, "no-preference", view.touch);
+        const { context, page, pageErrors } = await openFixture(browser, `${served.base}?case=voice-dictation&lang=${lang}`, view, theme, lang, "reduce", view.touch, 1, new Date("2026-12-15T12:00:00Z"));
+        const act = (control: Locator) => view.touch ? control.tap() : control.click();
+        let sequence = 0;
         const shot = async (state: string) => {
-          await page.mouse.move(1, 1);
-          const file = `${lang}-${theme}-${view.name}-${String(frames.filter((frame) => frame.lang === lang && frame.theme === theme && frame.view === view.name).length + 1)}-${state}.png`;
+          // Keep the real post-tap pointer state, including any sticky :hover.
+          const file = `${lang}-${theme}-w${view.width}-${++sequence}-${state}.png`;
+          const measured = await page.evaluate(() => {
+            const box = (el: Element) => {
+              const b = el.getBoundingClientRect();
+              return { x: b.x, y: b.y, w: b.width, h: b.height, right: b.right, bottom: b.bottom };
+            };
+            const textBoxes = (el: Element) => {
+              const range = document.createRange(); range.selectNodeContents(el);
+              return Array.from(range.getClientRects()).map(r => ({ x: r.x, y: r.y, right: r.right, bottom: r.bottom }));
+            };
+            const contrast = (fg: string, bg: string) => {
+              const lum = (color: string) => {
+                const rgb = color.match(/[\d.]+/g)!.slice(0, 3).map(Number).map(c => { c /= 255; return c <= .04045 ? c / 12.92 : ((c + .055) / 1.055) ** 2.4; });
+                return rgb[0]! * .2126 + rgb[1]! * .7152 + rgb[2]! * .0722;
+              };
+              const a = lum(fg), b = lum(bg); return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+            };
+            const effectiveBackground = (el: Element): string => {
+              const color = getComputedStyle(el).backgroundColor;
+              return color === "rgba(0, 0, 0, 0)" && el.parentElement ? effectiveBackground(el.parentElement) : color;
+            };
+            // Contrast is measured after the control's opacity composites over
+            // its surface: a hover fade can fail while raw CSS colours pass.
+            const visibleContrast = (el: Element) => {
+              const style = getComputedStyle(el);
+              const behind = el.parentElement ? effectiveBackground(el.parentElement) : "rgb(255, 255, 255)";
+              const opacity = Number(style.opacity);
+              const blend = (color: string) => {
+                const rgb = color.match(/[\d.]+/g)!.slice(0, 3).map(Number);
+                const base = behind.match(/[\d.]+/g)!.slice(0, 3).map(Number);
+                return `rgb(${rgb.map((c, i) => c * opacity + base[i]! * (1 - opacity)).join(",")})`;
+              };
+              return contrast(blend(style.color), blend(effectiveBackground(el)));
+            };
+            const controls = Array.from(document.querySelectorAll("[data-fork-dictation] button, button[data-fork-dictation]")).map(el => ({ label: el.getAttribute("aria-label"), ...box(el) }));
+            const tips = Array.from(document.querySelectorAll('[role="tooltip"]')).map(el => ({ ...box(el), text: el.textContent, ranges: textBoxes(el) }));
+            const stop = document.querySelector("[data-fork-dictation-stop]");
+            const busy = document.querySelector('[data-fork-dictation="transcribing"]');
+            const toggle = document.querySelector("[data-fork-dictation-polish]");
+            const notice = document.querySelector('[data-testid="composer-status"]');
+            return {
+              width: innerWidth, height: innerHeight, docWidth: document.documentElement.scrollWidth, controls, tips,
+              timerContrast: stop ? visibleContrast(stop) : null,
+              spinnerContrast: busy ? visibleContrast(busy) : null,
+              toggle: toggle ? { color: getComputedStyle(toggle).color, background: getComputedStyle(toggle).backgroundColor, pressed: toggle.getAttribute("aria-pressed") } : null,
+              notice: notice ? { text: notice.textContent, ...box(notice), ranges: textBoxes(notice) } : null,
+            };
+          });
+          expect(measured.docWidth).toBeLessThanOrEqual(view.width);
+          for (const tip of measured.tips) {
+            expect(tip.w).toBeLessThanOrEqual(320);
+            for (const r of [tip, ...tip.ranges]) { expect(r.x).toBeGreaterThanOrEqual(0); expect(r.right).toBeLessThanOrEqual(view.width); expect(r.y).toBeGreaterThanOrEqual(0); expect(r.bottom).toBeLessThanOrEqual(view.height); }
+          }
+          if (measured.notice) for (const r of measured.notice.ranges) {
+            expect(r.x).toBeGreaterThanOrEqual(0); expect(r.right).toBeLessThanOrEqual(view.width);
+            expect(r.y).toBeGreaterThanOrEqual(measured.notice.y); expect(r.bottom).toBeLessThanOrEqual(Math.min(view.height, measured.notice.bottom) + 1);
+          }
+          if (measured.timerContrast !== null) expect(measured.timerContrast).toBeGreaterThanOrEqual(4.5);
+          if (measured.spinnerContrast !== null) expect(measured.spinnerContrast).toBeGreaterThanOrEqual(3);
+          if (view.touch) for (const c of measured.controls) expect(c.h).toBeGreaterThanOrEqual(44);
           await page.screenshot({ path: path.join(out, file), fullPage: true });
-          frames.push({ file, lang, theme, view: view.name, state });
+          frames.push({ file, lang, theme, view, state }); metrics.push({ file, ...measured });
         };
-        /* The tidy toggle's colour against a probe of the role class, with the pointer off the button. */
-        const toggleColour = async () => {
-          await page.mouse.move(1, 1);
-          return page.evaluate(() => getComputedStyle(document.querySelector("[data-fork-dictation-polish]")!).color);
-        };
+        const field = page.locator("textarea").first();
+        const idle = page.locator('[data-fork-dictation="idle"]');
+        const recording = page.locator('[data-fork-dictation="recording"]');
+        const toggle = page.locator("[data-fork-dictation-polish]");
+        const notice = page.getByTestId("composer-status");
         const roleColour = (role: string) => page.evaluate((name) => {
-          const probe = document.body.appendChild(document.createElement("span"));
-          probe.className = name;
-          const colour = getComputedStyle(probe).color;
-          probe.remove();
-          return colour;
+          const probe = document.body.appendChild(document.createElement("span")); probe.className = name;
+          const color = getComputedStyle(probe).color; probe.remove(); return color;
         }, role);
+        const fresh = async () => {
+          await page.reload(); await field.waitFor();
+          await page.waitForFunction(draft => document.querySelector<HTMLTextAreaElement>("textarea")?.value === draft, voice.draft);
+        };
+        const start = async () => { await act(idle); await recording.waitFor(); };
+        const stop = async () => {
+          // Real synthetic audio is gathered; no operator device or real transcription.
+          await page.waitForFunction(() => /0:0[1-9]/.test(document.querySelector('[data-fork-dictation="recording"]')?.textContent ?? ""));
+          await act(page.locator("[data-fork-dictation-stop]"));
+          await page.locator('[data-fork-dictation="transcribing"]').waitFor();
+          await page.waitForFunction(() => document.querySelector('[data-fork-dictation="transcribing"]')?.getAttribute("aria-busy") === "true");
+          for (let i = 0; i < 100 && !release; i++) await Bun.sleep(25);
+          expect(release).not.toBeNull();
+        };
+        const answer = async () => { release!(); await idle.waitFor(); };
         try {
-          const field = page.locator("textarea").first();
-          const mic = page.locator("[data-fork-dictation]").first();
-          await page.waitForFunction((draft) => document.querySelector<HTMLTextAreaElement>("textarea")?.value === draft, voice.draft);
-
-          // Idle: one microphone beside Send, named for what it does.
-          expect(await page.locator("[data-fork-dictation]").count()).toBe(1);
-          expect(await mic.getAttribute("data-fork-dictation")).toBe("idle");
-          expect(await mic.getAttribute("aria-label")).toBe(translate(lang, "mic.dictate"));
+          await fresh();
           await shot("idle");
-
-          // The caret sits inside the draft, where the spoken word should land.
-          const caret = voice.draft.indexOf(voice.caretBefore);
-          await field.evaluate((element, at) => { const area = element as HTMLTextAreaElement; area.focus(); area.setSelectionRange(at, at); }, caret);
-
-          // Recording: cancel, the tidy toggle (on by default) and the stop button with its timer.
-          await mic.click();
-          const recording = page.locator("[data-fork-dictation=recording]");
-          await recording.waitFor();
-          await page.waitForFunction(() => /\b0:02\b/.test(document.querySelector("[data-fork-dictation=recording]")?.textContent ?? ""));
-          const toggle = recording.locator("[data-fork-dictation-polish]");
-          expect(await toggle.getAttribute("aria-pressed")).toBe("true");
-          expect(await toggle.getAttribute("aria-label")).toBe(translate(lang, "fork.dictation.polish.toggle"));
-          expect(await recording.getByRole("button", { name: translate(lang, "mic.cancel") }).count()).toBe(1);
-          expect(await recording.getByRole("button", { name: translate(lang, "mic.stopRecognize") }).count()).toBe(1);
-          expect(warms).toBe(1);
-          expect(await toggleColour()).toEqual(await roleColour("text-accent"));
+          if (!view.touch) { await idle.hover(); await page.getByRole("tooltip").waitFor(); await shot("idle-hint"); }
+          // The untouched production textarea reports 0, but nobody chose it.
+          expect(await field.evaluate(el => (el as HTMLTextAreaElement).selectionStart)).toBe(0);
+          await start();
+          await page.waitForFunction(() => /0:02/.test(document.querySelector('[data-fork-dictation="recording"]')?.textContent ?? ""));
           await shot("recording-timer");
+          if (!view.touch) { await toggle.hover(); await page.getByRole("tooltip").waitFor(); await shot("polish-on-hint"); }
+          if (view.touch) expect(await notice.textContent()).toBe(translate(lang, "fork.dictation.polish.statusOn"));
+          await act(toggle);
+          expect(await toggle.getAttribute("aria-pressed")).toBe("false");
+          if (view.touch) expect(await toggle.evaluate(el => getComputedStyle(el).color)).toBe(await roleColour("text-muted"));
+          expect(await notice.textContent()).toBe(translate(lang, "fork.dictation.polish.statusOff"));
+          await shot("polish-off-after-activation");
+          if (!view.touch) { await page.mouse.move(1, 1); await toggle.hover(); await page.getByRole("tooltip").waitFor(); await shot("polish-off-hint"); }
+          await stop();
+          expect(await page.locator('[data-fork-dictation="transcribing"]').innerText()).toBe(translate(lang, "mic.recognizing"));
+          await shot("transcribing");
+          await answer();
+          expect(await field.inputValue()).toBe(`${voice.draft} ${voice.spoken}`);
+          await shot("untouched-appends");
+          expect(posts[0]).toMatchObject({ polish: null, filename: "dictation.wav", riff: "RIFF", wave: "WAVE", channels: 1, sampleRate: 16_000, bitsPerSample: 16 });
+          expect(posts[0]!.bytes).toBeGreaterThanOrEqual(44 + 2 * 16_000 * 2);
 
-          // The toggle turns the Haiku pass off for this take: the post carries no polish flag.
-          await toggle.click();
-          await page.waitForFunction(() => document.querySelector("[data-fork-dictation-polish]")?.getAttribute("aria-pressed") === "false");
-          expect(await toggle.getAttribute("data-fork-dictation-polish")).toBe("off");
-          expect(await toggleColour()).toEqual(await roleColour("text-muted"));
-          await shot("toggle-off");
-
-          // Transcribing: the take is posted and the button is busy until the answer comes.
-          await recording.getByRole("button", { name: translate(lang, "mic.stopRecognize") }).click();
-          const busy = page.locator("[data-fork-dictation=transcribing]");
-          await busy.waitFor();
-          await page.waitForFunction(() => document.querySelector("[data-fork-dictation=transcribing]")?.getAttribute("aria-busy") === "true");
-          expect(await busy.getAttribute("aria-label")).toBe(translate(lang, "mic.recognizing"));
-          expect(await busy.isDisabled()).toBe(true);
-          for (let i = 0; i < 100 && posts.length === 0; i++) await Bun.sleep(50);
-          expect(posts.length).toBe(1);
-          await shot("busy");
-
-          // The answer lands at the caret, set off by spaces, and the caret follows it.
-          (release as (() => void) | null)?.();
-          await page.locator("[data-fork-dictation=idle]").waitFor();
-          await page.waitForFunction((text) => document.querySelector<HTMLTextAreaElement>("textarea")?.value === text, voice.inserted);
-          await page.waitForFunction((at) => document.querySelector<HTMLTextAreaElement>("textarea")?.selectionStart === at, caret + 1 + voice.spoken.length);
-          await shot("inserted");
-
-          const [take] = posts;
-          expect(take).toMatchObject({ polish: null, filename: "dictation.wav", riff: "RIFF", wave: "WAVE", channels: 1, sampleRate: 16_000, bitsPerSample: 16 });
-          // At least the two seconds the timer showed, as 16-bit 16 kHz mono after the 44-byte header.
-          expect(take!.bytes).toBeGreaterThanOrEqual(44 + 2 * 16_000 * 2);
-
-          // Cancel: a second take dropped with its button posts nothing and leaves the text alone.
-          await mic.click();
-          await recording.waitFor();
-          await page.waitForFunction(() => /\b0:01\b/.test(document.querySelector("[data-fork-dictation=recording]")?.textContent ?? ""));
-          await recording.getByRole("button", { name: translate(lang, "mic.cancel") }).click();
-          await page.locator("[data-fork-dictation=idle]").waitFor();
-          // Esc drops a take the same way, wherever the focus is.
-          await mic.click();
-          await recording.waitFor();
-          await page.keyboard.press("Escape");
-          await page.locator("[data-fork-dictation=idle]").waitFor();
-          await Bun.sleep(300);
-          expect(posts.length).toBe(1);
-          expect(await field.inputValue()).toBe(voice.inserted);
-          await shot("cancelled");
-
+          // Explicit caret at zero, middle caret and selected text use actual keyboard input.
+          for (const intention of ["zero", "middle", "selection"] as const) {
+            await fresh(); await act(field); await page.keyboard.press("Home");
+            await field.evaluate(el => (el as HTMLTextAreaElement).setSelectionRange(0, 0));
+            let expected: string;
+            if (intention === "zero") expected = `${voice.spoken} ${voice.draft}`;
+            else {
+              const caret = voice.draft.indexOf(voice.caretBefore);
+              for (let i = 0; i < caret; i++) await page.keyboard.press("ArrowRight");
+              if (intention === "selection") {
+                for (let i = caret; i < voice.draft.length; i++) await page.keyboard.press("Shift+ArrowRight");
+                expected = `${voice.draft.slice(0, caret)} ${voice.spoken}`;
+              } else expected = voice.inserted;
+            }
+            await start(); await stop(); await answer();
+            expect(await field.inputValue()).toBe(expected);
+            await shot(`explicit-${intention}`);
+          }
+          await fresh(); await start(); await act(toggle); // Restore polish to on, saved off above.
+          response = { text: voice.spoken, polished: false };
+          await stop(); await answer();
+          expect(await field.inputValue()).toBe(`${voice.draft} ${voice.spoken}`);
+          expect(await notice.textContent()).toBe(translate(lang, "fork.dictation.unpolished"));
+          expect(posts.at(-1)!.polish).toBe("1"); await shot("unpolished");
+          for (const error of ["binary", "model", "failed"] as const) {
+            response = { unavailable: error }; status = 503;
+            await fresh(); await start(); await stop(); await answer();
+            expect(await field.inputValue()).toBe(voice.draft);
+            expect(await notice.textContent()).toBe(translate(lang, `fork.dictation.error.${error}`)); await shot(`error-${error}`);
+          }
+          for (const error of ["denied", "noMic"] as const) {
+            await fresh();
+            await page.evaluate(name => { navigator.mediaDevices.getUserMedia = async () => { throw new DOMException("Synthetic microphone unavailable", name); }; }, error === "denied" ? "NotAllowedError" : "NotFoundError");
+            await act(idle); await notice.waitFor();
+            expect(await notice.textContent()).toBe(translate(lang, `fork.dictation.error.${error}`)); await shot(`error-${error}`);
+          }
+          await fresh(); const count = posts.length;
+          await start();
+          await page.waitForFunction(() => /0:01/.test(document.querySelector('[data-fork-dictation="recording"]')?.textContent ?? ""));
+          await act(recording.getByRole("button", { name: translate(lang, "mic.cancel") })); await idle.waitFor();
+          await start();
+          await page.waitForFunction(() => /0:01/.test(document.querySelector('[data-fork-dictation="recording"]')?.textContent ?? ""));
+          await page.keyboard.press("Escape"); await idle.waitFor();
+          expect(posts.length).toBe(count); expect(await field.inputValue()).toBe(voice.draft); await shot("cancelled");
           expect(pageErrors).toEqual([]);
-        } finally {
-          (release as (() => void) | null)?.();
-          await context.close();
-        }
+        } finally { release?.(); await context.close(); }
       }
-      fs.writeFileSync(path.join(out, "frames.json"), `${JSON.stringify({ case: "voice-dictation", fixture: FIXTURE, frames }, null, 2)}\n`);
-      expect(frames.length).toBe(2 * 2 * 2 * 6);
-    } finally {
-      await browser.close();
-      served.stop();
-      fs.rmSync(work, { recursive: true, force: true });
-    }
-  }, 120_000);
+      fs.writeFileSync(path.join(out, "frames.json"), JSON.stringify({ case: "voice-dictation", fixture: FIXTURE, frames }, null, 2));
+      fs.writeFileSync(path.join(out, "metrics.json"), JSON.stringify(metrics, null, 2));
+    } finally { release?.(); await browser.close(); served.stop(); fs.rmSync(work, { recursive: true, force: true }); }
+  }, 360_000);
 });

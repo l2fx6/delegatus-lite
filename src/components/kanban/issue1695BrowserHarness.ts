@@ -194,4 +194,3 @@ export async function openFixture(
   await page.goto(url);
   return { context, page, pageErrors };
 }
-

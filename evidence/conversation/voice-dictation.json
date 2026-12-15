@@ -1,0 +1,81 @@
+{
+  "driver": "src/components/conversation/conversationWindow.browser.test.tsx",
+  "case": "voice-dictation",
+  "fixture": "src/components/conversation/conversationWindowEvidence.fixture.tsx",
+  "sourceBase": "545204e0e1df4e3f5230e98ad91db946ad016918",
+  "recordedAt": "2026-12-15T15:06:27.468124+00:00",
+  "command": "LLV_CONVERSATION_BROWSER_TEST=1 CHROME_BIN=<Chromium> bun test src/components/conversation/conversationWindow.browser.test.tsx",
+  "isolation": [
+    "HOME",
+    "XDG_CONFIG_HOME",
+    "TMPDIR",
+    "LLV_STATE_DIR",
+    "unset LLV_STATE_OWNER",
+    "LLV_VIEWER_CONTROL_URL on a verified closed loopback port"
+  ],
+  "sourceSha256": {
+    "src/app/globals.css": "20e8c131d554d1f9e2757f41b6ba64744effd2c46f806c46f156ff3748f01be4",
+    "src/components/ComposerBar.tsx": "09577f3df87a8cc7e32919406f28960fb2780fefa614673950d8f39341752c8d",
+    "src/components/Hint.tsx": "83d412319aec75c8c3f42370b1fdf4de314a294a3d106a769437a7e77d71d2fd",
+    "src/components/conversation/conversationWindow.browser.test.tsx": "808c707efce5b849bc4c347cc6c3578f80bc2087b6709047ff3ec7d3cfdccc4c",
+    "src/components/conversation/conversationWindowEvidence.fixture.tsx": "9a880d99b9a24a485c686fef1736821d7140bee86108f7c890d0a34abde558b0",
+    "src/components/kanban/buildEvidenceFixture.ts": "76472d39ac611d76dce9c48f083e51eda3deca8f71f2fa0283e818bbaeb1fbcd",
+    "src/components/kanban/issue1695BrowserHarness.ts": "5d5222ec9cfbcd22cc2d215e3b331b238e112ea4feb3545b8ccf9c4723701b64",
+    "src/fork/dictation/MicButton.tsx": "f346005a455a0b8a92bca9bfdfc22cedfd5ada0b10d9ad99de2d35a69f31805a",
+    "src/fork/dictation/dictation.test.ts": "ceb52ecab30e481232026165a03d287084eb3a7e5e4b3388e10af592eea18d2f",
+    "src/fork/dictation/useLocalDictation.ts": "31cde52a53f30c64d1038b03468a1b2fca01207ebd786c6729f8a5dc1602db05",
+    "src/hooks/useIsMobile.ts": "ada0b220c4145da74401dfb26ae67d9d3dbe81cb28db4bfd3e855a832bdc9d90",
+    "src/lib/i18n/fork.en.ts": "2a4abc730bf5b6caa4374e86f9c1d8e83e5d50a70f08291a994f90be3fbafefc",
+    "src/lib/i18n/fork.uk.ts": "aef4227f41d18d9f715f7b9503e9b59420aeecaf56fe37c9ad57b2d853729f38",
+    "src/styles/darkControls.css": "ea0bfe784b30e3c8300f4925f4e02f9d7c8023ee664fe031be6c34476a9b1f85"
+  },
+  "framesManifestSha256": "9a71be93982beb8ff36fc5edab9c0727ff5075aa441b9dbaa92d4c70e89eda8f",
+  "metricsSha256": "b9e956f3e28a283c318d9d19428d0a0385a9ebfb380b0a63fcc6ec56d85eb0d4",
+  "viewports": [
+    "1440x900",
+    "1000x700",
+    "700x800",
+    "390x844 touch"
+  ],
+  "languages": [
+    "en",
+    "uk"
+  ],
+  "themes": [
+    "light",
+    "dark"
+  ],
+  "states": [
+    "cancelled",
+    "error-binary",
+    "error-denied",
+    "error-failed",
+    "error-model",
+    "error-noMic",
+    "explicit-middle",
+    "explicit-selection",
+    "explicit-zero",
+    "idle",
+    "idle-hint",
+    "polish-off-after-activation",
+    "polish-off-hint",
+    "polish-on-hint",
+    "recording-timer",
+    "transcribing",
+    "unpolished",
+    "untouched-appends"
+  ],
+  "frames": 276,
+  "browserAssertions": 2124,
+  "failures": [],
+  "observed": {
+    "timerContrastMinimum": 4.990204927079844,
+    "spinnerContrastMinimum": 5.2359425718444745,
+    "tooltipWidthMaximum": 320,
+    "phoneControlHeightMinimum": 44
+  },
+  "contrastMethod": "Computed foreground and background composited with control opacity over the parent surface.",
+  "artifacts": "$LLV_EVIDENCE_DIR/voice-dictation",
+  "audio": "Synthetic Chromium microphone and stub transcription only.",
+  "review": "Builder inspected every frame in contact sheets; independent visual and code reviews pending."
+}
