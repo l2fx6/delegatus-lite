@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 
 import type { ConversationCatalogEntry } from "./conversationCatalog";
-import { catalogEntryToFileEntry, conversationCatalogGeneration, conversationCatalogProjectsSnapshot, ExpiredConversationCatalogCursorError, loadConversationCatalogPage, paginateConversationCatalog, replaceConversationCatalog } from "./conversationCatalog";
+import { catalogEntryToFileEntry, conversationCatalogEntry, conversationCatalogGeneration, conversationCatalogProjectsSnapshot, conversationCatalogSnapshot, ExpiredConversationCatalogCursorError, loadConversationCatalogPage, paginateConversationCatalog, replaceConversationCatalog } from "./conversationCatalog";
 import { schemeWindowConfig, selectSchemeWindow } from "./schemeWindow";
 
 function entry(index: number, project = "viewer"): ConversationCatalogEntry {
@@ -19,6 +19,35 @@ function entry(index: number, project = "viewer"): ConversationCatalogEntry {
     size: index * 100,
   };
 }
+
+test("large published catalogs share their original rows and preserve frozen cursor pages without re-encoding", () => {
+  const rows = Array.from({ length: 10_000 }, (_, n) => entry(n));
+  rows[0] = { ...rows[0], title: "Бурштин '); DROP TABLE catalog; --" };
+  replaceConversationCatalog(rows);
+  expect(conversationCatalogSnapshot()).toBe(rows);
+  expect(conversationCatalogSnapshot()).toBe(conversationCatalogSnapshot());
+  expect(conversationCatalogEntry(rows[0].path)).toBe(rows[0]);
+  const first = paginateConversationCatalog(conversationCatalogSnapshot(), { limit: 40, authorityScope: "workspace-a" });
+  replaceConversationCatalog([entry(20_000)]);
+  const next = paginateConversationCatalog([], { cursor: first.nextCursor, limit: 40, authorityScope: "workspace-a" });
+  expect(next.items.map(row => row.path)).toEqual(rows.slice().reverse().slice(40, 80).map(row => row.path));
+  expect(next.total).toBe(10_000);
+  expect(() => paginateConversationCatalog([], { cursor: first.nextCursor, authorityScope: "workspace-b" })).toThrow(ExpiredConversationCatalogCursorError);
+  replaceConversationCatalog([]);
+});
+
+test("metadata bounds retain a complete catalog in independently restarted processes", async () => {
+  for (let restart = 0; restart < 2; restart++) {
+    const child = Bun.spawn([process.execPath, `${import.meta.dir}/catalogMemory.fixture.ts`], { env: process.env, stdout: "pipe", stderr: "pipe" });
+    const output = await new Response(child.stdout).text();
+    const errors = await new Response(child.stderr).text();
+    expect(await child.exited, errors).toBe(0);
+    const result = JSON.parse(output);
+    expect(result.count).toBe(4097);
+    expect(result.first.path).toBe("/synthetic/0.jsonl");
+    expect(result.retained).toBe(2048);
+  }
+});
 
 test("project membership is indexed once per catalog generation, independent of conversation count", () => {
   const generation = conversationCatalogGeneration();
@@ -94,6 +123,13 @@ test("search finds a conversation excluded by the scheme project and card caps",
   expect(scheme.map((item) => item.path)).not.toContain("/sessions/10.jsonl");
   expect(result.items.map((item) => item.path)).toEqual(["/sessions/10.jsonl"]);
   expect(result.items[0]?.firstPrompt).toBe("");
+});
+
+test("case and whitespace normalization preserve all-term search and project filtering", () => {
+  const catalog = [{ ...entry(1, "selected"), title: "БУРШТИН orchard", firstPrompt: "seedlings" }, entry(2, "foreign")];
+  expect(paginateConversationCatalog(catalog, { query: "  бурштин \n ORCHARD  ", project: "selected" }).items.map(row => row.path)).toEqual([catalog[0].path]);
+  expect(paginateConversationCatalog(catalog, { query: "БУРШТИН absent", project: "selected" }).items).toEqual([]);
+  expect(paginateConversationCatalog(catalog, { query: "seedlings", project: "foreign" }).items).toEqual([]);
 });
 
 test("a list page stats only the conversations returned on that page", async () => {

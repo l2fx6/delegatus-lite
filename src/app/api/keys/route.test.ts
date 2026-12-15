@@ -182,6 +182,7 @@ describe("who may read a key", () => {
       ["elevenlabs", "file", "sk_••••••••1111"],
       ["soniox", "missing", null],
       ["fishaudio", "missing", null],
+      ["taskflow", "missing", null],
       ["telegram", "missing", null],
     ]);
   });

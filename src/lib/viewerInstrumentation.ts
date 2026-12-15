@@ -107,6 +107,8 @@ interface CurrentReleaseControllerLoaders {
   loadLinkedBoardSync?: () => Promise<{ startLinkedBoardSync: () => void }>;
   /** Optional for the same reason. */
   loadDoneSweep?: () => Promise<{ startDoneSweep: () => void }>;
+  /** Optional for the same reason. */
+  loadTimeTracking?: () => Promise<{ startTimeTracking: () => void }>;
   /** Optional for the same reason. The agent ask pump's watchdog. */
   loadAgentAskPump?: () => Promise<{ startAgentAskPump: () => void }>;
   loadSeatChannel?: () => Promise<{ startSeatChannel: () => void }>;
@@ -335,6 +337,7 @@ export async function startCurrentReleaseControllers(
     loadAttentionReconcile: () => import("@/lib/attention/reconcileController"),
     loadLinkedBoardSync: () => import("@/lib/links/schedule"),
     loadDoneSweep: () => import("@/lib/done/sweep"),
+    loadTimeTracking: () => import("@/lib/timeTracking/controller"),
     loadAgentAskPump: () => import("@/lib/agents/askPumpRuntime"),
     loadSeatChannel: () => import("@/lib/orchestrator/seatChannel"),
     loadPrototypeDelivery: () => import("@/lib/prototypeReview/deliveryWorker"),
@@ -470,6 +473,15 @@ export async function startCurrentReleaseControllers(
     done?.startDoneSweep();
   } catch (error) {
     console.error("[done] sweep start failed", error instanceof Error ? error.name : "unknown");
+  }
+  /* Time tracking (docs/design/time-tracking.md §3): each workday's commits
+     are logged to the ticket system after its cutoff. Off, a wake reads one
+     small file and stops. */
+  try {
+    const timeTracking = await loaders.loadTimeTracking?.();
+    timeTracking?.startTimeTracking();
+  } catch (error) {
+    console.error("[time tracking] start failed", error instanceof Error ? error.name : "unknown");
   }
   /* Agent asks (docs/design/agents-entity.md §6.2): a finished ask frees its
      slot, owes its caller the answer and lets a queued ask start. Lite has no

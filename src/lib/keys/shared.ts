@@ -5,7 +5,7 @@
  * move between machines carries. Nothing here touches a file or the network.
  */
 
-export const KEY_IDS = ["openrouter", "openai", "elevenlabs", "soniox", "fishaudio", "telegram"] as const;
+export const KEY_IDS = ["openrouter", "openai", "elevenlabs", "soniox", "fishaudio", "taskflow", "telegram"] as const;
 export type KeyId = typeof KEY_IDS[number];
 
 /** Saved in Delegatus's own file; set by the variable, which wins; absent; or present but unreadable. */
@@ -34,6 +34,7 @@ export const KEY_VARIABLE: Record<KeyId, string> = {
   elevenlabs: "ELEVENLABS_API_KEY",
   soniox: "SONIOX_API_KEY",
   fishaudio: "FISH_AUDIO_API_KEY",
+  taskflow: "TASKFLOW_API_KEY",
   telegram: "DELEGATUS_TELEGRAM_BOT_TOKEN",
 };
 
@@ -44,6 +45,7 @@ export const KEY_PROVIDER_NAME: Record<Exclude<KeyId, "telegram">, string> = {
   elevenlabs: "ElevenLabs",
   soniox: "Soniox",
   fishaudio: "Fish Audio",
+  taskflow: "TaskFlow",
 };
 
 export function isKeyId(value: unknown): value is KeyId {

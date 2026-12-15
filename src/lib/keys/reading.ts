@@ -12,6 +12,7 @@ const KEY_FILE: Record<ApiKeyId, string> = {
   elevenlabs: "elevenlabs-api-key",
   soniox: "soniox-api-key",
   fishaudio: "fishaudio-api-key",
+  taskflow: "taskflow-api-key",
 };
 
 /** Reads at dispatch time, without loading key writers or connection services. */

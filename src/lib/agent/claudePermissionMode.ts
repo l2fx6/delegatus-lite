@@ -9,12 +9,22 @@ export function normalizedClaudePermissionMode(value: unknown): string | null {
   return typeof value === "string" && MODES.has(value) ? value : null;
 }
 
-/** Claude records the active mode on user turns. Message content and assistant
- * fields cannot authorize a permission change. The latest recorded mode wins. */
+/** Claude records the active mode on user turns, and the interactive CLI also
+ * keeps the mode its operator chose as a top-level `permission-mode` session
+ * record, re-appended every few records and carried through a resume. Both are
+ * lines Claude writes itself; message content and assistant fields cannot
+ * authorize a permission change. The latest recorded mode wins, and an
+ * unrecognised value reads as the confirmation default.
+ *
+ * The session record matters for a session the operator started in a terminal
+ * and Delegatus later adopted: its last user turn can sit megabytes before the
+ * bounded tail, so without the session record the adoption fell back to
+ * `default`, every adopted turn then recorded `default`, and each later resume
+ * read that back and kept asking for routine actions. */
 function recordedMode(records: Record<string, unknown>[]): string | null {
   for (let i = records.length - 1; i >= 0; i--) {
     const row = records[i]!;
-    if (row.type !== "user" || !Object.hasOwn(row, "permissionMode")) continue;
+    if ((row.type !== "user" && row.type !== "permission-mode") || !Object.hasOwn(row, "permissionMode")) continue;
     return normalizedClaudePermissionMode(row.permissionMode) ?? "default";
   }
   return null;

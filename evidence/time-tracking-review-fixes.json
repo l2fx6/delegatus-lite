@@ -1,0 +1,404 @@
+{
+  "schemaVersion": 1,
+  "scope": "TaskFlow time tracking review fixes",
+  "specification": "docs/design/time-tracking.md",
+  "originalReviewedHead": "9ce1c44e32ae990226e6e3294651c9f440116fa8",
+  "reviewDate": "2026-12-15",
+  "capturedMain": "ea160f03bc3cbb729669224fcb40cafc4a1725ea",
+  "revision": "Commit containing this record; source files are identified below by SHA-256.",
+  "recordedAt": "2026-12-15T15:06:48.563116+00:00",
+  "sourceSha256": {
+    "docs/design/time-tracking.md": "5d835113ab5a2ad5e2f079ab6c76faf4a3429f49163e3d05a0128bde669b76e4",
+    "src/app/api/time-tracking/bindings/route.ts": "0947248a3b237b2615f473e52eab69e4d498ab419ca2648fbf7e05f38bc769c0",
+    "src/app/api/time-tracking/route.test.ts": "39482f79714639ce7455a5b0e7812b0289d97d0b6e1e97dc7fde986e115d1b53",
+    "src/app/api/time-tracking/route.ts": "85ba8fff5f2affc753421be045df88992be0e827845348493782bc692c0349d0",
+    "src/components/kanban/buildEvidenceFixture.ts": "76472d39ac611d76dce9c48f083e51eda3deca8f71f2fa0283e818bbaeb1fbcd",
+    "src/components/kanban/issue1695BrowserHarness.ts": "5d5222ec9cfbcd22cc2d215e3b331b238e112ea4feb3545b8ccf9c4723701b64",
+    "src/components/kanban/issue1695Evidence.fixture.tsx": "8582874b570c7609366682a209332432b13de98042e90da70d42cbd266ea086e",
+    "src/components/kanban/kanbanBoard.browser.test.tsx": "05b5aa23f9ca244109c1e7ad4e9dcef1a9ae4ae756c3bc3076a6560823a518b3",
+    "src/components/timeTracking/TimeTrackingPanel.dom.test.tsx": "0f3d7fe271787ab8c6b5e806c2f65fcc9d80c9e5d1df02263f2b3bf53b4771fa",
+    "src/components/timeTracking/TimeTrackingPanel.tsx": "5ee85737388d9898dfe4c4d4aedcf13be43641e1bc147ef7e02cb8da0e17e5a1",
+    "src/lib/i18n/fork.en.ts": "913680b646c19231f32b5db780886b5baecaf24b29559dcdfc392b0ad3a52685",
+    "src/lib/i18n/fork.uk.ts": "3963ddb358067589b5caf7ea672dfa90490a3b92acd78b185d2148947ab38d46",
+    "src/lib/timeTracking/bind.ts": "ce2d4d88ea2ebb52e32fc53ce05a3e345d767d6f8291309343f6bb216b50dfb1",
+    "src/lib/timeTracking/ledger.ts": "a5d35aba31abd57cc6a58ea33085be5ca1a4be758236d5bbded4479f709327f2",
+    "src/lib/timeTracking/persistence.test.ts": "59af05fa6dad0ab4c9497e0e7f37586abd46934494f9cd1d1f791596e0a774ac",
+    "src/lib/timeTracking/run.process.test.ts": "55c2ae46a1e91aec75eeba6cd20383025150130f0666597efec30862ee84d70a",
+    "src/lib/timeTracking/run.test.ts": "f9bafdf783bf1b0284823657e2476b01bd2784835572de880f3a671a03767e8c",
+    "src/lib/timeTracking/run.ts": "71a36e382043048fa974023f920053282f3e0c47e093138b7842805c8cd340e0",
+    "src/lib/timeTracking/runProcess.fixture.ts": "a88d52bad016f0687c11d0cb9dcb4c047759b8d8c50d1b0b30ed4a7c9000d237",
+    "src/lib/timeTracking/settings.ts": "6770ec30f330f16fafb64719ed8c432ca8ece6b648df29488cbae8a7342ae6a9",
+    "src/lib/timeTracking/taskflowClient.test.ts": "efe62b885c0d0ec85e70c5065342bf073c4e3bbf08d302f79b308077f651577d",
+    "src/lib/timeTracking/taskflowClient.ts": "68361f00bdb82e88b4777320957fbfcebf7d3d52794bc0a45bbc1ee04c4e240d"
+  },
+  "environment": {
+    "runtime": "Bun 1.4.4",
+    "browser": "Chromium via playwright-core",
+    "frozenBrowserClock": "2026-12-10T20:00:00Z",
+    "isolation": [
+      "HOME",
+      "XDG_CONFIG_HOME",
+      "TMPDIR",
+      "LLV_STATE_DIR"
+    ],
+    "unset": [
+      "LLV_STATE_OWNER"
+    ],
+    "browserControlUrl": "http://127.0.0.1:1",
+    "syntheticClientsOnly": true,
+    "admission": "Direct sequential fallback authorized because scripts/owned-runner.ts is absent."
+  },
+  "checks": [
+    {
+      "file": "src/app/api/time-tracking/route.test.ts",
+      "command": "bun test src/app/api/time-tracking/route.test.ts",
+      "at": "2026-12-15T15:06:38.755078+00:00",
+      "passed": 11,
+      "failed": 0,
+      "assertions": 35,
+      "log": "check-src_app_api_time-tracking_route.test.ts.log",
+      "logSha256": "999f8678a273d10e9b322038fda9478233106853132732cbd8bc8ac4d6a937ed"
+    },
+    {
+      "file": "src/components/kanban/kanbanBoard.browser.test.tsx",
+      "command": "bun test src/components/kanban/kanbanBoard.browser.test.tsx",
+      "at": "2026-12-15T15:00:30.960063+00:00",
+      "passed": 1,
+      "failed": 0,
+      "assertions": 56,
+      "log": "check-src_components_kanban_kanbanBoard.browser.test.tsx.log",
+      "logSha256": "ff994d8c24d6f41c2d8860433f092a2396686841950a8e961acf0e643410e9e2"
+    },
+    {
+      "file": "src/components/timeTracking/TimeTrackingPanel.dom.test.tsx",
+      "command": "bun test src/components/timeTracking/TimeTrackingPanel.dom.test.tsx",
+      "at": "2026-12-15T15:06:39.058384+00:00",
+      "passed": 8,
+      "failed": 0,
+      "assertions": 39,
+      "log": "check-src_components_timeTracking_TimeTrackingPanel.dom.test.tsx.log",
+      "logSha256": "270d090fa46103315333b07b1b4a5381fba7f94a1bd93ec921dc306bc8bcaabf"
+    },
+    {
+      "file": "src/lib/i18n/fork.test.ts",
+      "command": "bun test src/lib/i18n/fork.test.ts",
+      "at": "2026-12-15T15:06:39.461581+00:00",
+      "passed": 5,
+      "failed": 0,
+      "assertions": 1367,
+      "log": "check-src_lib_i18n_fork.test.ts.log",
+      "logSha256": "b6b7baf111863f9efb744146463ab6c4bc2685ebcbb6463250289a6cb47f74ca"
+    },
+    {
+      "file": "src/lib/i18n/i18n.test.ts",
+      "command": "bun test src/lib/i18n/i18n.test.ts",
+      "at": "2026-12-15T15:06:39.567227+00:00",
+      "passed": 27,
+      "failed": 0,
+      "assertions": 15729,
+      "log": "check-src_lib_i18n_i18n.test.ts.log",
+      "logSha256": "d5c4c4ffacd24bd0ec07eaaf8f8e7d84f10eab7165fb7944867b1f8b525eec3f"
+    },
+    {
+      "file": "src/lib/timeTracking/core.test.ts",
+      "command": "bun test src/lib/timeTracking/core.test.ts",
+      "at": "2026-12-15T15:06:38.670711+00:00",
+      "passed": 14,
+      "failed": 0,
+      "assertions": 30,
+      "log": "check-src_lib_timeTracking_core.test.ts.log",
+      "logSha256": "2db91a0f9cfa23b133bb41dcd1faa4aef61d6b37cca53a6197b8e864ca149adc"
+    },
+    {
+      "file": "src/lib/timeTracking/persistence.test.ts",
+      "command": "bun test src/lib/timeTracking/persistence.test.ts",
+      "at": "2026-12-15T15:06:38.481904+00:00",
+      "passed": 6,
+      "failed": 0,
+      "assertions": 20,
+      "log": "check-src_lib_timeTracking_persistence.test.ts.log",
+      "logSha256": "fdb5ffe5e789098dc7e2ceb02cd01c9741a0b5bd6f07426d9c7d7de6edc52087"
+    },
+    {
+      "file": "src/lib/timeTracking/run.process.test.ts",
+      "command": "bun test src/lib/timeTracking/run.process.test.ts",
+      "at": "2026-12-15T15:06:37.937760+00:00",
+      "passed": 9,
+      "failed": 0,
+      "assertions": 45,
+      "log": "check-src_lib_timeTracking_run.process.test.ts.log",
+      "logSha256": "6e82ae51d5213a1f5850b098865653c3c52c0790880d063d32ee0bd326c859f1"
+    },
+    {
+      "file": "src/lib/timeTracking/run.test.ts",
+      "command": "bun test src/lib/timeTracking/run.test.ts",
+      "at": "2026-12-15T15:06:37.812291+00:00",
+      "passed": 31,
+      "failed": 0,
+      "assertions": 86,
+      "log": "check-src_lib_timeTracking_run.test.ts.log",
+      "logSha256": "6a9909ff84e896a3c948f0de9488cd347a43d87c2049adbd92bfb138bec904e8"
+    },
+    {
+      "file": "src/lib/timeTracking/taskflowClient.test.ts",
+      "command": "bun test src/lib/timeTracking/taskflowClient.test.ts",
+      "at": "2026-12-15T15:06:38.593420+00:00",
+      "passed": 15,
+      "failed": 0,
+      "assertions": 43,
+      "log": "check-src_lib_timeTracking_taskflowClient.test.ts.log",
+      "logSha256": "568541fc8646cf5fd2d62f6419a55486c7e65d16c1b18650a5efc46b78c96518"
+    }
+  ],
+  "timezoneChecks": [
+    {
+      "timeZone": "Pacific/Kiritimati",
+      "command": "TZ=Pacific/Kiritimati bun test src/app/api/time-tracking/route.test.ts",
+      "passed": 11,
+      "failed": 0,
+      "log": "timezone-Pacific_Kiritimati.log"
+    },
+    {
+      "timeZone": "America/Los_Angeles",
+      "command": "TZ=America/Los_Angeles bun test src/app/api/time-tracking/route.test.ts",
+      "passed": 11,
+      "failed": 0,
+      "log": "timezone-America_Los_Angeles.log"
+    },
+    {
+      "timeZone": "Europe/Kyiv",
+      "command": "TZ=Europe/Kyiv bun test src/app/api/time-tracking/route.test.ts",
+      "passed": 11,
+      "failed": 0,
+      "log": "timezone-Europe_Kyiv.log"
+    }
+  ],
+  "renderedEvidence": {
+    "driver": "src/components/kanban/kanbanBoard.browser.test.tsx",
+    "artifactRoot": "Builder LLV_EVIDENCE_DIR",
+    "inspectedAllFrames": true,
+    "frames": [
+      {
+        "file": "time-tracking/en-dark-1280-save-error.png",
+        "locale": "en",
+        "theme": "dark",
+        "viewport": {
+          "width": 1280,
+          "height": 900
+        },
+        "scenario": "save-error",
+        "capturedAt": "2026-12-15T15:00:38.657336+00:00",
+        "sha256": "74b77d719207db9b82366080697317a9ff9711765cab3bbde017eaf670ece7be"
+      },
+      {
+        "file": "time-tracking/en-dark-1280-settings.png",
+        "locale": "en",
+        "theme": "dark",
+        "viewport": {
+          "width": 1280,
+          "height": 900
+        },
+        "scenario": "settings",
+        "capturedAt": "2026-12-15T15:00:38.525073+00:00",
+        "sha256": "14288090721649264c2ded2ac955a7ed6c5ffa8379a45850a6a1fb1d812466c9"
+      },
+      {
+        "file": "time-tracking/en-dark-390-save-error.png",
+        "locale": "en",
+        "theme": "dark",
+        "viewport": {
+          "width": 390,
+          "height": 900
+        },
+        "scenario": "save-error",
+        "capturedAt": "2026-12-15T15:00:35.607237+00:00",
+        "sha256": "c78f921b49be2a8e64a908bcf3cfb7e25e3ccce57edad029a8b6ebe2b05b57df"
+      },
+      {
+        "file": "time-tracking/en-dark-390-settings.png",
+        "locale": "en",
+        "theme": "dark",
+        "viewport": {
+          "width": 390,
+          "height": 900
+        },
+        "scenario": "settings",
+        "capturedAt": "2026-12-15T15:00:35.490033+00:00",
+        "sha256": "091c8a0a9d90f11850fa6a810cffbe39b37a0fc59541a08f94a771f3b1bdeaee"
+      },
+      {
+        "file": "time-tracking/en-light-1280-save-error.png",
+        "locale": "en",
+        "theme": "light",
+        "viewport": {
+          "width": 1280,
+          "height": 900
+        },
+        "scenario": "save-error",
+        "capturedAt": "2026-12-15T15:00:38.062124+00:00",
+        "sha256": "34594a1786f1789f9479ea50da793ce5fdbdef00fcce4b1a429b1059a21e2e17"
+      },
+      {
+        "file": "time-tracking/en-light-1280-settings.png",
+        "locale": "en",
+        "theme": "light",
+        "viewport": {
+          "width": 1280,
+          "height": 900
+        },
+        "scenario": "settings",
+        "capturedAt": "2026-12-15T15:00:37.948296+00:00",
+        "sha256": "17322f54cec3e5943e02b57263d99e2fa67a7dd9dd088ab36a55f9e9c991828d"
+      },
+      {
+        "file": "time-tracking/en-light-390-save-error.png",
+        "locale": "en",
+        "theme": "light",
+        "viewport": {
+          "width": 390,
+          "height": 900
+        },
+        "scenario": "save-error",
+        "capturedAt": "2026-12-15T15:00:35.033118+00:00",
+        "sha256": "46ef5822f21e6e6adf3fd8062ce70dabbe2c0dae022f47c829a814be2d0ea69a"
+      },
+      {
+        "file": "time-tracking/en-light-390-settings.png",
+        "locale": "en",
+        "theme": "light",
+        "viewport": {
+          "width": 390,
+          "height": 900
+        },
+        "scenario": "settings",
+        "capturedAt": "2026-12-15T15:00:34.924934+00:00",
+        "sha256": "314bb8786756b49ac9066a59c303b1c8f8a7743443391cdc57f9df61f109f26b"
+      },
+      {
+        "file": "time-tracking/uk-dark-1280-save-error.png",
+        "locale": "uk",
+        "theme": "dark",
+        "viewport": {
+          "width": 1280,
+          "height": 900
+        },
+        "scenario": "save-error",
+        "capturedAt": "2026-12-15T15:00:39.750484+00:00",
+        "sha256": "c3cc7db012093f953adfffa9f66d0c32d8914674fedbbe9f90954c752f9367c1"
+      },
+      {
+        "file": "time-tracking/uk-dark-1280-settings.png",
+        "locale": "uk",
+        "theme": "dark",
+        "viewport": {
+          "width": 1280,
+          "height": 900
+        },
+        "scenario": "settings",
+        "capturedAt": "2026-12-15T15:00:39.617068+00:00",
+        "sha256": "64c940307b7b7a861c77fe49665bf997ddd80dbf0a4accec7d6384313f08ae46"
+      },
+      {
+        "file": "time-tracking/uk-dark-390-save-error.png",
+        "locale": "uk",
+        "theme": "dark",
+        "viewport": {
+          "width": 390,
+          "height": 900
+        },
+        "scenario": "save-error",
+        "capturedAt": "2026-12-15T15:00:37.550078+00:00",
+        "sha256": "a2026272bf0554a9de11b809648596b426682753a9ec79510ae76a6f3d775aff"
+      },
+      {
+        "file": "time-tracking/uk-dark-390-settings.png",
+        "locale": "uk",
+        "theme": "dark",
+        "viewport": {
+          "width": 390,
+          "height": 900
+        },
+        "scenario": "settings",
+        "capturedAt": "2026-12-15T15:00:37.439804+00:00",
+        "sha256": "b3a75104264c5b7133be52d23730d493c5b147099d38162c49a0ff36474b14db"
+      },
+      {
+        "file": "time-tracking/uk-light-1280-save-error.png",
+        "locale": "uk",
+        "theme": "light",
+        "viewport": {
+          "width": 1280,
+          "height": 900
+        },
+        "scenario": "save-error",
+        "capturedAt": "2026-12-15T15:00:39.190022+00:00",
+        "sha256": "c9640f2e06e3d475c508e23965f7e341544c146d5eae98de30dacb6e4c6873eb"
+      },
+      {
+        "file": "time-tracking/uk-light-1280-settings.png",
+        "locale": "uk",
+        "theme": "light",
+        "viewport": {
+          "width": 1280,
+          "height": 900
+        },
+        "scenario": "settings",
+        "capturedAt": "2026-12-15T15:00:39.070679+00:00",
+        "sha256": "b9eef9626668161107ac8bd088917396184d53008667e34a61b8775b9e23dae0"
+      },
+      {
+        "file": "time-tracking/uk-light-390-save-error.png",
+        "locale": "uk",
+        "theme": "light",
+        "viewport": {
+          "width": 390,
+          "height": 900
+        },
+        "scenario": "save-error",
+        "capturedAt": "2026-12-15T15:00:36.590469+00:00",
+        "sha256": "4e34bfdbfe16ce0681460a669040e13d050ca14b8104e20437ffb9a47e5147bf"
+      },
+      {
+        "file": "time-tracking/uk-light-390-settings.png",
+        "locale": "uk",
+        "theme": "light",
+        "viewport": {
+          "width": 390,
+          "height": 900
+        },
+        "scenario": "settings",
+        "capturedAt": "2026-12-15T15:00:36.470615+00:00",
+        "sha256": "51e93eee6488fe0a9801ffdcb218841a83b38d8f2a82dec8314c64185061c266"
+      }
+    ]
+  },
+  "publication": {
+    "whitespace": "pass",
+    "eslint": "pass",
+    "sourcePrivacy": "pass",
+    "scannerSource": "707b7474b^:scripts/privacy-publication-gate.ts",
+    "scannerCommand": "bun <scratch-tool>/scripts/privacy-publication-gate.ts --require-known-values --paths <changed files>",
+    "knownValues": "707b7474b^:scripts/privacy-known-value-fingerprints.json",
+    "notes": "Historical scanner and relative dependencies exported to scratch; no scanner or wrapper product restoration."
+  },
+  "notRun": [
+    "Whole-project typecheck",
+    "Full test suite",
+    "Next build",
+    "Live TaskFlow writes",
+    "Live scheduler",
+    "Merge",
+    "Restart",
+    "Deploy"
+  ],
+  "deferred": [
+    "Task-card ticket chip",
+    "Deduplication against manually entered TaskFlow logs",
+    "Live model-picker validation"
+  ],
+  "followUp": [
+    "Independent recheck at published head",
+    "Independent visual review",
+    "Preserve both time and dictation translation keys during second integration"
+  ]
+}
