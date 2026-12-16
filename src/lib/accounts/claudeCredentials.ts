@@ -56,11 +56,21 @@ export function claudeCredentialFileState(home: string): "safe" | "absent" | "un
   }
 }
 
+function signedOut(oauth: unknown): boolean {
+  if (!oauth || typeof oauth !== "object" || Array.isArray(oauth)) return false;
+  const { accessToken, refreshToken } = oauth as Record<string, unknown>;
+  return accessToken === "" && refreshToken === "";
+}
+
 function parseDocument(text: string, source: "file" | "keychain"): ClaudeCredentialRead {
   try {
     const document: unknown = JSON.parse(text);
     if (!document || typeof document !== "object" || Array.isArray(document)) return { state: "unknown" };
     const parsed = document as ClaudeCredentialDocument;
+    // The provider signs an account out by blanking both tokens in place and
+    // keeping the record (its MCP tokens live beside them). That is a readable
+    // store that holds no login, so the operator must re-login, not wait.
+    if (source === "keychain" && signedOut(parsed.claudeAiOauth)) return { state: "absent" };
     if (source === "keychain" && (typeof parsed.claudeAiOauth?.accessToken !== "string" || !parsed.claudeAiOauth.accessToken)) return { state: "unknown" };
     return { state: "present", source, document: parsed };
   } catch { return { state: "unknown" }; }

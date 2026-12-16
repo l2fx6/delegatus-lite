@@ -2606,6 +2606,19 @@ function nextActionFor(outcome: McpRecoveryOutcome): McpRecoveryNextAction {
 const RECOVERY_NOT_PERMITTED = "this clientRequestId cannot be recovered by this caller";
 const CALLER_UNIDENTIFIED = "the caller's identity could not be established, so this mutation is refused before anything is claimed or dispatched";
 
+/* Recovery that closes an attempt as not-executed proves only that nothing
+   ran; the reason the Viewer gave for refusing the dispatch is what the caller
+   has to act on (an engine signed out, a credential store that cannot be read).
+   Keep that answer in front of the closing reason instead of dropping it. */
+function withDispatchCause(evidence: McpRecoveryEvidence, dispatchError: string): McpRecoveryEvidence {
+  if (evidence.outcome !== "not-executed" || !dispatchError.trim()) return evidence;
+  return {
+    ...evidence,
+    reason: evidence.reason ? `${dispatchError}; ${evidence.reason}` : dispatchError,
+    facts: { ...(evidence.facts ?? {}), dispatchError },
+  };
+}
+
 function recoveryAnswer(
   toolName: McpToolName,
   requestId: string,
@@ -3273,7 +3286,7 @@ export function createMcpToolService(
             const evidence = await readEvidence(binding, false);
             const uncertain: McpRecoveryEvidence = evidence.outcome === "unknown"
               ? { ...evidence, reason: `${error.message}; ${evidence.reason ?? "no durable evidence of the request was found yet"}` }
-              : evidence;
+              : withDispatchCause(evidence, error.message);
             return answerFromEvidence(uncertain, false);
           }
           /* Admission identifies work whose outcome still needs evidence.
@@ -3293,7 +3306,7 @@ export function createMcpToolService(
             const evidence = await readEvidence(binding, false);
             const uncertain: McpRecoveryEvidence = evidence.outcome === "unknown"
               ? { ...evidence, reason: `${message}; ${evidence.reason ?? "no durable evidence of the request was found yet"}`, ids: evidence.ownership === "unknown" ? {} : { ...stringIds(refusal), ...evidence.ids } }
-              : evidence;
+              : withDispatchCause(evidence, message);
             return answerFromEvidence(uncertain, false);
           }
           // Only an explicit retry policy on a typed, proven pre-dispatch

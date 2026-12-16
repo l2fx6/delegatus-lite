@@ -67,6 +67,15 @@ test("denial, locked stores, timeout and malformed records stay unknown without 
   }
 });
 
+test("a Keychain record whose tokens were blanked by sign-out reads as absent, not unknown", () => {
+  const dir = home();
+  const signedOut = { claudeAiOauth: { accessToken: "", refreshToken: "", expiresAt: 0, scopes: ["user:inference"] }, mcpOAuth: {} };
+  const ports = (record: unknown): ClaudeCredentialPorts => ({ platform: "darwin", security: () => ({ status: 0, stdout: JSON.stringify(record) }) });
+  expect(readClaudeCredentials(dir, ports(signedOut))).toEqual({ state: "absent" });
+  // Only a full sign-out: a record missing just one token is still not trusted.
+  expect(readClaudeCredentials(dir, ports({ claudeAiOauth: { accessToken: "", refreshToken: "r" } }))).toEqual({ state: "unknown" });
+});
+
 test("unsafe mode and symlinks cannot be bypassed through Keychain", () => {
   const dir = home(), file = path.join(dir, ".credentials.json");
   const ports: ClaudeCredentialPorts = { platform: "darwin", security: () => { throw new Error("must not read Keychain"); } };

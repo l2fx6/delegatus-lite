@@ -718,6 +718,10 @@ test("a launch refused before reservation recovers to NOT_EXECUTED and its key s
     code: "not_executed",
     details: { outcome: "not-executed", evidence: "spawn-admission-fence", nextAction: "new-request-permitted" },
   });
+  /* The caller learns why the Viewer refused, not only that nothing ran. */
+  const cause = new ClaudeCredentialUnavailableError().message;
+  expect(answer.ok ? null : answer.error).toStartWith(cause);
+  expect(answer.ok ? null : answer.details).toMatchObject({ dispatchError: expect.stringContaining(cause) });
   expect(dispatched).toHaveLength(1);
   expect(registry.readOnlySnapshot().receipts).toEqual({});
   const downstreamKey = "mcp_spawn_" + crypto.createHash("sha256").update(String(args.clientRequestId)).digest("hex");
